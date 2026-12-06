@@ -15,13 +15,14 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: '1'
+  SDK_LIBRARY_FEATURES: media,gpu,underwater-ai,ai-stitching
 
 jobs:
   ffmpeg-prewarm:
     name: Prepare FFmpeg (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
-    strategy:
+    strategy: &platforms
       fail-fast: false
       matrix:
         include:
@@ -51,58 +52,27 @@ jobs:
             .cache/wheel
             .cache/wheel-native
 
-      - name: Identify the Linux FFmpeg SDK
+      - name: Prepare the Linux FFmpeg SDK
         if: runner.os == 'Linux'
-        id: spec
-        run: |
-          native_key=$(bash scripts/ci/build-wheel.sh --cache-key)
-          echo "cache-key=ffmpeg-linux-sdk-v1-$native_key" >> "$GITHUB_OUTPUT"
-      - name: Restore the completed Linux FFmpeg SDK
-        if: runner.os == 'Linux'
-        id: ffmpeg-cache
-        uses: actions/cache/restore@v6.1.0
-        with:
-          path: dist/ffmpeg-sdk.tar.gz
-          key: ${{ steps.spec.outputs.cache-key }}
-      - name: Build the Linux FFmpeg SDK on a cache miss
-        if: runner.os == 'Linux' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
         run: bash scripts/ci/build-wheel.sh --prewarm
-      - name: Save the completed Linux FFmpeg SDK
-        if: runner.os == 'Linux' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6.1.0
-        with:
-          path: dist/ffmpeg-sdk.tar.gz
-          key: ${{ steps.spec.outputs.cache-key }}
-      - name: Report Linux FFmpeg cache use
-        if: runner.os == 'Linux'
-        env:
-          CACHE_HIT: ${{ steps.ffmpeg-cache.outputs.cache-hit }}
-          CACHE_KEY: ${{ steps.spec.outputs.cache-key }}
-        run: |
-          if [[ "$CACHE_HIT" == true ]]; then
-            echo "FFmpeg SDK restored; native build and package installation skipped." >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "FFmpeg SDK built after a cache miss." >> "$GITHUB_STEP_SUMMARY"
-          fi
-          echo "Cache key: $CACHE_KEY" >> "$GITHUB_STEP_SUMMARY"
       - uses: ./.github/actions/setup-native-wheel
         if: runner.os != 'Linux'
-      - uses: ./.github/actions/prewarm-native-ffmpeg
+      - name: Prepare the native FFmpeg SDK
         if: runner.os != 'Linux'
-        with:
-          target: ${{ matrix.target }}
+        run: python scripts/ci/build-native-wheel.py --prewarm
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: ffmpeg-${{ matrix.target }}
           path: dist/ffmpeg-sdk.tar.gz
           if-no-files-found: error
           compression-level: 0
-      - name: Report and flush compiler cache
+      - &compiler-cache-stats
+        name: Report and flush compiler cache
         if: always() && env.SCCACHE_PATH != ''
         shell: bash
         run: |
           sccache --show-stats --stats-format=json
-          sccache --stop-server
+          sccache --stop-server | tee -a "$GITHUB_STEP_SUMMARY"
 
   prek:
     env:
@@ -113,136 +83,92 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5.1.0
-      - uses: ./.github/actions/setup-linux
+      - uses: ./.github/actions/setup-sdk-tests
+        with:
+          target: linux-x86_64
+      - uses: cargo-bins/cargo-binstall@v1.25.3
       - name: Install tools with cargo-binstall
         run: cargo binstall --no-confirm prek@0.4.14 cargo-machete@0.9.1
       - name: Test release version and package checks
         run: python -m unittest discover -s scripts/ci -p 'test_*.py' -v
       - run: prek run --all-files --show-diff-on-failure
-      - &compiler-cache-stats
-        name: Report and flush compiler cache
-        if: always() && env.SCCACHE_PATH != ''
-        shell: bash
-        run: |
-          sccache --show-stats --stats-format=json
-          sccache --stop-server | tee -a "$GITHUB_STEP_SUMMARY"
+      - *compiler-cache-stats
 
-  tests:
-    name: Tests (${{ matrix.target }})
-    needs: [ffmpeg-prewarm, prek]
+  core:
+    name: Core (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-            target: linux-x86_64
-          - os: macos-15
-            target: macos-arm64
-          - os: macos-15-intel
-            target: macos-x86_64
-          - os: windows-2025
-            target: windows-x86_64
+    strategy: *platforms
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target/sdk-tests
-      SDK_LIBRARY_FEATURES: media,gpu,underwater-ai,ai-stitching
-      INSTA360_RS_REQUIRE_UNDERWATER_AI: '1'
-      INSTA360_RS_REQUIRE_AI_STITCHING: '1'
-      PYO3_PYTHON: python
     steps:
       - uses: actions/checkout@v5.1.0
-      - uses: ./.github/actions/setup-linux
-        if: runner.os == 'Linux'
       - uses: ./.github/actions/setup-rust
-        if: runner.os != 'Linux'
-      - uses: ./.github/actions/setup-native-wheel
-        if: runner.os != 'Linux'
+      - if: runner.os == 'Windows'
+        uses: ./.github/actions/setup-msvc
       - uses: ./.github/actions/setup-sccache
-        if: runner.os != 'Linux'
-      - uses: actions/download-artifact@v8.0.2
-        if: runner.os != 'Linux'
-        with:
-          name: ffmpeg-${{ matrix.target }}
-          path: .cache/artifacts
-      - name: Configure the prepared native SDK
-        if: runner.os != 'Linux'
-        shell: bash
-        run: |
-          tar -xzf .cache/artifacts/ffmpeg-sdk.tar.gz -C .
-          python scripts/ci/use-ffmpeg.py
       - uses: Swatinem/rust-cache@v2.9.2
-        if: runner.os != 'Linux'
         with:
-          add-job-id-key: false
-          cache-workspace-crates: true
-          cache-all-crates: true
           cache-on-failure: true
-          workspaces: |
-            . -> target/sdk-tests
-            . -> target/wheel-native
-          cache-directories: |
-            ~/.cache/prek
-            .cache/wheel
-            .cache/wheel-native
-
-      - uses: ./.github/actions/setup-test-tools
-        if: runner.os != 'Linux'
-      - name: Require Linux software Vulkan execution
-        if: runner.os == 'Linux'
-        run: |
-          echo 'INSTA360_RS_REQUIRE_GPU=1' >> "$GITHUB_ENV"
-          echo 'INSTA360_RS_REQUIRE_MNN_GPU=1' >> "$GITHUB_ENV"
-      - name: Verify fixture prerequisites
-        run: python scripts/ci/check-test-tools.py
-      - name: Check library formatting and strict Clippy
-        shell: bash
-        run: |
-          cargo fmt --all -- --check
-          cargo clippy --locked --all-targets --features "$SDK_LIBRARY_FEATURES" -- -D warnings
-      - name: Library tests with shipping features
-        shell: bash
-        run: cargo test --locked --all-targets --features "$SDK_LIBRARY_FEATURES"
+          cache-all-crates: true
+          cache-workspace-crates: true
+          workspaces: . -> target/sdk-tests
       - name: Core tests and doctests without default features
         shell: bash
         run: |
           cargo test --locked --all-targets --no-default-features
           cargo test --locked --doc --no-default-features
-      - name: All Rust test targets
-        run: cargo test --locked --all-targets --all-features
-      - name: Isolated neural numerical references
+      - *compiler-cache-stats
+
+  shipping:
+    name: Shipping library (${{ matrix.target }})
+    needs: [core, ffmpeg-prewarm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy: *platforms
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/sdk-tests
+      INSTA360_RS_REQUIRE_UNDERWATER_AI: '1'
+      INSTA360_RS_REQUIRE_AI_STITCHING: '1'
+    steps:
+      - uses: actions/checkout@v5.1.0
+      - uses: ./.github/actions/setup-sdk-tests
+        with:
+          target: ${{ matrix.target }}
+      - name: Strict shipping-feature Clippy
         shell: bash
         run: |
-          for features in "--features=$SDK_LIBRARY_FEATURES" --all-features; do
-            for reference in underwater::ai::tests::aquavision_thread_budget_preserves_numerical_and_temporal_contracts underwater::model::tests::model_varied_tensors_match_complete_reference underwater::model::tests::gpu_varied_tensors_match_complete_reference seam_ai::tests::gpu_every_flow_value_matches_independent_direct_mnn_reference; do
-              cargo test --locked "$features" --lib "$reference" -- --ignored --exact --nocapture --test-threads=1
-            done
-          done
+          cargo clippy --locked --all-targets --features "$SDK_LIBRARY_FEATURES" -- -D warnings
+      - name: Library tests with shipping features
+        shell: bash
+        run: cargo test --locked --all-targets --features "$SDK_LIBRARY_FEATURES"
+      - *compiler-cache-stats
+
+  cli-release:
+    name: CLI and release build (${{ matrix.target }})
+    needs: [core, ffmpeg-prewarm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy: *platforms
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/sdk-tests
+      INSTA360_RS_REQUIRE_UNDERWATER_AI: '1'
+      INSTA360_RS_REQUIRE_AI_STITCHING: '1'
+    steps:
+      - uses: actions/checkout@v5.1.0
+      - uses: ./.github/actions/setup-sdk-tests
+        with:
+          target: ${{ matrix.target }}
+      - name: Test CLI-only behavior with all features
+        shell: bash
+        run: |
+          cargo test --locked --all-features --lib media::cli::tests::
+          cargo test --locked --all-features --bins
+          cargo test --locked --all-features --test extraction cli_extract_returns_a_completed_manifest -- --exact
       - name: Rust documentation tests
         run: cargo test --locked --doc --all-features
       - name: Release build (library, CLI, and examples)
         run: cargo build --locked --release --lib --bins --examples --all-features
-      - name: Exhaustive optimized LUT byte-domain correctness
-        if: runner.os == 'Linux'
-        run: >-
-          cargo test --locked --release --all-features --lib
-          underwater::ilut::tests::exhaustive_optimized_grids_match_scalar_byte_domain
-          -- --ignored --exact
-      - name: Python binding Rust unit tests
-        shell: bash
-        run: |
-          # The Rust test executable loads the active interpreter's shared library.
-          base="$(python -c 'import sys; print(sys.base_prefix)')"
-          case "$RUNNER_OS" in
-            Windows)
-              base="$(cygpath -u "$base")"
-              venv="$(cygpath -u "$VIRTUAL_ENV")"
-              export PATH="$venv/Scripts:$base:$PATH"
-              ;;
-            Linux) export LD_LIBRARY_PATH="$base/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
-            macOS) export DYLD_FALLBACK_LIBRARY_PATH="$base/lib${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}" ;;
-          esac
-          cargo test --locked --manifest-path src-python/Cargo.toml --all-targets
       - name: Check isolated features and media exports with AI disabled
         if: runner.os == 'Linux'
         shell: bash
@@ -270,19 +196,76 @@ jobs:
           path: dist/crates/*.crate
           if-no-files-found: error
           compression-level: 0
-      - uses: Swatinem/rust-cache@v2.9.2
-        if: runner.os == 'Linux'
-        with:
-          add-job-id-key: false
-          cache-workspace-crates: true
-          cache-all-crates: true
-          cache-on-failure: true
-          workspaces: . -> target/wheel-build
-          cache-directories: |
-            ~/.cache/prek
-            .cache/wheel
-            .cache/wheel-native
+      - *compiler-cache-stats
 
+  numerical:
+    name: Numerical references (${{ matrix.target }})
+    needs: [core, ffmpeg-prewarm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy: *platforms
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/sdk-tests
+      INSTA360_RS_REQUIRE_UNDERWATER_AI: '1'
+      INSTA360_RS_REQUIRE_AI_STITCHING: '1'
+    steps:
+      - uses: actions/checkout@v5.1.0
+      - uses: ./.github/actions/setup-sdk-tests
+        with:
+          target: ${{ matrix.target }}
+          fixtures: 'false'
+      - name: Isolated neural numerical references
+        shell: bash
+        run: |
+          references=(
+            underwater::ai::tests::aquavision_thread_budget_preserves_numerical_and_temporal_contracts
+            underwater::model::tests::model_varied_tensors_match_complete_reference
+            underwater::model::tests::gpu_varied_tensors_match_complete_reference
+            seam_ai::tests::gpu_every_flow_value_matches_independent_direct_mnn_reference
+          )
+          for reference in "${references[@]}"; do
+            cargo test --locked --features "$SDK_LIBRARY_FEATURES" --lib "$reference" -- --ignored --exact --nocapture --test-threads=1
+          done
+      - name: Exhaustive optimized LUT byte-domain correctness
+        if: runner.os == 'Linux'
+        run: >-
+          cargo test --locked --release --all-features --lib
+          underwater::ilut::tests::exhaustive_optimized_grids_match_scalar_byte_domain
+          -- --ignored --exact
+      - *compiler-cache-stats
+
+  wheel:
+    name: Python wheel (${{ matrix.target }})
+    needs: ffmpeg-prewarm
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy: *platforms
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target/sdk-tests
+      INSTA360_RS_REQUIRE_UNDERWATER_AI: '1'
+      INSTA360_RS_REQUIRE_AI_STITCHING: '1'
+      PYO3_PYTHON: python
+    steps:
+      - uses: actions/checkout@v5.1.0
+      - uses: ./.github/actions/setup-sdk-tests
+        with:
+          target: ${{ matrix.target }}
+          wheel: 'true'
+      - name: Python binding Rust unit tests
+        shell: bash
+        run: |
+          # The Rust test executable loads the active interpreter's shared library.
+          base="$(python -c 'import sys; print(sys.base_prefix)')"
+          case "$RUNNER_OS" in
+            Windows)
+              base="$(cygpath -u "$base")"
+              venv="$(cygpath -u "$VIRTUAL_ENV")"
+              export PATH="$venv/Scripts:$base:$PATH"
+              ;;
+            Linux) export LD_LIBRARY_PATH="$base/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+            macOS) export DYLD_FALLBACK_LIBRARY_PATH="$base/lib${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}" ;;
+          esac
+          cargo test --locked --manifest-path src-python/Cargo.toml --all-targets
       - name: Restore container paths in the Linux SDK
         if: runner.os == 'Linux'
         # Rust's host setup relocated pkg-config files. The manylinux builder
@@ -330,7 +313,7 @@ jobs:
 
   python-test:
     name: Python ${{ matrix.python }} - tests against wheel
-    needs: tests
+    needs: wheel
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -364,7 +347,7 @@ jobs:
 
   trigger-release:
     name: Trigger matching release
-    needs: [prek, tests, python-test]
+    needs: [prek, core, shipping, cli-release, numerical, wheel, python-test]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:

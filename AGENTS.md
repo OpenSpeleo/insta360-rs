@@ -31,7 +31,8 @@ Keep these support boundaries explicit.
 
 - Use shared sccache storage for every CI compiler invocation, including native
   prewarming and container builds. Let sccache distinguish compilers, sources
-  and flags; do not add manual compiler-cache keys or per-job snapshots.
+  and flags. Use one stable GitHub sccache namespace per compiling distribution
+  and CPU architecture across every suite, CI and release.
 - Persist Cargo downloads, workspace and native build outputs, prepared SDKs,
   and package/tool caches through the existing automatic cache tooling. Never
   disable target caching or intentionally discard a native build tree.
@@ -207,21 +208,11 @@ cargo test --locked --all-targets --no-default-features
 cargo test --locked --doc --no-default-features
 ```
 
-For media, GPU, CLI, or shared public API changes, run the combined
-configuration used by CI's Linux, macOS ARM64/x86_64 and Windows test matrix:
-
-```sh
-cargo test --locked --all-targets --all-features
-cargo test --locked --doc --all-features
-cargo build --locked --release --lib --bins --examples --all-features
-```
-
-All-feature builds exclude disabled-feature code. CI also runs all targets and
-strict Clippy with the shipping library features
-(`media,gpu,underwater-ai,ai-stitching`). Linux CI retains isolated
-`cargo check --all-targets` configurations and the media-only export failure
-tests. Preserve these distinct contracts when changing CI; see `docs/CI.md` for
-exact commands.
+Test the shipping library configuration with strict Clippy and all targets using
+`media,gpu,underwater-ai,ai-stitching`. Exercise the CLI-only cases, doctests
+and release build with all features. Run each of the four numerical references
+in its own process under shipping features. Linux retains isolated feature
+checks and media-only export failures. See `docs/CI.md` for commands.
 
 Default workspace members exclude the Python extension to preserve feature
 isolation. Test its Rust code separately:
@@ -316,11 +307,11 @@ validation.
 
 `.github/workflows/ci.yml` owns all test suites and runs on `master` pushes and
 manual dispatch. Pull requests, tags, and other branch pushes do not trigger it;
-dispatch CI explicitly when branch validation is needed. One Tests matrix runs
-all-feature Rust tests and the full Python 3.15 repaired-wheel suite on Linux,
-macOS ARM64/x86_64 and Windows. Linux also runs lint, feature-boundary/package
-checks and Python 3.11-3.14 against the same wheel. Linux Vulkan and Windows
-D3D12 execution are required; macOS Metal availability is reported explicitly.
+dispatch CI explicitly when branch validation is needed. Core, shipping library,
+CLI and release build, numerical references, and Python wheel suites cover the
+four platforms. Test the Linux wheel on Python 3.11–3.14 after the wheel
+producer finishes. Gate release on every suite, the compatibility matrix and
+prek.
 
 Use tagged `astral-sh/setup-uv` directly for CI Python environments. Keep the
 wheel compatibility matrix's interpreter selection. Compiler-cache setup
@@ -336,14 +327,12 @@ Cargo's package build verification and archive-size checks enabled.
 
 Release builds Linux, macOS ARM64/x86_64, and Windows x86_64 wheels and a Linux
 source distribution; both publishing jobs wait for every wheel build. macOS and
-Windows jobs build and repair wheels without runtime test suites. The shared
-source-built Linux FFmpeg SDK uses an exact native/image cache key, then falls
-back to the verified CI run's SDK artifact, then compilation if unavailable.
-macOS and Windows prewarm matching SDKs for CI and reuse the same cache/artifact
-fallback during release, rechecking the current host fingerprint. Cargo owns the
-MNN source build; wheel builders preserve notices from its locked source
-package. Keep the existing Rust profiles and Maturin build settings unchanged
-unless explicitly requested. The Python extension keeps `publish = false` for
+Windows jobs build and repair wheels without runtime test suites. CI publishes
+one FFmpeg SDK per platform per run. Release uses the verified source run's
+platform artifact and builds a compatible prefix when needed. Cargo owns the MNN
+source build; wheel builders preserve notices from its locked source package.
+Keep the existing Rust profiles and Maturin build settings unchanged unless
+explicitly requested. The Python extension keeps `publish = false` for
 crates.io.
 
 `[workspace.package].version` is the package-version authority. All eight crates

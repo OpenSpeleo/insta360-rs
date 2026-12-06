@@ -155,11 +155,10 @@ impl SequenceInput<'_> {
                     self.copies.audio_count += 1;
                     format!("audio_{:03}", self.copies.audio_count)
                 };
-                let muxer = Muxer::try_new_named(
+                let muxer = Muxer::try_new(
                     source,
                     &stream,
                     self.output_dir,
-                    Path::new(""),
                     &stem,
                     true,
                     &mut self.copies.warnings,

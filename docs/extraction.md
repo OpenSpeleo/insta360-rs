@@ -156,7 +156,8 @@ contains the original artifact bytes from every source input. Each
 `size`. Container boxes, proprietary tails and calibration profiles may differ
 between chapters; a shared payload is an indexed bundle, not a new standalone
 container or calibration file. No original artifact is overwritten by a later
-chapter.
+chapter. Stream artifact names use forward slashes on every platform, so an
+archive copied from Windows retains the same lookup keys.
 
 The sequence manifest uses schema version 3. Its input descriptions retain the
 source identity, timeline start, container and media properties, but artifact

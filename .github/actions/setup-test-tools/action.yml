@@ -1,25 +1,41 @@
 ---
 name: Set up media test tools
 description: Full FFmpeg fixture executables and the platform's GPU test policy
+inputs:
+  linux-build-tools:
+    description: Install compiler headers and enable required MNN GPU tests on Linux
+    default: 'false'
+  fixtures:
+    description: Install ffmpeg and ffprobe for media fixtures
+    default: 'true'
 runs:
   using: composite
   steps:
-    - name: Install fixture tools and software Vulkan (Linux)
+    - name: Install Linux test dependencies and configure software Vulkan
       if: runner.os == 'Linux'
       shell: bash
       run: |
+        packages=(mesa-vulkan-drivers libvulkan1 vulkan-tools)
+        if [[ "${{ inputs.fixtures }}" == true ]]; then packages+=(ffmpeg); fi
+        if [[ "${{ inputs.linux-build-tools }}" == true ]]; then
+          packages+=(build-essential pkg-config libclang-dev clang llvm-dev cmake libvulkan-dev)
+        fi
         sudo apt-get update
-        sudo apt-get install --no-install-recommends -y ffmpeg mesa-vulkan-drivers libvulkan1 vulkan-tools
+        sudo apt-get install --no-install-recommends -y "${packages[@]}"
+        if [[ "${{ inputs.linux-build-tools }}" == true ]]; then
+          echo "LIBCLANG_PATH=$(llvm-config --libdir)" >> "$GITHUB_ENV"
+          echo 'INSTA360_RS_REQUIRE_MNN_GPU=1' >> "$GITHUB_ENV"
+        fi
         mkdir -p "$RUNNER_TEMP/xdg-runtime"
         chmod 700 "$RUNNER_TEMP/xdg-runtime"
         echo "XDG_RUNTIME_DIR=$RUNNER_TEMP/xdg-runtime" >> "$GITHUB_ENV"
         echo 'VK_LOADER_DRIVERS_SELECT=lvp_icd*' >> "$GITHUB_ENV"
     - name: Install fixture tools (macOS)
-      if: runner.os == 'macOS'
+      if: runner.os == 'macOS' && inputs.fixtures == 'true'
       shell: bash
       run: brew install ffmpeg
     - name: Install static fixture tools (Windows)
-      if: runner.os == 'Windows'
+      if: runner.os == 'Windows' && inputs.fixtures == 'true'
       shell: pwsh
       run: |
         choco install ffmpeg --yes --no-progress

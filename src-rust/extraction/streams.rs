@@ -178,14 +178,17 @@ impl StreamOutput {
         playable: bool,
     ) -> Result<Self> {
         let index = stream.index();
-        let directory = PathBuf::from(format!("streams/{index:03}"));
+        let directory = format!("streams/{index:03}");
         let absolute = output_dir.join(&directory);
         std::fs::create_dir_all(&absolute)
             .map_err(|error| crate::error::io_error(&absolute, error))?;
-        let payload = OutputFile::new(output_dir, directory.join("packets.bin"))?;
-        let packets = OutputFile::new(output_dir, directory.join("packets.jsonl"))?;
-        let mut side_data = OutputFile::new(output_dir, directory.join("side_data.bin"))?;
-        let mut extradata = OutputFile::new(output_dir, directory.join("extradata.bin"))?;
+        // These names are published in JSON and must use archive separators on every host.
+        let create_artifact =
+            |name: &str| OutputFile::new(output_dir, format!("{directory}/{name}").into());
+        let payload = create_artifact("packets.bin")?;
+        let packets = create_artifact("packets.jsonl")?;
+        let mut side_data = create_artifact("side_data.bin")?;
+        let mut extradata = create_artifact("extradata.bin")?;
         let parameters = stream.parameters();
         // SAFETY: the parameters borrow their live stream; scalar fields and the
         // checked extradata slice are only read during this borrow.
@@ -243,7 +246,14 @@ impl StreamOutput {
             extradata.relative,
         ];
         let muxer = if playable {
-            Muxer::try_new(source, stream, output_dir, &directory, warnings)?
+            Muxer::try_new(
+                source,
+                stream,
+                output_dir,
+                &format!("{directory}/media"),
+                false,
+                warnings,
+            )?
         } else {
             None
         };
@@ -369,20 +379,7 @@ impl Muxer {
         source: &ffmpeg::format::context::Input,
         stream: &ffmpeg::Stream<'_>,
         output_dir: &Path,
-        directory: &Path,
-        warnings: &mut Vec<String>,
-    ) -> Result<Option<Self>> {
-        Self::try_new_named(
-            source, stream, output_dir, directory, "media", false, warnings,
-        )
-    }
-
-    fn try_new_named(
-        source: &ffmpeg::format::context::Input,
-        stream: &ffmpeg::Stream<'_>,
-        output_dir: &Path,
-        directory: &Path,
-        stem: &str,
+        relative_stem: &str,
         preserve_timestamps: bool,
         warnings: &mut Vec<String>,
     ) -> Result<Option<Self>> {
@@ -404,7 +401,7 @@ impl Muxer {
         };
         let mut failures = Vec::new();
         for &(format, extension) in candidates {
-            let relative = directory.join(format!("{stem}.{extension}"));
+            let relative = PathBuf::from(format!("{relative_stem}.{extension}"));
             let absolute = output_dir.join(&relative);
             let file = create_file(&absolute)?;
             let attempt = (|| {
@@ -878,11 +875,10 @@ mod tests {
             std::fs::read(target.join("streams/000/packets.bin")).unwrap(),
             samples
         );
-        let media = target.join(
-            result.description["streams"][0]["media_file"]
-                .as_str()
-                .unwrap(),
-        );
+        let stream = &result.description["streams"][0];
+        assert_eq!(stream["packet_payload"], "streams/000/packets.bin");
+        assert_eq!(stream["media_file"], "streams/000/media.mka");
+        let media = target.join(stream["media_file"].as_str().unwrap());
         let mut remuxed = ffmpeg::format::input(&media).unwrap();
         let mut remuxed_bytes = Vec::new();
         loop {

@@ -39,9 +39,9 @@ exchanges GitHub's identity for a short-lived token immediately before Cargo
 publishes. PyPI uses the official PyPA publishing action and its trusted
 publishing support. The Python publishing job also receives
 `attestations: write` to store build provenance on GitHub. CI's final dispatch
-job receives `actions: write`; release's CI verification and Linux build jobs
-receive `actions: read` to inspect the run and retrieve its FFmpeg SDK. Build
-jobs have read-only repository permissions.
+job receives `actions: write`. Release verification and wheel jobs receive
+`actions: read` to inspect the run and retrieve its platform SDK artifacts.
+Build jobs have read-only repository permissions.
 
 The library depends on six `insta360-rs-data-*` packages; all seven published
 packages must be available on crates.io. Every compressed archive must be
@@ -158,25 +158,17 @@ Release builds fresh Linux, macOS ARM64/x86_64, and Windows x86_64 wheels; Linux
 also supplies the sdist. Both registry jobs wait for every wheel build. No CI
 distribution artifacts are reused. Maturin builds each wheel from an sdist to
 verify source completeness, using the existing release settings and Rust
-profiles. Release first tries the exact native/image cache key for the completed
-Linux FFmpeg SDK. On a miss it downloads only `ffmpeg-linux-x86_64` from the
-verified source CI run; if that artifact is absent or expired, the builder
-compiles the SDK. macOS and Windows use the shared native prewarm action:
-restore the matching platform cache, fall back to `ffmpeg-<platform>` from the
-verified CI run, then verify or build the current host fingerprint. Their SDK
-archives retain complete prefixes and verified sources. Cargo builds MNN from
-its locked source dependency. Native caches created on a release tag are
-available to same-tag reruns, not other release tags; matching default-branch
-caches may also be restored. See
-[cache scope](CI.md#github-setup-and-maintenance).
+profiles. Each release wheel job downloads its `ffmpeg-<platform>` SDK from the
+verified source CI run. The builder can prepare a compatible SDK if the artifact
+is unavailable or the host fingerprint changed. The archives contain complete
+installation prefixes and verified sources. Cargo builds MNN from its locked
+source dependency.
 
-Wheel and Rust-publication jobs also use the same sccache setup as CI. Rust, the
-native adapter and MNN compilation are cached; linking and archiving remain
-uncached. Linux wheel compilation uses a separate manylinux cache and a verified
-Linux musl sccache executable. Each job reports and flushes compiler statistics
-before saving its cache snapshot. See
-[compiler caching](CI.md#github-setup-and-maintenance) for the native language
-coverage and cache-migration boundary.
+Wheel and Rust-publication jobs share CI's stable sccache namespace for the
+compiling distribution and CPU architecture. The manylinux container uses its
+own distro/architecture namespace across prewarm and wheel builds. Jobs report
+and flush compiler statistics. See
+[compiler caching](CI.md#github-setup-and-maintenance).
 
 Rust packages and verifies all seven crates and checks their sizes before
 requesting its temporary credential. It then uses one
@@ -211,13 +203,13 @@ wheels for:
 | macOS x86_64   | macOS 11+                    | Build and repair   |
 | Windows x86_64 | win_amd64                    | Build and repair   |
 
-CI runs all-feature Rust tests and the full Python 3.15 suite against a repaired
-wheel on each of these four platforms. Linux additionally runs a clean-container
-smoke test and Python 3.11–3.14 against its same wheel. Release wheels are fresh
-builds and do not undergo those runtime suites. Linux software Vulkan and
-Windows D3D12 execution are required in CI; macOS Metal coverage depends on
-adapter availability and is reported in the job summary. Real-camera and
-physical GPU qualification remain separate.
+CI runs the platform Rust suites and the full Python 3.15 suite against a
+repaired wheel on each of these four platforms. Linux additionally runs a
+clean-container smoke test and Python 3.11–3.14 against its same wheel. Release
+wheels are fresh builds and do not undergo those runtime suites. Linux software
+Vulkan and Windows D3D12 execution are required in CI; macOS Metal coverage
+depends on adapter availability and is reported in the job summary. Real-camera
+and physical GPU qualification remain separate.
 
 Shipped wheels enable both `underwater-ai` and `ai-stitching`. CI requires both
 capabilities from the installed extension and executes all seam modes through
@@ -332,12 +324,11 @@ transaction, so network or registry failures can still leave a partial release.
 If release artifacts have expired, dispatch a new release run at the same
 immutable tag with a still-successful CI run ID and its current attempt. This
 rebuilds distributions without rerunning CI or reusing CI's test artifacts.
-Expired FFmpeg SDK artifacts do not require a new CI run: release can restore
-the exact compatible cache or compile the SDK. If the source CI run itself is no
-longer available or successful, run CI at the tag first. Before regenerating a
-partially published release, verify existing registry files: a fresh build can
-have different bytes and cannot replace an existing upload. Do not substitute
-local or unrelated workflow artifacts. Keep the repository, workflow filename,
-environment, and tag rules aligned with the trusted publisher when diagnosing
-OIDC errors. Changing only an API token secret does not repair an OIDC identity
-mismatch.
+Release can rebuild an expired FFmpeg SDK artifact from its verified sources. If
+the source CI run itself is no longer available or successful, run CI at the tag
+first. Before regenerating a partially published release, verify existing
+registry files: a fresh build can have different bytes and cannot replace an
+existing upload. Do not substitute local or unrelated workflow artifacts. Keep
+the repository, workflow filename, environment, and tag rules aligned with the
+trusted publisher when diagnosing OIDC errors. Changing only an API token secret
+does not repair an OIDC identity mismatch.

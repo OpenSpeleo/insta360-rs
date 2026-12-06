@@ -3,12 +3,12 @@
 [CI](../.github/workflows/ci.yml) owns all test suites and runs on pushes to
 `master` and manual dispatch. Pull requests, tag pushes, and pushes to other
 branches, including Dependabot branches, do not start CI. To check a branch
-before merging, manually dispatch the workflow for that branch. One `Tests`
-matrix runs all-feature Rust tests and the full installed-wheel Python 3.15
-suite on Linux x86_64 (`ubuntu-24.04`), macOS ARM64 (`macos-15`), macOS x86_64
-(`macos-15-intel`), and Windows x86_64 (`windows-2025`). Linux also runs lint,
-feature-boundary checks, package verification and Python 3.11–3.14 compatibility
-tests against its same wheel. There is no separate underwater inference job.
+before merging, manually dispatch the workflow for that branch. Five test suites
+share the Linux x86_64, macOS ARM64/x86_64 and Windows x86_64 platform matrix.
+Core tests and FFmpeg preparation can start immediately. The wheel build depends
+only on the FFmpeg producer. The shipping library, CLI and release build, and
+numerical references can run in parallel after core tests and FFmpeg preparation
+finish. Full prek runs independently once its SDK is available.
 
 After every check passes, CI fetches tags and looks for the workspace's exact
 `vMAJOR.MINOR.PATCH` version tag on the tested commit. If present, it dispatches
@@ -71,49 +71,27 @@ compiler PATH and uses the action-provided MSYS tools directory. FrameForge's
 native SDK setup follows the same order. Actual Windows package-cache saving and
 downstream compilation must be qualified on a hosted Windows runner.
 
-One Prepare FFmpeg matrix covers Linux, macOS ARM64/x86_64 and Windows. Each row
-identifies, restores or builds, and uploads its platform's SDK. The Linux row
-calls `scripts/ci/build-wheel.sh --prewarm`, which runs Docker with the pinned
-manylinux_2_28 image. It reads the cache key from that same builder, so CI and
-local builds share one image pin and one native build identity. The key covers
-the image digest, FFmpeg build script, and
-`scripts/ci/ffmpeg-runtime-config.sh`; Rust/Python and wheel-packaging changes
-do not invalidate the native SDK.
+Prepare FFmpeg produces one SDK artifact per platform per CI run:
+`ffmpeg-linux-x86_64`, `ffmpeg-macos-arm64`, `ffmpeg-macos-x86_64` and
+`ffmpeg-windows-x86_64`. The archive contains the installation prefix, headers,
+libraries, notices and verified source downloads. Each consumer downloads its
+platform's artifact. The producers retain native build trees through the
+existing build caching. Their recipe fingerprints select compatible installed
+prefixes when inputs change.
 
-The prewarm job caches only the completed `dist/ffmpeg-sdk.tar.gz`, containing
-the installed libraries, headers, notices, and verified source downloads. On an
-exact cache hit the Linux row skips Docker, package installation and
-compilation. On a miss it builds and validates the SDK, then saves the archive
-before uploading `ffmpeg-linux-x86_64`. The job summary reports the cache key
-and whether it restored or built the SDK. The Linux lint, Rust, and wheel jobs
-download that exact artifact. `use-ffmpeg.py` relocates pkg-config metadata and
-exports library paths for the consuming checkout. After the Linux host checks,
-Tests restores the pristine archive before building the wheel: its pkg-config
-files must again refer to the container's `/wheel-cache` mount. Release can
-restore the same completed SDK using the exact native/image cache key. On a
-miss, it downloads only `ffmpeg-linux-x86_64` from the verified source CI run.
-If that SDK artifact is absent or expired, the Linux wheel builder compiles the
-SDK. The wheel and sdist are always built afresh.
+Linux prepares FFmpeg in the pinned manylinux image with
+`scripts/ci/build-wheel.sh --prewarm`. Linux host jobs relocate pkg-config
+metadata with `use-ffmpeg.py`. Container builds use the archive's original
+metadata for the `/wheel-cache` mount. On macOS and Windows,
+`build-native-wheel.py --prewarm` prepares FFmpeg and x265, plus zlib on
+Windows. macOS consumers use `DYLD_FALLBACK_LIBRARY_PATH` with the SDK's
+`@rpath` libraries. Windows consumers receive `FFMPEG_DIR` and the SDK's DLL
+directory on PATH.
 
-The macOS and Windows rows in the same matrix prepare their SDKs using
-`build-native-wheel.py --prewarm`. This mode builds only FFmpeg and x265 (plus
-Windows zlib), then archives the completed prefix and verified source downloads;
-it does not build MNN or a wheel. `--cache-key` shares the wheel builder's
-native recipe, host, CMake and deployment-target identity, independently of Rust
-or Python packaging changes. `prewarm-native-ffmpeg` restores the completed
-archive and reruns preparation: an existing matching prefix skips compilation,
-while a changed host fingerprint selects a new build. Artifacts are named
-`ffmpeg-macos-arm64`, `ffmpeg-macos-x86_64` and `ffmpeg-windows-x86_64`.
-
-Native tests consume those artifacts. `use-ffmpeg.py` relocates pkg-config paths
-and exports compiler/runtime paths. macOS libraries use `@rpath` names with
-`DYLD_FALLBACK_LIBRARY_PATH`, preserving the separate Homebrew fixture tool's
-absolute library dependencies. Windows receives `FFMPEG_DIR` and the SDK DLL
-directory on PATH. Native release builds use the same prewarm action and cache,
-with the verified source CI artifact as fallback before rebuilding. MNN is built
-by Cargo through the exact `mnn-src` dependency, with the same compiler and
-deployment-target environment as the native adapter. Ordinary Cargo target
-caching covers that build; there is no separate MNN SDK preparation job.
+Release requests the platform SDK from the verified source CI run. The wheel
+builder can prepare a matching prefix if the artifact expired or the build
+environment changed. Cargo builds MNN from the locked `mnn-src` package. Maturin
+builds fresh release distributions.
 
 The separate system `ffmpeg`/`ffprobe` executables generate test fixtures; the
 application links the prepared FFmpeg libraries. Fixture generation needs
@@ -154,33 +132,27 @@ requirements to test explicit disabled-feature errors.
 
 ## Checks and artifacts
 
-| Job                              | Coverage                                                                                                                                                                                                  |
-| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Prepare FFmpeg (each platform)   | Restore or build the matching native SDK once for downstream consumers                                                                                                                                    |
-| Full prek                        | Both hook configurations, all Rust manifests and CI-script unit tests                                                                                                                                     |
-| Tests (each platform)            | Core tests and doctests, library Clippy/tests, all-feature Rust tests and doctests, isolated neural references, release builds and binding tests; build/repair a wheel and run the full Python 3.15 suite |
-| Tests (Linux), additional checks | Compile isolated features and the declared Rust minimum, execute disabled-AI failure tests, build API docs, verify extracted crates, and smoke-test the wheel in a clean container                        |
-| Python 3.11–3.14 installed wheel | Test the same Linux wheel on the other CI interpreters; 3.15 already ran in Tests (Linux)                                                                                                                 |
-| Trigger matching release         | Dispatch release for the matching tag only after every test platform and compatibility row passes                                                                                                         |
+| Job                      | Coverage                                                                                                                                                                                                    |
+| ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Prepare FFmpeg           | Publish the platform SDK for this run                                                                                                                                                                       |
+| Full prek                | Both hook configurations, including workspace formatting, all-feature Clippy and CI-script unit tests                                                                                                       |
+| Core                     | No-default-feature tests and doctests                                                                                                                                                                       |
+| Shipping library         | Strict Clippy and all test targets with `media,gpu,underwater-ai,ai-stitching`                                                                                                                              |
+| CLI and release build    | CLI-specific tests with all features, all-feature doctests, optimized library, CLI and example builds. Linux adds feature boundaries, disabled-AI exports, MSRV, API docs and extracted-crate qualification |
+| Numerical references     | Four isolated neural references with shipping features, plus the optimized LUT check on Linux                                                                                                               |
+| Python wheel             | Binding Rust tests, wheel build and repair, and installed-wheel tests on Python 3.15. Linux also smoke-tests the wheel in a clean container                                                                 |
+| Python 3.11–3.14         | Test the wheel from the Linux wheel job across the other CI interpreters                                                                                                                                    |
+| Trigger matching release | Dispatch release for the matching tag after every required suite and compatibility job succeeds                                                                                                             |
 
-Every platform runs the full core suite and doctests without default features.
-The library configuration used by FrameForge enables
-`media,gpu,underwater-ai,ai-stitching` and runs strict Clippy and all test
-targets without enabling the SDK CLI. The all-features suite also exercises the
-CLI. These SDK jobs consume the prepared FFmpeg SDK from the upstream workflow.
-FrameForge owns qualification of its own FFmpeg build and application
-integration.
+The shipping suite tests the library features consumed by FrameForge. The CLI
+suite covers the additional CLI targets and feature-gated cases. Linux also
+tests extracted crates to catch missing or incorrect package contents.
+FrameForge owns qualification of its application integration and FFmpeg build.
 
-Linux also compiles each feature in isolation and exercises failed exports with
-media enabled and AI disabled. Extracted crate tests verify the published files.
-
-The four ignored neural reference tests run separately in fresh processes for
-both the library and all-features configurations on every platform. MNN's
-process-global CPU worker pool retains its initial size, so running these amid
-other tests could silently clamp a requested thread budget. Each reference test
-creates its largest budget first and verifies the runtime's effective thread
-counts. Ordinary `--all-targets` tests alone do not execute this numerical
-contract.
+Each ignored neural reference runs in a fresh process. MNN's process-global CPU
+worker pool retains its initial size, so running a reference alongside other
+tests could silently clamp a requested thread budget. Each test creates its
+largest budget first and verifies the runtime's effective thread counts.
 
 Two isolated GPU checks use strict backend selection, the same numerical
 references and tolerances, and repeated session creation/destruction:
@@ -198,7 +170,7 @@ Linux/Windows or physical AMD/NVIDIA hardware.
 
 Linux also runs the ignored
 `underwater::ilut::tests::exhaustive_optimized_grids_match_scalar_byte_domain`
-test once, after the release build, using the primary compiler and ordinary
+test in the numerical reference suite using the primary compiler and ordinary
 release profile. It compares optimized step-4 and step-16 LUT application with
 the scalar reference across all 16,777,216 RGB inputs. This checks byte
 equality; it runs no timing benchmarks and adds no timing threshold to CI.
@@ -321,12 +293,13 @@ cargo clippy --locked --all-targets --features "$SDK_LIBRARY_FEATURES" -- -D war
 cargo test --locked --all-targets --features "$SDK_LIBRARY_FEATURES"
 cargo test --locked --all-targets --no-default-features
 cargo test --locked --doc --no-default-features
-cargo test --locked --all-targets --all-features
-for features in "--features=$SDK_LIBRARY_FEATURES" --all-features; do
-  for reference in underwater::ai::tests::aquavision_thread_budget_preserves_numerical_and_temporal_contracts underwater::model::tests::model_varied_tensors_match_complete_reference underwater::model::tests::gpu_varied_tensors_match_complete_reference seam_ai::tests::gpu_every_flow_value_matches_independent_direct_mnn_reference; do
-    cargo test --locked "$features" --lib "$reference" -- --ignored --exact --nocapture --test-threads=1
-  done
+cargo test --locked --all-features --lib media::cli::
+cargo test --locked --all-features --bin insta360-rs
+cargo test --locked --all-features --test extraction cli_extract_returns_a_completed_manifest -- --exact
+for reference in underwater::ai::tests::aquavision_thread_budget_preserves_numerical_and_temporal_contracts underwater::model::tests::model_varied_tensors_match_complete_reference underwater::model::tests::gpu_varied_tensors_match_complete_reference seam_ai::tests::gpu_every_flow_value_matches_independent_direct_mnn_reference; do
+  cargo test --locked --features "$SDK_LIBRARY_FEATURES" --lib "$reference" -- --ignored --exact --nocapture --test-threads=1
 done
+
 cargo test --locked --doc --all-features
 cargo build --locked --release --lib --bins --examples --all-features
 cargo test --locked --release --all-features --lib \
@@ -382,9 +355,9 @@ matrix.
 Enable Actions and allow the referenced actions. CI requires no repository
 secrets or publishing permissions. Its final dispatch job receives
 `actions: write`; other CI jobs have read-only repository permissions. Master
-pushes run Full prek, every platform's full Tests job, and the additional Linux
-Python compatibility jobs. PR checks are not started automatically, so requiring
-them for merging would require a manual CI run on the PR's current commit.
+pushes run Full prek, all five platform suites and the additional Linux Python
+compatibility jobs. PR checks are not started automatically, so requiring them
+for merging would require a manual CI run on the PR's current commit.
 
 `Swatinem/rust-cache` automatically validates Rust dependencies and build
 outputs, retaining workspace artifacts and downloaded crate sources without
@@ -392,16 +365,11 @@ manual job/compiler keys. Its additional directories retain prek environments,
 native source/build trees, completed SDK copies and container Cargo/rustup
 homes. No native build tree is deliberately discarded. Compiler results are
 stored directly through sccache's GitHub backend; local caches remain intact.
-Build artifacts transfer prepared libraries between CI jobs and provide each
-release platform's cache fallback. GitHub scopes cache access by ref: releases
-can restore the Linux SDK populated on the default branch, but a native cache
-created on one release tag is not available to another tag. Native caches can
-help same-tag reruns or restore matching default-branch entries; cross-tag hits
-are not guaranteed. See
+The prepared FFmpeg artifact supplies all SDK consumers in one CI run and the
+corresponding release. GitHub's ref-scoping and eviction rules also apply to the
+build caches. A release can restore accessible default-branch entries and build
+from a cold cache. See
 [GitHub's cache access rules](https://docs.github.com/en/actions/reference/workflows-and-actions/dependency-caching#restrictions-for-accessing-a-cache).
-Cache storage is subject to the repository limit and eviction policy. A miss
-must remain buildable. Check the cache result and key before treating a slow
-prewarm job as a compiler problem.
 
 Every Cargo build job also uses the shared `setup-sccache` action, including
 Clippy, extracted-package checks, the minimum-Rust check, wheels and Rust
@@ -411,9 +379,7 @@ publication. It pins sccache and Ninja in
 wrapper for the adapter; MNN's CMake build uses a compile-rule launcher covering
 C/C++, assembly and Metal Objective-C++. On Windows the launcher converts `/Zi`
 and `/ZI` to `/Z7`, including response files, so debug information remains in
-cacheable objects. Linking and archiving are not wrapped. Normal local
-Make/Cargo settings and the completed FFmpeg SDK cache identity remain
-unchanged.
+cacheable objects. Linking and archiving run directly.
 
 The workflows use `astral-sh/setup-uv` to activate a job-local CPython
 environment. The wheel compatibility matrix selects each supported minor
@@ -429,14 +395,15 @@ retained native build trees preserve those outputs. Cache activation preserves
 the requested sources, features, profiles and explicit toolchains; custom
 toolchains must provide equivalent compiler-wrapper coverage.
 
-Compiler results use sccache's GitHub Actions backend directly. Its own hashes
-separate compiler binaries, sources and flags; workflows supply no manual
-compiler-cache keys or per-job snapshots. The pinned Mozilla action exports the
-runtime credentials before the server starts. On Windows the compiler cache
-passes long Rust argument lists to rustc through response files, including the
-FFmpeg bindings’ codec configuration flags. Direct mode remains disabled. The
-configured disk directories remain available when ordinary local builds select
-the local backend.
+Compiler results use sccache's GitHub Actions backend directly. CI and release
+set `SCCACHE_GHA_VERSION` from the compiling distribution and CPU architecture.
+Suites, feature sets, profiles and recipe revisions share that namespace.
+Sccache computes each object's identity from its compiler and inputs. The pinned
+Mozilla action exports the runtime credentials before the server starts. On
+Windows the compiler cache passes long Rust argument lists to rustc through
+response files, including the FFmpeg bindings’ codec configuration flags. Direct
+mode remains disabled. The configured disk directories remain available when
+ordinary local builds select the local backend.
 
 Setup sets `SCCACHE_SKIP_CACHE_CHECK=true` on hosts and forwards it into wheel
 containers. The startup capability probe writes the fixed `.sccache_check`
@@ -451,15 +418,17 @@ or grant missing permissions. See sccache's
 
 The Linux wheel builder mounts the action's checksum-verified Linux musl binary
 and forwards the backend selection and runtime credentials by environment name.
-Both native prewarming and full wheel builds start the container cache before
-compilation. They rebase source/toolchain paths inside the container, report
-compiler statistics and flush the server before restoring output ownership. The
-mounted wheel cache also retains pip downloads and DNF packages between
-container builds. Ordinary local wheel builds without CI setup retain their
-existing behavior. Host statistics are reported separately. Service limits can
-prevent remote cache writes while compilation continues, so restored Cargo
-outputs or a successful build alone do not prove compiler-cache hits or GPU
-execution.
+The job disables idle shutdown for both daemons so the host keeps its compiler
+statistics while the container builds and tests run. Each daemon stops in its
+own cleanup step. Both native prewarming and full wheel builds start the
+container cache before compilation. They rebase source/toolchain paths inside
+the container, report compiler statistics and flush the server before restoring
+output ownership. The mounted wheel cache also retains pip downloads and DNF
+packages between container builds. Ordinary local wheel builds without CI setup
+retain their existing behavior. Host statistics are reported separately. Service
+limits can prevent remote cache writes while compilation continues, so restored
+Cargo outputs or a successful build alone do not prove compiler-cache hits or
+GPU execution.
 
 To qualify cache changes, use isolated temporary source/target/cache paths and
 rebuild the same inputs twice, retaining only the compiler cache between builds.

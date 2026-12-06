@@ -92,7 +92,7 @@ Ruff and formatting hooks can rewrite files; review changes and rerun them.
 test suite. Missing prerequisites fail instead of turning media coverage into
 skips. Rebuild the extension after Rust changes before running tests.
 
-CI's Full prek job runs both hook configurations. The common Tests matrix runs
+CI's Full prek job runs both hook configurations. The Python wheel matrix runs
 `scripts/run-tests.py` against a repaired wheel on Python 3.15 for Linux, macOS
 ARM64/x86_64 and Windows. Additional Python 3.11–3.14 jobs test the same Linux
 wheel retained as `python-test-dist-linux-x86_64`, avoiding a duplicate 3.15

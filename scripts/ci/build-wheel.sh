@@ -2,7 +2,7 @@
 # Build a repaired Linux wheel from its sdist, with a reproducible FFmpeg runtime.
 set -euo pipefail
 
-# One native identity for both the Actions SDK cache and the container prefix.
+# Validate prepared FFmpeg prefixes against the native recipe and builder image.
 # Rust/Python dependency and wheel-packaging changes do not rebuild FFmpeg.
 wheel_image=quay.io/pypa/manylinux_2_28_x86_64@sha256:53390351aeb4688114b02c36a23b3e6ce1166ee9b7afc5df1a4f776354fc764c
 native_cache_key() {
@@ -44,6 +44,7 @@ if [[ "${1:-}" != "--container" && "${1:-}" != "--container-prewarm" ]]; then
             --env INSTA360_SCCACHE_ENABLED=1
             --env SCCACHE_PATH=/usr/local/bin/sccache
             --env "SCCACHE_CACHE_SIZE=${SCCACHE_CACHE_SIZE:-1G}"
+            --env SCCACHE_IDLE_TIMEOUT
             --env SCCACHE_GHA_ENABLED
             --env SCCACHE_SKIP_CACHE_CHECK
             --env ACTIONS_CACHE_SERVICE_V2
@@ -108,6 +109,16 @@ source /build/source/scripts/ci/ffmpeg-runtime-config.sh
 if [[ ${INSTA360_SCCACHE_ENABLED:-0} == 1 ]]; then
     export SCCACHE_DIR=/compiler-cache SCCACHE_DIRECT=false
     export SCCACHE_GHA_ENABLED=${SCCACHE_GHA_ENABLED:-false}
+    # Setting GHA_VERSION enables remote caching even when GHA_ENABLED is false.
+    # Local container builds must still be able to use their disk cache alone.
+    case "${SCCACHE_GHA_ENABLED,,}" in
+        true|on|1)
+            # shellcheck source=/dev/null
+            source /etc/os-release
+            export SCCACHE_GHA_VERSION="${ID}-x64"
+            echo "sccache namespace: $SCCACHE_GHA_VERSION"
+            ;;
+    esac
     export SCCACHE_BASEDIRS=/build:/wheel-target:/wheel-cache
     sccache --start-server
     compiler_cache_started=1

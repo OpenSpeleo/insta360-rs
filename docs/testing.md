@@ -7,13 +7,15 @@ The [September stitching qualification](stitching-qualification.md) records the
 current full-suite results, corrective regressions and remaining platform and
 real-media limits.
 
-CI runs the all-feature Rust suite and the full Python 3.15 installed-wheel
-suite once on each supported platform. Linux retains compile checks for isolated
-features, the specific disabled-AI failure tests, extracted-archive verification
-and Python 3.11–3.14 compatibility. Feature-gated code that is absent from an
-all-feature build must keep focused coverage when the matrix changes. Media
-fixture capabilities are checked before testing; Linux Vulkan and Windows D3D12
-execution are required, while unavailable macOS Metal coverage is reported.
+CI splits Rust coverage across the core, shipping library, CLI and release
+build, and numerical reference suites. A separate Python wheel suite builds and
+tests the installed extension on Python 3.15 for each platform. Linux retains
+compile checks for isolated features, the specific disabled-AI failure tests,
+extracted-archive verification and Python 3.11–3.14 compatibility. Feature-gated
+code that is absent from an all-feature build must keep focused coverage when
+the matrix changes. Media fixture capabilities are checked before testing; Linux
+Vulkan and Windows D3D12 execution are required, while unavailable macOS Metal
+coverage is reported.
 
 ## Public fixtures
 

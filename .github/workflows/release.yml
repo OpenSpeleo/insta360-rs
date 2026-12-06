@@ -50,6 +50,8 @@ jobs:
     name: Build Linux release wheel and source distribution
     needs: verify-ci
     runs-on: ubuntu-24.04
+    env:
+      FFMPEG_TARGET: linux-x86_64
     timeout-minutes: 90
     permissions:
       contents: read
@@ -70,32 +72,21 @@ jobs:
             .cache/wheel
             .cache/wheel-native
 
-      - name: Identify the compatible FFmpeg SDK
-        id: ffmpeg
-        run: |
-          native_key=$(bash scripts/ci/build-wheel.sh --cache-key)
-          echo "cache-key=ffmpeg-linux-sdk-v1-$native_key" >> "$GITHUB_OUTPUT"
-      - name: Restore the shared Linux FFmpeg SDK
-        id: ffmpeg-cache
-        uses: actions/cache/restore@v6.1.0
-        with:
-          path: dist/ffmpeg-sdk.tar.gz
-          key: ${{ steps.ffmpeg.outputs.cache-key }}
-      - name: Reuse source CI's FFmpeg SDK when the cache is unavailable
-        if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
+      - &download-ffmpeg
+        name: Download the verified CI run's FFmpeg SDK
         id: ffmpeg-artifact
         continue-on-error: true
         uses: actions/download-artifact@v8.0.2
         with:
-          name: ffmpeg-linux-x86_64
+          name: ffmpeg-${{ env.FFMPEG_TARGET }}
           run-id: ${{ inputs.ci_run_id }}
           github-token: ${{ github.token }}
           path: dist
-      - name: Configure the compatible FFmpeg SDK
-        if: steps.ffmpeg-cache.outputs.cache-hit == 'true' || steps.ffmpeg-artifact.outcome == 'success'
-        run: |
-          mkdir -p .cache/wheel
-          tar -xzf dist/ffmpeg-sdk.tar.gz -C .
+      - &extract-ffmpeg
+        name: Extract the SDK for the wheel builder
+        if: steps.ffmpeg-artifact.outcome == 'success'
+        shell: bash
+        run: tar -xzf dist/ffmpeg-sdk.tar.gz -C .
       - name: Build fresh repaired wheel and source distribution
         run: bash scripts/ci/build-wheel.sh
       - uses: actions/upload-artifact@v7.0.2
@@ -117,6 +108,8 @@ jobs:
     name: Python wheel (${{ matrix.target }})
     needs: verify-ci
     runs-on: ${{ matrix.os }}
+    env:
+      FFMPEG_TARGET: ${{ matrix.target }}
     timeout-minutes: 90
     permissions:
       contents: read
@@ -148,10 +141,11 @@ jobs:
             .cache/wheel
             .cache/wheel-native
 
-      - uses: ./.github/actions/prewarm-native-ffmpeg
-        with:
-          target: ${{ matrix.target }}
-          source-ci-run: ${{ inputs.ci_run_id }}
+      - *download-ffmpeg
+      - *extract-ffmpeg
+      - name: Relocate the source CI SDK to the release workspace
+        if: steps.ffmpeg-artifact.outcome == 'success'
+        run: python scripts/ci/use-ffmpeg.py
       - name: Build and repair the native wheel
         run: python scripts/ci/build-native-wheel.py
       - uses: actions/upload-artifact@v7.0.2
@@ -240,7 +234,7 @@ jobs:
           path: ${{ steps.provenance.outputs.bundle-path }}
           if-no-files-found: error
       - name: Publish verified distributions with trusted publishing
-        uses: pypa/gh-action-pypi-publish@v1.14.2
+        uses: pypa/gh-action-pypi-publish@v1.14.3
         with:
           packages-dir: dist/
           attestations: true

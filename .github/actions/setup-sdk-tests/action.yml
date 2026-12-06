@@ -1,0 +1,56 @@
+---
+name: Prepare the SDK test environment
+description: Set up compilers, restore build trees and unpack the run's FFmpeg SDK.
+inputs:
+  target:
+    description: FFmpeg artifact target for the current platform
+    required: true
+  fixtures:
+    description: Install the FFmpeg command-line fixture tools
+    default: 'true'
+  wheel:
+    description: Build a repaired Python wheel in this job
+    default: 'false'
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/setup-rust
+    - if: runner.os != 'Linux'
+      uses: ./.github/actions/setup-native-wheel
+      with:
+        wheel-tools: ${{ inputs.wheel }}
+    - uses: ./.github/actions/setup-sccache
+    - uses: Swatinem/rust-cache@v2.9.2
+      with:
+        cache-workspace-crates: true
+        cache-all-crates: true
+        cache-on-failure: true
+        workspaces: |
+          . -> target/sdk-tests
+          ${{ inputs.wheel == 'true' && (runner.os == 'Linux' && '. -> target/wheel-build' || '. -> target/wheel-native') || '' }}
+        cache-directories: |
+          ${{ github.job == 'prek' && '~/.cache/prek' || '' }}
+          ${{ inputs.wheel == 'true' && (runner.os == 'Linux' && '.cache/wheel' || '.cache/wheel-native') || '' }}
+
+    - uses: ./.github/actions/setup-test-tools
+      with:
+        linux-build-tools: 'true'
+        fixtures: ${{ inputs.fixtures }}
+
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: ffmpeg-${{ inputs.target }}
+        path: .cache/artifacts
+    - name: Configure the prepared FFmpeg libraries
+      shell: bash
+      run: |
+        tar -xzf .cache/artifacts/ffmpeg-sdk.tar.gz -C .
+        python scripts/ci/use-ffmpeg.py
+    - name: Verify the prepared libraries
+      if: runner.os == 'Linux'
+      shell: bash
+      run: pkg-config --modversion libavcodec libavformat libavutil libswscale
+
+    - if: inputs.fixtures == 'true'
+      shell: bash
+      run: python scripts/ci/check-test-tools.py
