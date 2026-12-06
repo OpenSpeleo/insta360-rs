@@ -158,9 +158,10 @@ if [[ ! -x "$CARGO_HOME/bin/rustup" ]]; then
 fi
 rustup toolchain install "$toolchain" --profile minimal --no-self-update
 
-uv pip install --python "$(command -v python)" --group /build/source/src-python/pyproject.toml:wheel
+export UV_PROJECT_ENVIRONMENT=/build/wheel-tools
+uv sync --project /build/source/src-python --locked --only-group wheel --python /opt/python/cp311-cp311/bin/python
+export PATH="$UV_PROJECT_ENVIRONMENT/bin:$PATH"
 if [[ ${INSTA360_SCCACHE_ENABLED:-0} == 1 ]]; then
-    uv pip install --python "$(command -v python)" ninja==1.13.0
     export RUSTC_WRAPPER=sccache CARGO_INCREMENTAL=0
     export CMAKE_GENERATOR=Ninja CMAKE_TOOLCHAIN_FILE=/build/source/scripts/ci/sccache.cmake
 fi
@@ -170,7 +171,7 @@ mkdir -p "$notices/sources" /dist/sources
 cp "$INSTA360_FFMPEG_PREFIX/share/insta360-rs/"*.txt "$notices/"
 cp /build/source/scripts/ci/build-{wheel,ffmpeg}.sh "$notices/sources/"
 cp /build/source/scripts/ci/ffmpeg-runtime-config.sh "$notices/sources/"
-cp /build/source/src-python/pyproject.toml "$notices/sources/"
+cp /build/source/src-python/{pyproject.toml,uv.lock} "$notices/sources/"
 cp "$downloads/$ffmpeg_archive" "$downloads/$x265_archive" "$notices/sources/"
 cp "$notices/sources/"* /dist/sources/
 {

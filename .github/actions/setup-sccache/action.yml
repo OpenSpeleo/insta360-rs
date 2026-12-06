@@ -6,7 +6,9 @@ runs:
   steps:
     - name: Install Ninja for cached native builds
       shell: bash
-      run: uv pip install ninja==1.13.0
+      run: >-
+        uv sync --locked --active --inexact --only-group ninja
+        --project "$GITHUB_ACTION_PATH/../../../src-python"
     - name: Configure compiler cache paths
       shell: bash
       env:

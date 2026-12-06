@@ -10,10 +10,9 @@ complete API reference, and testing. The binding sources live in `src-python/`.
 From the repository root, with the FFmpeg development environment configured:
 
 ```sh
-python3 -m venv src-python/.venv
+uv sync --project src-python --locked --no-install-project --group wheel --extra test
 . src-python/.venv/bin/activate
-python -m pip install 'maturin>=1.9,<2' build ruff
-maturin develop --manifest-path src-python/Cargo.toml
+maturin develop --locked --manifest-path src-python/Cargo.toml
 python -m unittest discover -s src-python/tests -v
 python src-python/scripts/test.py
 ```

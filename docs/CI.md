@@ -257,18 +257,17 @@ rebuilding or archiving it. `use-ffmpeg.py` owns SDK relocation and
 compiler/runtime path exports. Preparing this environment before Cargo starts is
 necessary because `ffmpeg-sys-next` builds before this crate's own build script.
 
-The hook's isolated Python environment supplies the same pinned CMake 3 as the
-native wheel recipe; macOS also needs Ninja and pkg-config
-(`brew install ninja pkg-config`). Windows requires the MSVC developer
-environment and MSYS utilities described in `setup-native-wheel`, including
-`INSTA360_MSYS_BIN`. First-time SDK preparation downloads verified FFmpeg/x265
-sources and compiles them; subsequent runs reuse the cache. Setup errors stop
-before Cargo, and no parent application checkout or global shell configuration
-is needed.
+The hook runs in the SDK’s locked `native-cmake` environment; macOS also needs
+Ninja and pkg-config (`brew install ninja pkg-config`). Windows requires the
+MSVC developer environment and MSYS utilities described in `setup-native-wheel`,
+including `INSTA360_MSYS_BIN`. First-time SDK preparation downloads verified
+FFmpeg/x265 sources and compiles them; subsequent runs reuse the cache. Setup
+errors stop before Cargo, and no parent application checkout or global shell
+configuration is needed.
 
-To run the same check directly, use `python3 scripts/ci/run-clippy.py` with the
-native prerequisites installed (including `cmake==3.31.10` as a Python package
-when building the macOS/Windows SDK); raw
+To run the same check directly, use
+`uv run --project src-python --locked --only-group native-cmake -- python scripts/ci/run-clippy.py`.
+Raw
 `cargo clippy --workspace --locked --all-targets --all-features -- -D warnings`
 still requires a prepared native environment. Runner regression tests are
 included in the `scripts/ci` unittest suite.
@@ -325,12 +324,12 @@ For fast Python development, build and install a native wheel against system
 FFmpeg, then run the complete installed-package tests:
 
 ```sh
-cargo binstall --no-confirm maturin@1.15.0
+uv sync --project src-python --locked --no-install-project --group wheel --group wheel-test
+. src-python/.venv/bin/activate
 maturin build --locked --release --manifest-path src-python/Cargo.toml \
   --compatibility linux --out dist
-python3 -m venv .venv
-.venv/bin/python -m pip install dist/*.whl
-.venv/bin/python -I -X faulthandler src-python/scripts/run-tests.py
+python -m installer dist/*.whl
+python -I -X faulthandler src-python/scripts/run-tests.py
 ```
 
 The same strict test runner is used for manual testing and every Python
@@ -372,8 +371,8 @@ from a cold cache. See
 
 Every Cargo build job also uses the shared `setup-sccache` action, including
 Clippy, extracted-package checks, the minimum-Rust check, wheels and Rust
-publication. It pins sccache and Ninja in
-[`setup-sccache`](../.github/actions/setup-sccache/action.yml), sets
+publication. The action selects locked Ninja from the Python project and pins
+sccache in [`setup-sccache`](../.github/actions/setup-sccache/action.yml), sets
 `RUSTC_WRAPPER` and disables incremental compilation in CI. `cc` uses that
 wrapper for the adapter; MNN's CMake build uses a compile-rule launcher covering
 C/C++, assembly and Metal Objective-C++. On Windows the launcher converts `/Zi`
@@ -383,10 +382,14 @@ cacheable objects. Linking and archiving run directly.
 The workflows use `astral-sh/setup-uv` to activate a job-local CPython
 environment. The wheel compatibility matrix selects each supported minor
 explicitly. Ninja, native wheel tools and the repaired wheel install into the
-same environment with `uv pip install`. CI caches managed interpreters and uv
-downloads. Wheel builders install the `wheel` dependency group from
-`src-python/pyproject.toml`. Native Rust jobs install only its `native-cmake`
-group. The manylinux builder uses its image-provided interpreter.
+job-local environment. CI and release install Python dependencies with
+`uv sync --locked` against `src-python/uv.lock`. The wheel suite uses the locked
+`installer` tool to unpack the exact CI artifact without resolving packages or
+compiling the checkout. Native build and compiler-cache actions sync their
+selected groups into the active environment. The manylinux builder uses a
+separate environment with its image-provided Python. CI caches managed
+interpreters and uv downloads. After editing dependency declarations, run
+`uv lock --project src-python` and commit the manifest and lock together.
 
 Standalone FFmpeg prewarming routes configure probes and codec compilation
 through the same compiler cache. Its native zlib and x265 builds use the shared

@@ -13,6 +13,7 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 env:
+  UV_LOCKED: '1'
   CARGO_TERM_COLOR: always
   RUST_BACKTRACE: '1'
   SDK_LIBRARY_FEATURES: media,gpu,underwater-ai,ai-stitching
@@ -282,9 +283,12 @@ jobs:
             dist/*.whl
             dist/insta360*.tar.gz
           if-no-files-found: error
-      - name: Install the repaired wheel
+      - &install-repaired-wheel
+        name: Install the repaired wheel
         shell: bash
-        run: uv pip install --no-deps dist/*.whl
+        run: |
+          uv sync --project src-python --locked --active --no-install-project --group wheel-test --inexact
+          python -m installer dist/*.whl
       - name: Full Python 3.15 tests against the wheel
         run: python -I -X faulthandler src-python/scripts/run-tests.py
       - name: Smoke test without system FFmpeg libraries
@@ -302,11 +306,19 @@ jobs:
           )
           PYTHON
           docker run --rm \
+            -v "$(command -v uv):/usr/local/bin/uv:ro" \
+            -v "$PWD/src-python:/project:ro" \
+            -e UV_PROJECT_ENVIRONMENT=/tmp/wheel-test \
             -v "$PWD/dist:/dist:ro" \
             -v "$PWD/scripts/ci:/checks:ro" \
             -v /tmp/fixture.insv:/fixture.insv:ro \
             python:3.11-slim-bookworm \
-            sh -ec 'pip install --no-deps /dist/*.whl; python /checks/smoke-wheel.py /fixture.insv'
+            sh -ec '
+              uv sync --project /project --locked --no-install-project --group wheel-test --python /usr/local/bin/python
+              export PATH="$UV_PROJECT_ENVIRONMENT/bin:$PATH"
+              python -m installer /dist/*.whl
+              python /checks/smoke-wheel.py /fixture.insv
+            '
       - *compiler-cache-stats
 
   python-test:
@@ -331,6 +343,7 @@ jobs:
           venv-path: ${{ runner.temp }}/ci-python
           enable-cache: true
           cache-python: true
+          cache-dependency-glob: src-python/uv.lock
       - uses: actions/download-artifact@v8.0.2
         with:
           name: python-test-dist-linux-x86_64
@@ -338,8 +351,7 @@ jobs:
       - uses: ./.github/actions/setup-test-tools
       - name: Verify fixture prerequisites
         run: python scripts/ci/check-test-tools.py
-      - name: Install the built wheel
-        run: uv pip install --no-deps dist/*.whl
+      - *install-repaired-wheel
       - name: Full Python tests against the installed extension
         run: python -I -X faulthandler src-python/scripts/run-tests.py
 
@@ -363,6 +375,7 @@ jobs:
           venv-path: ${{ runner.temp }}/ci-python
           enable-cache: true
           cache-python: true
+          cache-dependency-glob: src-python/uv.lock
       - name: Fetch tags published while CI was running
         run: git fetch --tags origin
       - name: Dispatch release for the tested workspace-version tag

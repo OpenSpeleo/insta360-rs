@@ -53,4 +53,4 @@ runs:
       shell: bash
       env:
         TOOL_GROUP: ${{ inputs.wheel-tools == 'true' && 'wheel' || 'native-cmake' }}
-      run: uv pip install --group "src-python/pyproject.toml:$TOOL_GROUP"
+      run: uv sync --project src-python --locked --active --inexact --only-group "$TOOL_GROUP"

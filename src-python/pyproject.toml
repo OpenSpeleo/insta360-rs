@@ -29,12 +29,14 @@ test = ["build>=1.2,<2", "ruff>=0.12"]
 [dependency-groups]
 # manylinux supplies CMake and auditwheel. x265 requires policies removed in CMake 4.
 native-cmake = ["cmake==3.31.10; sys_platform != 'linux'"]
+wheel-test = ["installer>=0.7,<1"]
+ninja = ["ninja==1.13.0"]
 wheel = [
+  { include-group = "ninja" },
   { include-group = "native-cmake" },
   "maturin==1.16.0",
   "delocate==0.13.0; sys_platform == 'darwin'",
   "delvewheel==1.13.3; sys_platform == 'win32'",
-  "ninja; sys_platform == 'win32'",
 ]
 
 [tool.maturin]

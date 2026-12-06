@@ -11,6 +11,7 @@ runs:
         venv-path: ${{ runner.temp }}/ci-python
         enable-cache: true
         cache-python: true
+        cache-dependency-glob: src-python/uv.lock
     - name: Read the repository toolchain
       id: toolchain
       shell: bash

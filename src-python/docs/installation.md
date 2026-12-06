@@ -27,9 +27,8 @@ for platform-specific FFmpeg prerequisites.
 From the repository root on macOS/Linux:
 
 ```sh
-python3 -m venv src-python/.venv
+uv sync --project src-python --locked --no-install-project --group wheel --extra test
 . src-python/.venv/bin/activate
-python -m pip install 'maturin>=1.9,<2' build ruff
 maturin develop --locked --manifest-path src-python/Cargo.toml
 python -I -X faulthandler src-python/scripts/run-tests.py
 ```
@@ -50,17 +49,23 @@ building a checkout. The package and import names remain `insta360-rs` and
 
 ## Build installable artifacts
 
+From the SDK root, use the release builder for your platform. It stages the
+project and native license files before Maturin creates the source archive.
+
 ```sh
-python -m build --sdist --wheel --outdir src-python/dist src-python
-python -m pip install --force-reinstall src-python/dist/<wheel-filename>.whl
+# Linux x86_64 with Docker
+bash scripts/ci/build-wheel.sh
+
+# macOS ARM64 or Windows x64 with the native build environment configured
+python scripts/ci/build-native-wheel.py
 ```
 
-PEP 517 build isolation installs maturin from `build-system.requires`. The
-source archive contains the core Rust source, embedded resources, Python source
-and stubs, tests, and documentation. Maturin rewrites path dependencies so an
-extracted source archive can build independently of the original checkout. The
-wheel contains `_native`, the Python wrapper, `__init__.pyi`, `py.typed`, and
-the license/notice metadata. It has no Python runtime dependencies.
+The builders write repaired wheels to `dist/`. The source archive contains the
+core Rust source, embedded resources, Python source and stubs, tests, and
+documentation. Maturin rewrites path dependencies so an extracted source archive
+can build independently of the original checkout. The wheel contains `_native`,
+the Python wrapper, `__init__.pyi`, `py.typed`, and the license/notice metadata.
+It has no Python runtime dependencies.
 
 Use the [complete test runner](testing.md) to inspect both artifacts, rebuild
 the source archive, and exercise installed FFI on multiple interpreters.

@@ -21,8 +21,8 @@ The runner:
    temporary directory. It stages byte-identical project notices at the same
    distinct package paths used by release builders, avoiding collisions with
    root Cargo notices. It stages original MNN notices from the exact Cargo
-   source package and builds a wheel and source archive using PEP 517 isolation;
-   Cargo owns the native MNN build.
+   source package and builds a wheel and source archive in isolation with the
+   locked PEP 517 backend; Cargo owns the native MNN build.
 2. Verifies stable ABI tags, distribution metadata, license/notice files, native
    module, type stubs, and `py.typed`; requires the MNN notice tree under the
    distribution's licenses directory and rejects leaked development artifacts.
@@ -35,8 +35,8 @@ The runner:
 
 Build artifacts and test environments use temporary directories; Cargo output is
 cached in the workspace's `target/python-tests`, or your `CARGO_TARGET_DIR` if
-set. The interpreter that launches the runner needs the `build` package. Fresh
-test interpreters need standard-library `venv` and `ensurepip` support.
+set. uv checks the project lock and supplies its build constraints to both
+isolated builds. It prepares a fresh environment for each test interpreter.
 
 Test one compiled ABI wheel on multiple CPython versions by repeating
 `--python`:
@@ -51,7 +51,7 @@ wheel's operating system and architecture.
 ## Fast iteration against an installed extension
 
 ```sh
-maturin develop --manifest-path src-python/Cargo.toml
+maturin develop --locked --manifest-path src-python/Cargo.toml
 python -I -X faulthandler src-python/scripts/run-tests.py
 python -m unittest discover -s src-python/tests -p test_stream.py -v
 ruff check src-python/python src-python/tests src-python/scripts

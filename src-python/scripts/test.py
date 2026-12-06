@@ -1,7 +1,7 @@
 """Build both distributions, rebuild the sdist, and test isolated installations.
 
-Run with a Python environment containing build and maturin. FFmpeg development
-libraries must be available to Cargo; ffmpeg and ffprobe generate test media.
+uv installs the locked build backend in isolation. Cargo needs FFmpeg development
+libraries; ffmpeg and ffprobe generate test media.
 """
 
 import argparse
@@ -292,19 +292,23 @@ def test_installation(wheel, directory, tests, interpreters):
     check_wheel(wheel)
     for index, interpreter in enumerate(interpreters):
         environment = directory / f"venv-{index}"
-        run(interpreter, "-m", "venv", environment)
+        run(
+            "uv",
+            "sync",
+            "--project",
+            PACKAGE,
+            "--locked",
+            "--no-install-project",
+            "--group",
+            "wheel-test",
+            "--python",
+            interpreter,
+            env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(environment)},
+        )
         python = environment / (
             "Scripts/python.exe" if os.name == "nt" else "bin/python"
         )
-        run(
-            python,
-            "-m",
-            "pip",
-            "install",
-            "--disable-pip-version-check",
-            "--no-deps",
-            wheel,
-        )
+        run(python, "-m", "installer", wheel)
         # -I disables cwd/PYTHONPATH and user-site imports. Verify the extension
         # actually comes from the new environment before exercising the API.
         run(
@@ -356,31 +360,36 @@ def main():
         root = Path(temporary)
         artifacts = root / "artifacts"
         package = stage_source(PACKAGE.parent, root / "checkout")
+        # Check both PEP 517 builds in isolation, including the unpacked sdist.
+        # The generated constraints live only for this invocation.
+        constraints = root / "build-constraints.txt"
         run(
-            sys.executable,
-            "-m",
-            "build",
-            "--sdist",
-            "--wheel",
-            "--outdir",
-            artifacts,
-            package,
-            env=env,
+            "uv",
+            "export",
+            "--project",
+            PACKAGE,
+            "--locked",
+            "--only-group",
+            "wheel",
+            "--output-file",
+            constraints,
+            "--quiet",
         )
+        build = [
+            "uv",
+            "build",
+            "--python",
+            sys.executable,
+            "--build-constraints",
+            constraints,
+            "--require-hashes",
+        ]
+        run(*build, "--sdist", "--wheel", "--out-dir", artifacts, package, env=env)
         wheel = next(artifacts.glob("*.whl"))
         source = check_sdist(next(artifacts.glob("*.tar.gz")), root / "source")
         test_installation(wheel, root, package / "tests", interpreters)
         rebuilt = root / "rebuilt"
-        run(
-            sys.executable,
-            "-m",
-            "build",
-            "--wheel",
-            "--outdir",
-            rebuilt,
-            source,
-            env=env,
-        )
+        run(*build, "--wheel", "--out-dir", rebuilt, source, env=env)
         # Use the tests shipped in the sdist as well as its rebuilt native wheel.
         source_tests = next(source.rglob("test_public_api.py")).parent
         second = root / "source-installation"

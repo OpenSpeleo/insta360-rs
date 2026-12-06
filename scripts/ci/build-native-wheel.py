@@ -206,6 +206,7 @@ def main():
             native_script,
             runtime_config,
             package / "pyproject.toml",
+            package / "uv.lock",
             Path(__file__),
             cache / "downloads" / "ffmpeg-8.1.2.tar.xz",
             cache / "downloads" / "x265_4.1.tar.gz",

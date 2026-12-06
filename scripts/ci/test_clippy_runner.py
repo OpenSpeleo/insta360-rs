@@ -124,10 +124,13 @@ class ClippyRunnerTests(unittest.TestCase):
             config.read_text().split("- id: cargo-clippy\n", 1)[1].split("- id:", 1)[0]
         )
         entry = next(line.strip() for line in hook.splitlines() if "entry:" in line)
-        self.assertEqual(entry, "entry: python3 scripts/ci/run-clippy.py")
+        self.assertEqual(
+            entry,
+            "entry: uv run --project src-python --active --locked --only-group native-cmake "
+            "-- python scripts/ci/run-clippy.py",
+        )
         self.assertIn("pass_filenames: false", hook)
-        self.assertIn("language: python", hook)
-        self.assertIn("cmake==3.31.10; sys_platform != 'linux'", hook)
+        self.assertIn("language: system", hook)
 
 
 class FFmpegRunnerTests(unittest.TestCase):

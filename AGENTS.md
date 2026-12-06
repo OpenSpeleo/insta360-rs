@@ -241,9 +241,8 @@ python3 scripts/ci/check-packages.py --all-features
 python src-python/scripts/test.py
 ```
 
-The final command requires Python's `build` package and verifies wheels and
-source archives in fresh environments. See
-[Python testing](src-python/docs/testing.md).
+The final command requires uv and verifies wheels and source archives in fresh
+environments. See [Python testing](src-python/docs/testing.md).
 
 Media builds need FFmpeg headers and linkable libraries. Generated media tests
 also need `ffmpeg`, `ffprobe`, and suitable fixture encoders. The strict Python
@@ -263,7 +262,9 @@ complete matrix.
   reconciling overlapping manifest and lockfile changes.
 - Use `prek autoupdate` for hooks and `cargo outdated` to inspect Rust updates.
   Keep Python package constraints and CI tool dependency groups in
-  `src-python/pyproject.toml`.
+  `src-python/pyproject.toml`. Track `src-python/uv.lock` with the manifest,
+  sync project dependencies with `uv sync --locked`, and use the locked wheel
+  installer to test built artifacts.
 - Keep the eight Rust packages on the shared lockfile. Update the compiler
   through `rust-toolchain.toml`; keep declared minimum Rust support accurate.
 - Reference GitHub Actions by published version tag and shared build-tool

@@ -20,6 +20,9 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  UV_LOCKED: '1'
+
 jobs:
   verify-ci:
     name: Verify tested release commit
@@ -37,6 +40,7 @@ jobs:
           venv-path: ${{ runner.temp }}/ci-python
           enable-cache: true
           cache-python: true
+          cache-dependency-glob: src-python/uv.lock
       - name: Require matching tag and successful source CI
         env:
           GH_TOKEN: ${{ github.token }}
