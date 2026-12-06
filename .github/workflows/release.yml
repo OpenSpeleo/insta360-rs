@@ -240,7 +240,7 @@ jobs:
           path: ${{ steps.provenance.outputs.bundle-path }}
           if-no-files-found: error
       - name: Publish verified distributions with trusted publishing
-        uses: pypa/gh-action-pypi-publish@v1.14.2
+        uses: pypa/gh-action-pypi-publish@v1.14.3
         with:
           packages-dir: dist/
           attestations: true
