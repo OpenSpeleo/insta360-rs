@@ -13,9 +13,6 @@ runs:
       shell: bash
       run: |
         command -v pkg-config || brew install pkg-config
-        if [[ "${{ inputs.wheel-tools }}" == true ]]; then
-          brew install nasm
-        fi
         echo "MACOSX_DEPLOYMENT_TARGET=11.0" >> "$GITHUB_ENV"
 
     - name: Install MSYS build utilities (Windows)
@@ -54,9 +51,6 @@ runs:
 
     - name: Install native Python build tools
       shell: bash
-      run: |
-        if [[ "${{ inputs.wheel-tools }}" == true ]]; then
-          uv pip install -r scripts/ci/requirements-wheel.txt
-        else
-          uv pip install --constraint scripts/ci/requirements-wheel.txt cmake
-        fi
+      env:
+        TOOL_GROUP: ${{ inputs.wheel-tools == 'true' && 'wheel' || 'native-cmake' }}
+      run: uv pip install --group "src-python/pyproject.toml:$TOOL_GROUP"

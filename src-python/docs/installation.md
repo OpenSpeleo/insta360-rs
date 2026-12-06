@@ -112,7 +112,7 @@ and native loading on that host; it does not prove that libraries are bundled.
 Before distributing wheels to other machines, repair their shared-library
 dependencies and test on clean hosts as described in
 [packaging](../../docs/packaging.md#python-wheels). Target platforms are macOS
-ARM64/x86_64, Windows x86_64, and manylinux x86_64.
+ARM64, Windows x86_64, and manylinux x86_64.
 
 Project code is Apache-2.0. Bundled resources retain their original licensing;
 see [NOTICE](../NOTICE.md) and the

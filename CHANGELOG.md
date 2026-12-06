@@ -13,6 +13,10 @@ details are intentionally omitted.
 - Use available graphics hardware for AI underwater color restoration and
   stitching. f97b7fa
 
+### Platform support
+
+- macOS releases now require Apple Silicon.
+
 ## v0.2.1 - 2026-10-28
 
 ### Performance

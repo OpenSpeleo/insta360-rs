@@ -130,9 +130,9 @@ workflow lint, YAML checks, Rust formatting, all-feature workspace Clippy,
 unused-dependency checks, Ruff and Bandit. Original vendor payloads remained
 excluded from formatting.
 
-The test workflow retains Linux, macOS ARM64, macOS x86_64 and Windows coverage,
-the repaired-wheel tests and Linux compatibility checks for Python 3.10–3.13. It
-now requires shipped AI stitching, checks the manifest-declared minimum Rust
+At qualification time, the workflow defined Linux, macOS and Windows jobs, the
+repaired-wheel tests and Linux compatibility checks for Python 3.10–3.13. It now
+requires shipped AI stitching, checks the manifest-declared minimum Rust
 compiler, runs the exhaustive LUT regression on Linux, and includes both
 disabled-AI renderer and export failure cases.
 
@@ -148,9 +148,9 @@ crate.
 
 ## Qualification limits
 
-This local run does not execute the hosted Linux, Windows or Intel macOS jobs
-and does not publish a release. Workflow validation is distinct from successful
-execution on those runners.
+This local run does not execute the hosted platform jobs and does not publish a
+release. Workflow validation is distinct from successful execution on those
+runners.
 
 Synthetic chart error, tensor references, asset hashes and CPU/GPU parity do not
 establish Insta360 Studio pixel equivalence, underwater scene quality on every

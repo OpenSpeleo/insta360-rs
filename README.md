@@ -1,7 +1,7 @@
 # insta360-rs
 
 Portable Rust tooling for inspecting, calibrating, stitching, and exporting
-Insta360 INSV media on macOS, Windows, and Linux.
+Insta360 INSV media on macOS (Apple Silicon), Windows, and Linux.
 
 `insta360-rs` is designed for geometry-stable 360° output, with underwater
 photogrammetry as its primary use case. It reads the factory calibration and

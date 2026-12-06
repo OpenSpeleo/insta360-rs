@@ -45,7 +45,10 @@ fetch_source() { :; }
 configure_native_compiler_cache() { :; }
 write_runtime_notices() { mkdir -p "$prefix/share/insta360-rs"; }
 """)
-        self.executable(self.tools / "uname", 'printf "%s\\n" "$TEST_PLATFORM"\n')
+        self.executable(
+            self.tools / "uname",
+            'case "$1" in -m) echo "$TEST_ARCH";; -s) echo "$TEST_PLATFORM";; *) exit 1;; esac\n',
+        )
         self.executable(self.tools / "tar", "exit 0\n")
         self.executable(self.tools / "cmake", "exit 0\n")
         self.executable(
@@ -128,8 +131,15 @@ if os.environ.get('TEST_CONFIGURE_STATUS'):
         self.assertFalse((self.ffmpeg / "make-called").exists())
         self.assertFalse((self.prefix / "share/insta360-rs/complete").exists())
 
+    def test_unsupported_macos_architecture_stops_before_configure(self):
+        self.env.update(TEST_PLATFORM="Darwin", TEST_ARCH="x86_64")
+        result = self.run_build()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires Apple Silicon", result.stderr)
+        self.assertFalse((self.ffmpeg / "configuration.json").exists())
+
     def test_macos_does_not_apply_windows_setup(self):
-        self.env["TEST_PLATFORM"] = "Darwin"
+        self.env.update(TEST_PLATFORM="Darwin", TEST_ARCH="arm64")
         result = self.run_build()
         self.assertEqual(result.returncode, 0, result.stderr)
         config = json.loads((self.ffmpeg / "configuration.json").read_text())

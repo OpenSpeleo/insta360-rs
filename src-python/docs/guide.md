@@ -229,12 +229,12 @@ Use `SeamMode.AI.unavailable_reason()` to inspect build support without loading
 a model. See [stitching optimization](../../docs/stitching-optimization.md) for
 the algorithms and qualification boundaries.
 
-Wheels are intended for macOS ARM64/x86_64, Windows x86_64, and manylinux
-x86_64. Their FFmpeg runtime is capability-pruned and carries its third-party
-notices. The Rust dependency carries the licensed resource bundle; no vendor
-library is linked. See the
-[literal asset copy inventory](../../docs/sdk-provenance.md). The wheel includes
-the project `NOTICE.md` alongside the Apache-2.0 license file.
+Wheels are intended for macOS ARM64, Windows x86_64, and manylinux x86_64. Their
+FFmpeg runtime is capability-pruned and carries its third-party notices. The
+Rust dependency carries the licensed resource bundle; no vendor library is
+linked. See the [literal asset copy inventory](../../docs/sdk-provenance.md).
+The wheel includes the project `NOTICE.md` alongside the Apache-2.0 license
+file.
 
 See [installation](installation.md), the [API reference](reference.md), and
 [testing](testing.md) for build commands and executable contract coverage.

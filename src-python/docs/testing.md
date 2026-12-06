@@ -94,9 +94,9 @@ skips. Rebuild the extension after Rust changes before running tests.
 
 CI's Full prek job runs both hook configurations. The Python wheel matrix runs
 `scripts/run-tests.py` against a repaired wheel on Python 3.15 for Linux, macOS
-ARM64/x86_64 and Windows. Additional Python 3.11–3.14 jobs test the same Linux
-wheel retained as `python-test-dist-linux-x86_64`, avoiding a duplicate 3.15
-run. All test suites run in `ci.yml`. After a matching version tag passes CI,
+ARM64 and Windows. Additional Python 3.11–3.14 jobs test the same Linux wheel
+retained as `python-test-dist-linux-x86_64`, avoiding a duplicate 3.15 run. All
+test suites run in `ci.yml`. After a matching version tag passes CI,
 `release.yml` builds fresh Linux, macOS, and Windows distributions. Release
 performs build and repair checks without rerunning the runtime suites or
 publishing CI's test wheel.
@@ -186,6 +186,4 @@ Source and all-feature builds need CMake and a C/C++ compiler for MNN; see
 
 On macOS, the Python crate's `build.rs` reserves Mach-O load-command space for
 wheel repair. Delocate replaces short `@rpath` dependencies with longer paths to
-the bundled libraries; without linker padding, the x86_64 wheel can fail repair
-after compiling successfully. CI builds and repairs wheels on both macOS
-architectures to check this packaging contract.
+the bundled libraries. CI verifies the repaired wheel on Apple Silicon.

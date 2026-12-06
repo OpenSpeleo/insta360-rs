@@ -8,7 +8,7 @@ import tempfile
 import types
 import unittest
 import zipfile
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -60,11 +60,23 @@ class NativeWheelTests(unittest.TestCase):
                 native.native_cache_key({"MACOSX_DEPLOYMENT_TARGET": "12.0"}, Path("cmake")),
                 original,
             )
-            platform.return_value = "macOS-x86_64"
+            platform.return_value = "macOS-15-arm64"
             self.assertNotEqual(native.native_cache_key(env, Path("cmake")), original)
             platform.return_value = "macOS-arm64"
             output.return_value = "cmake 3.32"
             self.assertNotEqual(native.native_cache_key(env, Path("cmake")), original)
+
+    def test_unsupported_macos_architecture_is_rejected_before_build(self):
+        with (
+            patch.object(native.sys, "platform", "darwin"),
+            patch.object(native.platform, "machine", return_value="x86_64"),
+            patch.object(native.sys, "argv", ["build-native-wheel.py"]),
+            redirect_stderr(io.StringIO()) as message,
+            self.assertRaises(SystemExit) as error,
+        ):
+            native.main()
+        self.assertEqual(error.exception.code, 2)
+        self.assertIn("requires Apple Silicon", message.getvalue())
 
     def test_cache_key_and_prewarm_only_prepare_ffmpeg(self):
         self.prepare_native_sources()

@@ -101,15 +101,14 @@ OS/architecture supports standard, GIL-enabled CPython 3.10 and later Python 3.x
 versions. See the
 [wheel compatibility table](../src-python/docs/installation.md#wheel-compatibility)
 for filename tags and interpreter/platform exclusions. Releases build
-manylinux_2_28 x86_64, macOS ARM64, macOS x86_64, and Windows x86_64 wheels. The
-full feature and Python matrices run on Linux; the independent underwater engine
-also runs Rust tests on macOS ARM64/x86_64 and Windows in `ci.yml`, using a
-separate test wheel. After validating the successful CI run for the tagged
-commit, `release.yml` builds fresh wheels and a source distribution; it does not
-publish CI's package artifacts or repeat test suites. All release platforms
-build and repair wheels before either registry job can start. See [CI](CI.md)
-for checks and [releases](RELEASE.md) for registry configuration and
-publication.
+manylinux_2_28 x86_64, macOS ARM64, and Windows x86_64 wheels. The full feature
+and Python matrices run on Linux; the independent underwater engine also runs
+Rust tests on macOS ARM64 and Windows in `ci.yml`, using a separate test wheel.
+After validating the successful CI run for the tagged commit, `release.yml`
+builds fresh wheels and a source distribution; it does not publish CI's package
+artifacts or repeat test suites. All release platforms build and repair wheels
+before either registry job can start. See [CI](CI.md) for checks and
+[releases](RELEASE.md) for registry configuration and publication.
 
 Maturin includes the library and six transitive data crates in each source
 distribution. The Python distribution verifier checks all 59 payload hashes,

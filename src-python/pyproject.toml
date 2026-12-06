@@ -26,6 +26,17 @@ Issues = "https://github.com/OpenSpeleo/insta360-rs/issues"
 [project.optional-dependencies]
 test = ["build>=1.2,<2", "ruff>=0.12"]
 
+[dependency-groups]
+# manylinux supplies CMake and auditwheel. x265 requires policies removed in CMake 4.
+native-cmake = ["cmake==3.31.10; sys_platform != 'linux'"]
+wheel = [
+  { include-group = "native-cmake" },
+  "maturin==1.16.0",
+  "delocate==0.13.0; sys_platform == 'darwin'",
+  "delvewheel==1.13.3; sys_platform == 'win32'",
+  "ninja; sys_platform == 'win32'",
+]
+
 [tool.maturin]
 bindings = "pyo3"
 module-name = "insta360_rs._native"

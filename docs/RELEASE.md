@@ -154,8 +154,8 @@ commit SHA, and exact current attempt. It polls while the dispatching CI run
 finishes and requires a successful conclusion before building. Failed,
 cancelled, mismatched, or superseded attempts cannot authorize publication.
 
-Release builds fresh Linux, macOS ARM64/x86_64, and Windows x86_64 wheels; Linux
-also supplies the sdist. Both registry jobs wait for every wheel build. No CI
+Release builds fresh Linux, macOS ARM64, and Windows x86_64 wheels; Linux also
+supplies the sdist. Both registry jobs wait for every wheel build. No CI
 distribution artifacts are reused. Maturin builds each wheel from an sdist to
 verify source completeness, using the existing release settings and Rust
 profiles. Each release wheel job downloads its `ffmpeg-<platform>` SDK from the
@@ -200,11 +200,10 @@ wheels for:
 | -------------- | ---------------------------- | ------------------ |
 | Linux x86_64   | manylinux_2_28 (glibc 2.28+) | Build and repair   |
 | macOS ARM64    | macOS 11+                    | Build and repair   |
-| macOS x86_64   | macOS 11+                    | Build and repair   |
 | Windows x86_64 | win_amd64                    | Build and repair   |
 
 CI runs the platform Rust suites and the full Python 3.15 suite against a
-repaired wheel on each of these four platforms. Linux additionally runs a
+repaired wheel on each of these three platforms. Linux additionally runs a
 clean-container smoke test and Python 3.11–3.14 against its same wheel. Release
 wheels are fresh builds and do not undergo those runtime suites. Linux software
 Vulkan and Windows D3D12 execution are required in CI; macOS Metal coverage

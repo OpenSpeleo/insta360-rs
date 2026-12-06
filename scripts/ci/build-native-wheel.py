@@ -115,8 +115,8 @@ def main():
     machine = platform.machine().lower()
     if sys.platform == "win32" and machine not in ("amd64", "x86_64"):
         parser.error("The Windows builder supports x86_64")
-    if sys.platform == "darwin" and machine not in ("arm64", "x86_64"):
-        parser.error("The macOS builder supports arm64 and x86_64")
+    if sys.platform == "darwin" and machine != "arm64":
+        parser.error("The macOS builder requires Apple Silicon (arm64)")
 
     env = os.environ.copy()
     with (ROOT / "rust-toolchain.toml").open("rb") as toolchain_file:
@@ -205,7 +205,7 @@ def main():
         for path in (
             native_script,
             runtime_config,
-            ROOT / "scripts" / "ci" / "requirements-wheel.txt",
+            package / "pyproject.toml",
             Path(__file__),
             cache / "downloads" / "ffmpeg-8.1.2.tar.xz",
             cache / "downloads" / "x265_4.1.tar.gz",

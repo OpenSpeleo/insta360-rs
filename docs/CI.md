@@ -4,9 +4,9 @@
 `master` and manual dispatch. Pull requests, tag pushes, and pushes to other
 branches, including Dependabot branches, do not start CI. To check a branch
 before merging, manually dispatch the workflow for that branch. Five test suites
-share the Linux x86_64, macOS ARM64/x86_64 and Windows x86_64 platform matrix.
-Core tests and FFmpeg preparation can start immediately. The wheel build depends
-only on the FFmpeg producer. The shipping library, CLI and release build, and
+share the Linux x86_64, macOS ARM64 and Windows x86_64 platform matrix. Core
+tests and FFmpeg preparation can start immediately. The wheel build depends only
+on the FFmpeg producer. The shipping library, CLI and release build, and
 numerical references can run in parallel after core tests and FFmpeg preparation
 finish. Full prek runs independently once its SDK is available.
 
@@ -72,12 +72,11 @@ native SDK setup follows the same order. Actual Windows package-cache saving and
 downstream compilation must be qualified on a hosted Windows runner.
 
 Prepare FFmpeg produces one SDK artifact per platform per CI run:
-`ffmpeg-linux-x86_64`, `ffmpeg-macos-arm64`, `ffmpeg-macos-x86_64` and
-`ffmpeg-windows-x86_64`. The archive contains the installation prefix, headers,
-libraries, notices and verified source downloads. Each consumer downloads its
-platform's artifact. The producers retain native build trees through the
-existing build caching. Their recipe fingerprints select compatible installed
-prefixes when inputs change.
+`ffmpeg-linux-x86_64`, `ffmpeg-macos-arm64` and `ffmpeg-windows-x86_64`. The
+archive contains the installation prefix, headers, libraries, notices and
+verified source downloads. Each consumer downloads its platform's artifact. The
+producers retain native build trees through the existing build caching. Their
+recipe fingerprints select compatible installed prefixes when inputs change.
 
 Linux prepares FFmpeg in the pinned manylinux image with
 `scripts/ci/build-wheel.sh --prewarm`. Linux host jobs relocate pkg-config
@@ -385,7 +384,9 @@ The workflows use `astral-sh/setup-uv` to activate a job-local CPython
 environment. The wheel compatibility matrix selects each supported minor
 explicitly. Ninja, native wheel tools and the repaired wheel install into the
 same environment with `uv pip install`. CI caches managed interpreters and uv
-downloads. The manylinux builder uses its image-provided interpreter.
+downloads. Wheel builders install the `wheel` dependency group from
+`src-python/pyproject.toml`. Native Rust jobs install only its `native-cmake`
+group. The manylinux builder uses its image-provided interpreter.
 
 Standalone FFmpeg prewarming routes configure probes and codec compilation
 through the same compiler cache. Its native zlib and x265 builds use the shared
@@ -423,7 +424,7 @@ statistics while the container builds and tests run. Each daemon stops in its
 own cleanup step. Both native prewarming and full wheel builds start the
 container cache before compilation. They rebase source/toolchain paths inside
 the container, report compiler statistics and flush the server before restoring
-output ownership. The mounted wheel cache also retains pip downloads and DNF
+output ownership. The mounted wheel cache also retains uv downloads and DNF
 packages between container builds. Ordinary local wheel builds without CI setup
 retain their existing behavior. Host statistics are reported separately. Service
 limits can prevent remote cache writes while compilation continues, so restored
@@ -442,12 +443,11 @@ does not clear normal developer caches or alter their Make configuration.
 
 GitHub Actions use published version tags and updated by Dependabot, alongside
 the shared Cargo dependency graph and Python dependencies in
-`src-python/pyproject.toml` and `scripts/ci/requirements-wheel.txt`. Actions
-monitoring includes local composite action directories. All three ecosystems are
-checked weekly. CMake stays below 4 until x265 supports its removed policies.
-Run `prek autoupdate` to update hooks, review the revisions, and rerun all
-checks. Keep binstall tool versions aligned when upgrading them. Compiler
-upgrades belong only in `rust-toolchain.toml`.
+`src-python/pyproject.toml`. Actions monitoring includes local composite action
+directories. All three ecosystems are checked weekly. CMake stays below 4 until
+x265 supports its removed policies. Run `prek autoupdate` to update hooks,
+review the revisions, and rerun all checks. Keep binstall tool versions aligned
+when upgrading them. Compiler upgrades belong only in `rust-toolchain.toml`.
 
 Every platform builds and runtime-tests its CI wheel. Release builds fresh
 wheels with compilation and repair checks without rerunning the runtime suites.

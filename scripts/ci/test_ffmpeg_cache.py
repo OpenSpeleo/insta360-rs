@@ -180,7 +180,8 @@ class FFmpegCacheTests(unittest.TestCase):
 
     def test_wheel_and_rust_changes_reuse_the_sdk(self):
         original_key = self.key()
-        for relative in ("Cargo.lock", "rust-toolchain.toml", "scripts/ci/requirements-wheel.txt"):
+        (self.root / "src-python").mkdir()
+        for relative in ("Cargo.lock", "rust-toolchain.toml", "src-python/pyproject.toml"):
             (self.root / relative).write_text("changed dependency input\n")
         wrapper = self.scripts / "build-wheel.sh"
         wrapper.write_text(wrapper.read_text() + "\n# changed wheel packaging\n")

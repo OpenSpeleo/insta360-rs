@@ -14,10 +14,8 @@ updates:
     groups:
       rust-dependencies:
         patterns: ['*']
-  - package-ecosystem: pip
-    directories:
-      - /src-python
-      - /scripts/ci
+  - package-ecosystem: uv
+    directory: /src-python
     schedule:
       interval: weekly
     groups:

@@ -10,7 +10,13 @@ set -euo pipefail
 prefix=$INSTA360_FFMPEG_PREFIX
 downloads=$INSTA360_WHEEL_CACHE/downloads
 case "$(uname -s)" in
-    Darwin) wheel_platform=macos ;;
+    Darwin)
+        if [[ $(uname -m) != arm64 ]]; then
+            echo 'The macOS SDK requires Apple Silicon (arm64)' >&2
+            exit 1
+        fi
+        wheel_platform=macos
+        ;;
     MSYS*|MINGW*)
         wheel_platform=windows
         prefix=$(cygpath -u "$prefix")
@@ -62,7 +68,7 @@ x265_options+=(-G Ninja)
 if [[ $wheel_platform == macos ]]; then
     x265_options+=(
         "-DCMAKE_OSX_DEPLOYMENT_TARGET=${MACOSX_DEPLOYMENT_TARGET:?set deployment target}"
-        "-DCMAKE_OSX_ARCHITECTURES=$(uname -m)"
+        -DCMAKE_OSX_ARCHITECTURES=arm64
         -DCMAKE_INSTALL_NAME_DIR=@rpath
     )
 else
