@@ -37,10 +37,10 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@v5.1.0
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/setup-sccache
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@v2.9.2
         with:
           add-job-id-key: false
           cache-workspace-crates: true
@@ -60,7 +60,7 @@ jobs:
       - name: Restore the completed Linux FFmpeg SDK
         if: runner.os == 'Linux'
         id: ffmpeg-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@v6.1.0
         with:
           path: dist/ffmpeg-sdk.tar.gz
           key: ${{ steps.spec.outputs.cache-key }}
@@ -69,7 +69,7 @@ jobs:
         run: bash scripts/ci/build-wheel.sh --prewarm
       - name: Save the completed Linux FFmpeg SDK
         if: runner.os == 'Linux' && steps.ffmpeg-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/save@v6.1.0
         with:
           path: dist/ffmpeg-sdk.tar.gz
           key: ${{ steps.spec.outputs.cache-key }}
@@ -91,7 +91,7 @@ jobs:
         if: runner.os != 'Linux'
         with:
           target: ${{ matrix.target }}
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: ffmpeg-${{ matrix.target }}
           path: dist/ffmpeg-sdk.tar.gz
@@ -112,7 +112,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@v5.1.0
       - uses: ./.github/actions/setup-linux
       - name: Install tools with cargo-binstall
         run: cargo binstall --no-confirm prek@0.4.14 cargo-machete@0.9.1
@@ -146,11 +146,12 @@ jobs:
             target: windows-x86_64
     env:
       CARGO_TARGET_DIR: ${{ github.workspace }}/target/sdk-tests
+      SDK_LIBRARY_FEATURES: media,gpu,underwater-ai,ai-stitching
       INSTA360_RS_REQUIRE_UNDERWATER_AI: '1'
       INSTA360_RS_REQUIRE_AI_STITCHING: '1'
       PYO3_PYTHON: python
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@v5.1.0
       - uses: ./.github/actions/setup-linux
         if: runner.os == 'Linux'
       - uses: ./.github/actions/setup-rust
@@ -159,7 +160,7 @@ jobs:
         if: runner.os != 'Linux'
       - uses: ./.github/actions/setup-sccache
         if: runner.os != 'Linux'
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - uses: actions/download-artifact@v8.0.2
         if: runner.os != 'Linux'
         with:
           name: ffmpeg-${{ matrix.target }}
@@ -170,7 +171,7 @@ jobs:
         run: |
           tar -xzf .cache/artifacts/ffmpeg-sdk.tar.gz -C .
           python scripts/ci/use-ffmpeg.py
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@v2.9.2
         if: runner.os != 'Linux'
         with:
           add-job-id-key: false
@@ -194,13 +195,28 @@ jobs:
           echo 'INSTA360_RS_REQUIRE_MNN_GPU=1' >> "$GITHUB_ENV"
       - name: Verify fixture prerequisites
         run: python scripts/ci/check-test-tools.py
+      - name: Check library formatting and strict Clippy
+        shell: bash
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --all-targets --features "$SDK_LIBRARY_FEATURES" -- -D warnings
+      - name: Library tests with shipping features
+        shell: bash
+        run: cargo test --locked --all-targets --features "$SDK_LIBRARY_FEATURES"
+      - name: Core tests and doctests without default features
+        shell: bash
+        run: |
+          cargo test --locked --all-targets --no-default-features
+          cargo test --locked --doc --no-default-features
       - name: All Rust test targets
         run: cargo test --locked --all-targets --all-features
       - name: Isolated neural numerical references
         shell: bash
         run: |
-          for reference in underwater::ai::tests::aquavision_thread_budget_preserves_numerical_and_temporal_contracts underwater::model::tests::model_varied_tensors_match_complete_reference underwater::model::tests::gpu_varied_tensors_match_complete_reference seam_ai::tests::gpu_every_flow_value_matches_independent_direct_mnn_reference; do
-            cargo test --locked --all-features --lib "$reference" -- --ignored --exact --nocapture --test-threads=1
+          for features in "--features=$SDK_LIBRARY_FEATURES" --all-features; do
+            for reference in underwater::ai::tests::aquavision_thread_budget_preserves_numerical_and_temporal_contracts underwater::model::tests::model_varied_tensors_match_complete_reference underwater::model::tests::gpu_varied_tensors_match_complete_reference seam_ai::tests::gpu_every_flow_value_matches_independent_direct_mnn_reference; do
+              cargo test --locked "$features" --lib "$reference" -- --ignored --exact --nocapture --test-threads=1
+            done
           done
       - name: Rust documentation tests
         run: cargo test --locked --doc --all-features
@@ -213,16 +229,27 @@ jobs:
           underwater::ilut::tests::exhaustive_optimized_grids_match_scalar_byte_domain
           -- --ignored --exact
       - name: Python binding Rust unit tests
-        run: cargo test --locked --manifest-path src-python/Cargo.toml --all-targets
-      - name: Check isolated features without repeating the complete test suites
+        shell: bash
+        run: |
+          # The Rust test executable loads the active interpreter's shared library.
+          base="$(python -c 'import sys; print(sys.base_prefix)')"
+          case "$RUNNER_OS" in
+            Windows)
+              base="$(cygpath -u "$base")"
+              venv="$(cygpath -u "$VIRTUAL_ENV")"
+              export PATH="$venv/Scripts:$base:$PATH"
+              ;;
+            Linux) export LD_LIBRARY_PATH="$base/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
+            macOS) export DYLD_FALLBACK_LIBRARY_PATH="$base/lib${DYLD_FALLBACK_LIBRARY_PATH:+:$DYLD_FALLBACK_LIBRARY_PATH}" ;;
+          esac
+          cargo test --locked --manifest-path src-python/Cargo.toml --all-targets
+      - name: Check isolated features and media exports with AI disabled
         if: runner.os == 'Linux'
         shell: bash
         run: |
           for features in '' media gpu cli underwater-ai ai-stitching; do
             cargo check --locked --all-targets --no-default-features --features "$features"
           done
-          cargo test --locked --no-default-features --lib ai_capability_fails_before_requesting_resources_without_native_feature
-          cargo test --locked --no-default-features --lib seam_ai::disabled_tests
           cargo test --locked --no-default-features --features media --test decoded_layouts disabled_ai_stitching_fails_
           cargo test --locked --no-default-features --features media --test decoded_layouts unavailable_ai_fails_preflight_and_both_exports_before_creating_outputs
       - name: Check the declared minimum Rust version
@@ -236,14 +263,14 @@ jobs:
       - name: Verify shipped crates and their size limits
         if: runner.os == 'Linux'
         run: python scripts/ci/check-packages.py --all-features
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@v7.0.2
         if: runner.os == 'Linux'
         with:
           name: rust-crates
           path: dist/crates/*.crate
           if-no-files-found: error
           compression-level: 0
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+      - uses: Swatinem/rust-cache@v2.9.2
         if: runner.os == 'Linux'
         with:
           add-job-id-key: false
@@ -267,7 +294,7 @@ jobs:
       - name: Build and repair the native wheel from its source distribution
         if: runner.os != 'Linux'
         run: python scripts/ci/build-native-wheel.py
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      - uses: actions/upload-artifact@v7.0.2
         with:
           name: python-test-dist-${{ matrix.target }}
           path: |
@@ -276,8 +303,8 @@ jobs:
           if-no-files-found: error
       - name: Install the repaired wheel
         shell: bash
-        run: python -m pip install --no-deps dist/*.whl
-      - name: Full Python 3.14 tests against the wheel
+        run: uv pip install --no-deps dist/*.whl
+      - name: Full Python 3.15 tests against the wheel
         run: python -I -X faulthandler src-python/scripts/run-tests.py
       - name: Smoke test without system FFmpeg libraries
         if: runner.os == 'Linux'
@@ -297,7 +324,7 @@ jobs:
             -v "$PWD/dist:/dist:ro" \
             -v "$PWD/scripts/ci:/checks:ro" \
             -v /tmp/fixture.insv:/fixture.insv:ro \
-            python:3.10-slim-bookworm \
+            python:3.11-slim-bookworm \
             sh -ec 'pip install --no-deps /dist/*.whl; python /checks/smoke-wheel.py /fixture.insv'
       - *compiler-cache-stats
 
@@ -313,13 +340,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.10', '3.11', '3.12', '3.13']
+        python: ['3.11', '3.12', '3.13', '3.14']
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: actions/checkout@v5.1.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: ${{ matrix.python }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+          activate-environment: true
+          venv-path: ${{ runner.temp }}/ci-python
+          enable-cache: true
+          cache-python: true
+      - uses: actions/download-artifact@v8.0.2
         with:
           name: python-test-dist-linux-x86_64
           path: dist
@@ -327,7 +358,7 @@ jobs:
       - name: Verify fixture prerequisites
         run: python scripts/ci/check-test-tools.py
       - name: Install the built wheel
-        run: python -m pip install --no-deps dist/*.whl
+        run: uv pip install --no-deps dist/*.whl
       - name: Full Python tests against the installed extension
         run: python -I -X faulthandler src-python/scripts/run-tests.py
 
@@ -340,13 +371,17 @@ jobs:
       contents: read
       actions: write
     steps:
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+      - uses: actions/checkout@v5.1.0
         with:
           fetch-depth: 0
           fetch-tags: true
-      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+      - uses: astral-sh/setup-uv@v10.4.2
         with:
-          python-version: '3.14'
+          python-version: '3.15'
+          activate-environment: true
+          venv-path: ${{ runner.temp }}/ci-python
+          enable-cache: true
+          cache-python: true
       - name: Fetch tags published while CI was running
         run: git fetch --tags origin
       - name: Dispatch release for the tested workspace-version tag

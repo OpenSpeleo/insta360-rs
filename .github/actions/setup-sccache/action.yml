@@ -4,33 +4,9 @@ description: Cache Rust, C/C++, assembly and Metal compilation with sccache and 
 runs:
   using: composite
   steps:
-    - name: Read the selected Python version
-      id: python
-      shell: bash
-      env:
-        CACHE_ACTION_PATH: ${{ github.action_path }}
-      run: |
-        python - <<'PYTHON' >> "$GITHUB_OUTPUT"
-        import os
-        from pathlib import Path
-        import platform
-
-        action = Path(os.environ['CACHE_ACTION_PATH']).resolve()
-        sdk = action.parents[2]
-        print('version=' + platform.python_version())
-        print('requirements=' + (sdk / 'scripts/ci/requirements-wheel.txt').as_posix())
-        print('action=' + (action / 'action.yml').as_posix())
-        PYTHON
-    - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
-      with:
-        python-version: ${{ steps.python.outputs.version }}
-        cache: pip
-        cache-dependency-path: |
-          ${{ steps.python.outputs.requirements }}
-          ${{ steps.python.outputs.action }}
     - name: Install Ninja for cached native builds
       shell: bash
-      run: python -m pip install ninja==1.13.0
+      run: uv pip install ninja==1.13.0
     - name: Configure compiler cache paths
       shell: bash
       env:
@@ -63,9 +39,9 @@ runs:
             for key, value in values.items():
                 print(f"{key}={value}", file=output)
         PYTHON
-    - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+    - uses: mozilla-actions/sccache-action@v0.0.11
       with:
-        version: v0.19.0
+        version: v0.21.0
         disable_annotations: true
     - name: Start compiler cache
       shell: bash

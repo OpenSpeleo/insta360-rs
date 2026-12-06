@@ -4,10 +4,10 @@
 `master` and manual dispatch. Pull requests, tag pushes, and pushes to other
 branches, including Dependabot branches, do not start CI. To check a branch
 before merging, manually dispatch the workflow for that branch. One `Tests`
-matrix runs all-feature Rust tests and the full installed-wheel Python 3.14
+matrix runs all-feature Rust tests and the full installed-wheel Python 3.15
 suite on Linux x86_64 (`ubuntu-24.04`), macOS ARM64 (`macos-15`), macOS x86_64
 (`macos-15-intel`), and Windows x86_64 (`windows-2025`). Linux also runs lint,
-feature-boundary checks, package verification and Python 3.10–3.13 compatibility
+feature-boundary checks, package verification and Python 3.11–3.14 compatibility
 tests against its same wheel. There is no separate underwater inference job.
 
 After every check passes, CI fetches tags and looks for the workspace's exact
@@ -154,24 +154,28 @@ requirements to test explicit disabled-feature errors.
 
 ## Checks and artifacts
 
-| Job                              | Coverage                                                                                                                                                                           |
-| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Prepare FFmpeg (each platform)   | Restore or build the matching native SDK once for downstream consumers                                                                                                             |
-| Full prek                        | Both hook configurations, all Rust manifests and CI-script unit tests                                                                                                              |
-| Tests (each platform)            | All-feature Rust targets, isolated neural numerical references, doctests, release builds and binding Rust tests; build/repair a wheel and run the full Python 3.14 suite           |
-| Tests (Linux), additional checks | Compile isolated features and the declared Rust minimum, execute disabled-AI failure tests, build API docs, verify extracted crates, and smoke-test the wheel in a clean container |
-| Python 3.10–3.13 installed wheel | Test the same Linux wheel on the remaining supported interpreters; 3.14 already ran in Tests (Linux)                                                                               |
-| Trigger matching release         | Dispatch release for the matching tag only after every test platform and compatibility row passes                                                                                  |
+| Job                              | Coverage                                                                                                                                                                                                  |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Prepare FFmpeg (each platform)   | Restore or build the matching native SDK once for downstream consumers                                                                                                                                    |
+| Full prek                        | Both hook configurations, all Rust manifests and CI-script unit tests                                                                                                                                     |
+| Tests (each platform)            | Core tests and doctests, library Clippy/tests, all-feature Rust tests and doctests, isolated neural references, release builds and binding tests; build/repair a wheel and run the full Python 3.15 suite |
+| Tests (Linux), additional checks | Compile isolated features and the declared Rust minimum, execute disabled-AI failure tests, build API docs, verify extracted crates, and smoke-test the wheel in a clean container                        |
+| Python 3.11–3.14 installed wheel | Test the same Linux wheel on the other CI interpreters; 3.15 already ran in Tests (Linux)                                                                                                                 |
+| Trigger matching release         | Dispatch release for the matching tag only after every test platform and compatibility row passes                                                                                                         |
 
-`--all-features` excludes code guarded by disabled-feature conditions. Linux
-therefore retains `cargo check --all-targets` for default, media, GPU, CLI and
-underwater-AI and AI-stitching configurations, plus the specific unit/export
-failures for missing AI support. These checks do not repeat the complete runtime
-suites. Extracted crate tests are retained because they verify the shipped files
-rather than the checkout.
+Every platform runs the full core suite and doctests without default features.
+The library configuration used by FrameForge enables
+`media,gpu,underwater-ai,ai-stitching` and runs strict Clippy and all test
+targets without enabling the SDK CLI. The all-features suite also exercises the
+CLI. These SDK jobs consume the prepared FFmpeg SDK from the upstream workflow.
+FrameForge owns qualification of its own FFmpeg build and application
+integration.
 
-The two ignored CPU neural reference tests run separately in fresh processes on
-every test platform and for extracted all-feature crate archives. MNN's
+Linux also compiles each feature in isolation and exercises failed exports with
+media enabled and AI disabled. Extracted crate tests verify the published files.
+
+The four ignored neural reference tests run separately in fresh processes for
+both the library and all-features configurations on every platform. MNN's
 process-global CPU worker pool retains its initial size, so running these amid
 other tests could silently clamp a requested thread budget. Each reference test
 creates its largest budget first and verifies the runtime's effective thread
@@ -310,9 +314,18 @@ export XDG_RUNTIME_DIR="$(mktemp -d)"
 export VK_LOADER_DRIVERS_SELECT='lvp_icd*'
 export INSTA360_RS_REQUIRE_GPU=1
 export LIBCLANG_PATH="$(llvm-config --libdir)"
+export INSTA360_RS_REQUIRE_MNN_GPU=1
+SDK_LIBRARY_FEATURES=media,gpu,underwater-ai,ai-stitching
+cargo fmt --all -- --check
+cargo clippy --locked --all-targets --features "$SDK_LIBRARY_FEATURES" -- -D warnings
+cargo test --locked --all-targets --features "$SDK_LIBRARY_FEATURES"
+cargo test --locked --all-targets --no-default-features
+cargo test --locked --doc --no-default-features
 cargo test --locked --all-targets --all-features
-for reference in underwater::ai::tests::aquavision_thread_budget_preserves_numerical_and_temporal_contracts underwater::model::tests::model_varied_tensors_match_complete_reference; do
-  cargo test --locked --all-features --lib "$reference" -- --ignored --exact --nocapture --test-threads=1
+for features in "--features=$SDK_LIBRARY_FEATURES" --all-features; do
+  for reference in underwater::ai::tests::aquavision_thread_budget_preserves_numerical_and_temporal_contracts underwater::model::tests::model_varied_tensors_match_complete_reference underwater::model::tests::gpu_varied_tensors_match_complete_reference seam_ai::tests::gpu_every_flow_value_matches_independent_direct_mnn_reference; do
+    cargo test --locked "$features" --lib "$reference" -- --ignored --exact --nocapture --test-threads=1
+  done
 done
 cargo test --locked --doc --all-features
 cargo build --locked --release --lib --bins --examples --all-features
@@ -331,8 +344,6 @@ The Linux-only feature-boundary checks are:
 for features in '' media gpu cli underwater-ai ai-stitching; do
   cargo check --locked --all-targets --no-default-features --features "$features"
 done
-cargo test --locked --no-default-features --lib ai_capability_fails_before_requesting_resources_without_native_feature
-cargo test --locked --no-default-features --lib seam_ai::disabled_tests
 cargo test --locked --no-default-features --features media --test decoded_layouts disabled_ai_stitching_fails_
 cargo test --locked --no-default-features --features media --test decoded_layouts unavailable_ai_fails_preflight_and_both_exports_before_creating_outputs
 python3 scripts/ci/check-msrv.py
@@ -351,7 +362,7 @@ python3 -m venv .venv
 ```
 
 The same strict test runner is used for manual testing and every Python
-3.10–3.14 installed-wheel job. It requires the native extension, fixture tools,
+3.11–3.15 installed-wheel job. It requires the native extension, fixture tools,
 software HEVC encoding, and nonzero test collection before running the suite.
 
 For the actual Linux distribution build, run:
@@ -404,10 +415,11 @@ cacheable objects. Linking and archiving are not wrapped. Normal local
 Make/Cargo settings and the completed FFmpeg SDK cache identity remain
 unchanged.
 
-Setup also enables pip's automatic download cache before installing Ninja,
-retaining the already-selected Python version. The wheel requirements file and
-shared action supply the package-cache dependency inventory, including Ninja's
-declared pin.
+The workflows use `astral-sh/setup-uv` to activate a job-local CPython
+environment. The wheel compatibility matrix selects each supported minor
+explicitly. Ninja, native wheel tools and the repaired wheel install into the
+same environment with `uv pip install`. CI caches managed interpreters and uv
+downloads. The manylinux builder uses its image-provided interpreter.
 
 Standalone FFmpeg prewarming routes configure probes and codec compilation
 through the same compiler cache. Its native zlib and x265 builds use the shared
@@ -420,7 +432,9 @@ toolchains must provide equivalent compiler-wrapper coverage.
 Compiler results use sccache's GitHub Actions backend directly. Its own hashes
 separate compiler binaries, sources and flags; workflows supply no manual
 compiler-cache keys or per-job snapshots. The pinned Mozilla action exports the
-runtime credentials before the server starts. Direct mode remains disabled. The
+runtime credentials before the server starts. On Windows the compiler cache
+passes long Rust argument lists to rustc through response files, including the
+FFmpeg bindings’ codec configuration flags. Direct mode remains disabled. The
 configured disk directories remain available when ordinary local builds select
 the local backend.
 
@@ -433,7 +447,7 @@ retains the configured read/write mode without changing compiler identities or
 discarding caches. Actual compilation, cache-hit and changed-flag checks remain
 the verification authority; skipping the probe does not repair service outages
 or grant missing permissions. See sccache's
-[configuration documentation](https://github.com/mozilla/sccache/blob/v0.19.0/docs/Configuration.md).
+[configuration documentation](https://github.com/mozilla/sccache/blob/v0.21.0/docs/Configuration.md).
 
 The Linux wheel builder mounts the action's checksum-verified Linux musl binary
 and forwards the backend selection and runtime credentials by environment name.
@@ -457,8 +471,8 @@ workspace and runner temporary directory through `SCCACHE_BASEDIRS`; manylinux
 uses its `/build`, `/wheel-target` and `/wheel-cache` paths. This qualification
 does not clear normal developer caches or alter their Make configuration.
 
-GitHub Actions are pinned by commit and updated by Dependabot, alongside the
-shared Cargo dependency graph and Python dependencies in
+GitHub Actions use published version tags and updated by Dependabot, alongside
+the shared Cargo dependency graph and Python dependencies in
 `src-python/pyproject.toml` and `scripts/ci/requirements-wheel.txt`. Actions
 monitoring includes local composite action directories. All three ecosystems are
 checked weekly. CMake stays below 4 until x265 supports its removed policies.

@@ -199,8 +199,8 @@ minimum compiler. It retains the prepared native environment and leaves the
 primary toolchain unchanged. CI runs this check on Linux; runtime tests and
 release artifacts continue to use `rust-toolchain.toml`.
 
-For core changes, start with the affected tests and the default-feature
-boundary:
+The SDK CI matrix owns the consumer library configuration and the core tests on
+each platform. For core changes, run the default-feature boundary:
 
 ```sh
 cargo test --locked --all-targets --no-default-features
@@ -216,10 +216,12 @@ cargo test --locked --doc --all-features
 cargo build --locked --release --lib --bins --examples --all-features
 ```
 
-All-feature builds exclude disabled-feature code. Linux CI retains isolated
-`cargo check --all-targets` configurations and the specific disabled-AI unit and
-export failure tests without repeating every complete runtime suite. Preserve
-these distinct contracts when changing CI; see `docs/CI.md` for exact commands.
+All-feature builds exclude disabled-feature code. CI also runs all targets and
+strict Clippy with the shipping library features
+(`media,gpu,underwater-ai,ai-stitching`). Linux CI retains isolated
+`cargo check --all-targets` configurations and the media-only export failure
+tests. Preserve these distinct contracts when changing CI; see `docs/CI.md` for
+exact commands.
 
 Default workspace members exclude the Python extension to preserve feature
 isolation. Test its Rust code separately:
@@ -273,9 +275,9 @@ complete matrix.
   `scripts/ci/requirements-wheel.txt`.
 - Keep the eight Rust packages on the shared lockfile. Update the compiler
   through `rust-toolchain.toml`; keep declared minimum Rust support accurate.
-- Keep GitHub Actions pinned by commit and shared build-tool versions aligned.
-  Preserve the CMake constraint required by the current x265 build until that
-  compatibility issue is resolved.
+- Reference GitHub Actions by published version tag and shared build-tool
+  versions aligned. Preserve the CMake constraint required by the current x265
+  build until that compatibility issue is resolved.
 - Regenerate affected dependency resolution and run the applicable full checks
   before committing dependency updates.
 - Report unresolved constraints as `Can't update A until X Y Z is satisfied` in
@@ -315,10 +317,14 @@ validation.
 `.github/workflows/ci.yml` owns all test suites and runs on `master` pushes and
 manual dispatch. Pull requests, tags, and other branch pushes do not trigger it;
 dispatch CI explicitly when branch validation is needed. One Tests matrix runs
-all-feature Rust tests and the full Python 3.14 repaired-wheel suite on Linux,
+all-feature Rust tests and the full Python 3.15 repaired-wheel suite on Linux,
 macOS ARM64/x86_64 and Windows. Linux also runs lint, feature-boundary/package
-checks and Python 3.10-3.13 against the same wheel. Linux Vulkan and Windows
+checks and Python 3.11-3.14 against the same wheel. Linux Vulkan and Windows
 D3D12 execution are required; macOS Metal availability is reported explicitly.
+
+Use tagged `astral-sh/setup-uv` directly for CI Python environments. Keep the
+wheel compatibility matrix's interpreter selection. Compiler-cache setup
+consumes the active environment.
 
 After all checks pass, CI fetches tags and dispatches `release.yml` on the
 stable `vMAJOR.MINOR.PATCH` tag matching both the workspace version and tested

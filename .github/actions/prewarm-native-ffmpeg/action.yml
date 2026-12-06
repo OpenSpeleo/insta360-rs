@@ -19,7 +19,7 @@ runs:
         echo "cache-key=ffmpeg-${{ inputs.target }}-sdk-v1-$key" >> "$GITHUB_OUTPUT"
     - name: Restore the completed native SDK
       id: cache
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/restore@v6.1.0
       with:
         path: dist/ffmpeg-sdk.tar.gz
         key: ${{ steps.spec.outputs.cache-key }}
@@ -27,7 +27,7 @@ runs:
       id: artifact
       if: steps.cache.outputs.cache-hit != 'true' && inputs.source-ci-run != ''
       continue-on-error: true
-      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      uses: actions/download-artifact@v8.0.2
       with:
         name: ffmpeg-${{ inputs.target }}
         run-id: ${{ inputs.source-ci-run }}
@@ -44,7 +44,7 @@ runs:
       run: python scripts/ci/build-native-wheel.py --prewarm
     - name: Save the completed native SDK
       if: steps.cache.outputs.cache-hit != 'true'
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      uses: actions/cache/save@v6.1.0
       with:
         path: dist/ffmpeg-sdk.tar.gz
         key: ${{ steps.spec.outputs.cache-key }}

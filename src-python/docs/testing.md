@@ -42,7 +42,7 @@ Test one compiled ABI wheel on multiple CPython versions by repeating
 `--python`:
 
 ```sh
-python src-python/scripts/test.py --python python3.10 --python python3.12 --python python3.14
+python src-python/scripts/test.py --python python3.11 --python python3.13 --python python3.15
 ```
 
 Interpreter paths are also accepted. All supplied interpreters must match the
@@ -72,7 +72,7 @@ general file checks, Ruff lint/format, Markdown formatting, and Bandit checks
 from
 [SpeleoDB's configuration](https://github.com/OpenSpeleo/SpeleoDB/blob/master/.pre-commit-config.yaml).
 Ruff uses this package's `pyproject.toml` and Python 3.10 language target;
-isolated hook tools use Python 3.14. Bandit scans the shipped wrapper and build
+isolated hook tools use Python 3.15. Bandit scans the shipped wrapper and build
 helpers. Python tests run separately from pre-commit, through the manual
 commands above or the dedicated CI jobs.
 
@@ -93,9 +93,9 @@ test suite. Missing prerequisites fail instead of turning media coverage into
 skips. Rebuild the extension after Rust changes before running tests.
 
 CI's Full prek job runs both hook configurations. The common Tests matrix runs
-`scripts/run-tests.py` against a repaired wheel on Python 3.14 for Linux, macOS
-ARM64/x86_64 and Windows. Additional Python 3.10–3.13 jobs test the same Linux
-wheel retained as `python-test-dist-linux-x86_64`, avoiding a duplicate 3.14
+`scripts/run-tests.py` against a repaired wheel on Python 3.15 for Linux, macOS
+ARM64/x86_64 and Windows. Additional Python 3.11–3.14 jobs test the same Linux
+wheel retained as `python-test-dist-linux-x86_64`, avoiding a duplicate 3.15
 run. All test suites run in `ci.yml`. After a matching version tag passes CI,
 `release.yml` builds fresh Linux, macOS, and Windows distributions. Release
 performs build and repair checks without rerunning the runtime suites or
@@ -173,8 +173,8 @@ read-only probe and export optical reports, and actual Legacy/AI image exports.
 Each of four AI styles executes inference; independent selected-image exports
 must reset temporal state, and zero restoration strength preserves exact output.
 CI requires the AI engine on every platform through
-`INSTA360_RS_REQUIRE_UNDERWATER_AI=1`. Linux (Python 3.10–3.14) and Windows
-(Python 3.14) require a usable GPU through `INSTA360_RS_REQUIRE_GPU=1`; software
+`INSTA360_RS_REQUIRE_UNDERWATER_AI=1`. Linux (Python 3.11–3.15) and Windows
+(Python 3.15) require a usable GPU through `INSTA360_RS_REQUIRE_GPU=1`; software
 Vulkan and D3D12/WARP satisfy those checks. macOS runs GPU tests when Metal is
 available. The runner reports adapter availability in the job summary, so a
 successful macOS run without an adapter does not establish GPU execution.

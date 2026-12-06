@@ -211,9 +211,9 @@ wheels for:
 | macOS x86_64   | macOS 11+                    | Build and repair   |
 | Windows x86_64 | win_amd64                    | Build and repair   |
 
-CI runs all-feature Rust tests and the full Python 3.14 suite against a repaired
+CI runs all-feature Rust tests and the full Python 3.15 suite against a repaired
 wheel on each of these four platforms. Linux additionally runs a clean-container
-smoke test and Python 3.10–3.13 against its same wheel. Release wheels are fresh
+smoke test and Python 3.11–3.14 against its same wheel. Release wheels are fresh
 builds and do not undergo those runtime suites. Linux software Vulkan and
 Windows D3D12 execution are required in CI; macOS Metal coverage depends on
 adapter availability and is reported in the job summary. Real-camera and

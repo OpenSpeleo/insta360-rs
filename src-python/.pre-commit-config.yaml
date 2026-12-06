@@ -4,7 +4,7 @@
 exclude: (^|/)(\.venv|target|dist|__pycache__)/
 default_stages: [pre-commit]
 default_language_version:
-  python: python3.14
+  python: python3.15
 
 repos:
   - repo: https://github.com/pre-commit/pre-commit-hooks
