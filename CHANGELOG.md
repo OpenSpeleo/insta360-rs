@@ -18,6 +18,8 @@ details are intentionally omitted.
 
 ### Fixes
 
+- Open, stabilize and stitch supported Insta360 X6 dual-lens footage.
+
 - Improve compatibility of exported HEVC videos with macOS players.
 
 ### Platform support
