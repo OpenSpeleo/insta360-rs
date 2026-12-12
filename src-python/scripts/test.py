@@ -12,6 +12,7 @@ import re
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tarfile
 import tempfile
 import zipfile
@@ -19,6 +20,10 @@ from email.parser import BytesParser
 from pathlib import Path
 
 PACKAGE = Path(__file__).resolve().parents[1]
+BASELINE_ABI = "cp311-abi3"
+DUAL_ABI = "cp315-abi3.abi3t"
+BUILD_PYTHONS = {BASELINE_ABI: "3.11", DUAL_ABI: "3.15+gil"}
+TEST_PYTHONS = ("3.11", "3.12", "3.13", "3.14", "3.15", "3.15t")
 MNN_NOTICES = (
     "mnn/MNN-LICENSE.txt",
     "mnn/mnn/3rd_party/half/LICENSE.txt",
@@ -40,7 +45,8 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def stage_source(workspace, destination):
+def copy_source(workspace, destination):
+    """Exclude editable extensions only from the Python package."""
     development = shutil.ignore_patterns(
         ".git", "target", ".cache", "dist", ".venv", "__pycache__", ".DS_Store"
     )
@@ -57,6 +63,10 @@ def stage_source(workspace, destination):
         destination,
         ignore=ignore,
     )
+
+
+def stage_source(workspace, destination):
+    copy_source(workspace, destination)
     package = destination / "src-python"
     notices = package / "python" / "insta360_rs" / "_licenses"
     notices.mkdir(parents=True, exist_ok=True)
@@ -88,19 +98,52 @@ def verify_recording_exclusion(names):
         )
 
 
-def check_wheel(path):
+def check_metadata(data, version):
+    metadata = BytesParser().parsebytes(data)
+    require(metadata.get_all("Name") == ["insta360-rs"], "Incorrect distribution name")
+    require(metadata.get_all("Version") == [version], "Incorrect distribution version")
+    require(metadata.get_all("Requires-Python") == [">=3.11"], "Incorrect Python floor")
+    require(metadata["License-Expression"] == "Apache-2.0", "Incorrect license")
+
+
+def check_wheel(path, expected_abi=None):
+    parts = path.stem.split("-")
+    require(
+        path.suffix == ".whl" and len(parts) == 5 and parts[0] == "insta360_rs",
+        f"Unexpected wheel filename: {path.name}",
+    )
+    _, version, python, abis, platforms = parts
+    abi = f"{python}-{abis}"
+    require(
+        abi in (BASELINE_ABI, DUAL_ABI) and expected_abi in (None, abi),
+        f"Unexpected wheel ABI: {path.name} (expected {expected_abi or 'a supported ABI'})",
+    )
+    expected_tags = {
+        f"{python}-{family}-{platform}"
+        for family in abis.split(".")
+        for platform in platforms.split(".")
+    }
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
         verify_recording_exclusion(names)
         for filename in ["__init__.py", "__init__.pyi", "py.typed"]:
             require(f"insta360_rs/{filename}" in names, f"Wheel lacks {filename}")
+        extensions = [
+            name
+            for name in names
+            if name.startswith("insta360_rs/_native.")
+            and name.endswith((".so", ".pyd"))
+        ]
+        require(len(extensions) == 1, f"Expected one native extension: {extensions}")
+        if platforms.startswith("win_"):
+            suffix = r"\.pyd"
+        elif abi == DUAL_ABI:
+            suffix = r"\.abi3t(?:-[\w-]+)?\.so"
+        else:
+            suffix = r"\.abi3\.so"
         require(
-            any(
-                name.startswith("insta360_rs/_native.")
-                and name.endswith((".so", ".pyd"))
-                for name in names
-            ),
-            "Wheel lacks a native extension",
+            re.fullmatch(r"insta360_rs/_native" + suffix, extensions[0]),
+            f"Unexpected extension for {abi}: {extensions[0]}",
         )
         for filename in ["LICENSE.md", "NOTICE.md"]:
             require(
@@ -115,19 +158,20 @@ def check_wheel(path):
                 ),
                 f"Wheel lacks runtime license {filename}",
             )
-        metadata_name = next(
-            name for name in names if name.endswith(".dist-info/METADATA")
-        )
-        metadata = BytesParser().parsebytes(archive.read(metadata_name))
-        require(metadata["Name"] == "insta360-rs", "Incorrect distribution name")
-        require(metadata["Requires-Python"] == ">=3.10", "Incorrect Python floor")
-        require(metadata["License-Expression"] == "Apache-2.0", "Incorrect license")
-        wheel_name = next(name for name in names if name.endswith(".dist-info/WHEEL"))
-        wheel = BytesParser().parsebytes(archive.read(wheel_name))
+        dist_info = f"insta360_rs-{version}.dist-info"
+        for filename in ["METADATA", "WHEEL"]:
+            require(
+                [name for name in names if name.endswith(f".dist-info/{filename}")]
+                == [f"{dist_info}/{filename}"],
+                f"Expected one {dist_info}/{filename}",
+            )
+        check_metadata(archive.read(f"{dist_info}/METADATA"), version)
+        wheel = BytesParser().parsebytes(archive.read(f"{dist_info}/WHEEL"))
         require(wheel["Root-Is-Purelib"] == "false", "Native wheel marked pure Python")
+        tags = wheel.get_all("Tag", [])
         require(
-            any(tag.startswith("cp310-abi3-") for tag in wheel.get_all("Tag", [])),
-            "Wheel does not advertise the Python 3.10 stable ABI",
+            sorted(tags) == sorted(expected_tags),
+            f"WHEEL tags {tags} disagree with {path.name}",
         )
         require(
             not any(
@@ -138,13 +182,38 @@ def check_wheel(path):
         )
 
 
+def check_sdist_metadata(archive, version):
+    expected = f"insta360_rs-{version}/PKG-INFO"
+    entries = [
+        item
+        for item in archive.getmembers()
+        if item.name.count("/") == 1 and item.name.endswith("/PKG-INFO")
+    ]
+    require(
+        len(entries) == 1 and entries[0].name == expected and entries[0].isfile(),
+        f"Expected one regular {expected}",
+    )
+    with archive.extractfile(entries[0]) as source:
+        check_metadata(source.read(), version)
+
+
 def check_sdist(path, destination):
     with tarfile.open(path) as archive:
+        version = path.name.removeprefix("insta360_rs-").removesuffix(".tar.gz")
+        check_sdist_metadata(archive, version)
         # Do not depend on the Python 3.12+ extraction-filter API: the package's
-        # minimum supported interpreter is 3.10. Only regular files/directories
+        # minimum supported interpreter is 3.11. Only regular files/directories
         # inside one archive root are accepted.
         names = archive.getnames()
         verify_recording_exclusion(names)
+        require(
+            not any(
+                "/python/insta360_rs/_native." in name
+                and name.endswith((".so", ".pyd"))
+                for name in names
+            ),
+            "Source distribution contains an editable extension",
+        )
         for member in archive.getmembers():
             target = (destination / member.name).resolve()
             require(
@@ -309,46 +378,52 @@ def verify_original_parts(groups):
         )
 
 
+def install_wheel(wheel, environment, interpreter):
+    """Install the exact wheel into a fresh, locked environment for one CPython."""
+    # uv can otherwise default to a free-threaded build for these minors.
+    selector = interpreter + "+gil" if interpreter in ("3.14", "3.15") else interpreter
+    run(
+        "uv",
+        "sync",
+        "--project",
+        PACKAGE,
+        "--locked",
+        "--only-group",
+        "wheel-test",
+        "--python",
+        selector,
+        env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(environment)},
+    )
+    python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    # installer unpacks arbitrary wheels. Require a resolver to accept the tags.
+    run(
+        "uv",
+        "pip",
+        "install",
+        "--dry-run",
+        "--no-index",
+        "--no-deps",
+        "--python",
+        python,
+        wheel,
+    )
+    run(python, "-I", "-m", "installer", wheel)
+    return python
+
+
 def test_installation(wheel, directory, tests, interpreters):
-    check_wheel(wheel)
-    for index, interpreter in enumerate(interpreters):
-        environment = directory / f"venv-{index}"
-        run(
-            "uv",
-            "sync",
-            "--project",
-            PACKAGE,
-            "--locked",
-            "--only-group",
-            "wheel-test",
-            "--python",
-            interpreter,
-            env={**os.environ, "UV_PROJECT_ENVIRONMENT": str(environment)},
-        )
-        python = environment / (
-            "Scripts/python.exe" if os.name == "nt" else "bin/python"
-        )
-        run(python, "-m", "installer", wheel)
-        # -I disables cwd/PYTHONPATH and user-site imports. Verify the extension
-        # actually comes from the new environment before exercising the API.
-        run(
-            python,
-            "-I",
-            "-c",
-            "from pathlib import Path; import sys, insta360_rs; "
-            "from insta360_rs import _native; "
-            "assert Path(_native.__file__).is_relative_to(Path(sys.prefix)); "
-            "assert {'libx265', 'libkvazaar'} & set(insta360_rs.capabilities().hevc_encoders), "
-            "'Full validation requires a native software HEVC encoder'; "
-            "print('Installed extension:', _native.__file__)",
-            cwd=directory,
-        )
+    for interpreter in interpreters:
+        python = install_wheel(wheel, directory / f"venv-{interpreter}", interpreter)
+        # The isolated runner checks the resolved extension path, GIL state
+        # and linked HEVC encoder before exercising the API.
         run(
             python,
             "-I",
             "-X",
             "faulthandler",
             tests.parent / "scripts" / "run-tests.py",
+            "--expected-python",
+            interpreter,
             *(
                 ["--require-recordings"]
                 if "INSTA360_RS_RECORDINGS_DIR" in os.environ
@@ -360,14 +435,22 @@ def test_installation(wheel, directory, tests, interpreters):
 
 
 def main():
+    current = f"{sys.version_info.major}.{sys.version_info.minor}"
+    if sysconfig.get_config_var("Py_GIL_DISABLED"):
+        current += "t"
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--python",
         action="append",
         dest="interpreters",
-        help="Interpreter to test (repeat for an ABI matrix); defaults to this Python",
+        type=lambda value: value.removeprefix("python"),
+        choices=TEST_PYTHONS,
+        help="CPython minor to test (repeat for a matrix), defaulting to this Python",
     )
     args = parser.parse_args()
+    interpreters = args.interpreters or [current]
+    if not args.interpreters and current not in TEST_PYTHONS:
+        parser.error("Select a supported interpreter with --python")
     for command in ["cargo", "ffmpeg", "ffprobe"]:
         require(
             shutil.which(command),
@@ -376,11 +459,8 @@ def main():
     # Keep compilation reusable without retaining source archives or environments.
     env = os.environ.copy()
     env.setdefault("CARGO_TARGET_DIR", str(PACKAGE.parent / "target" / "python-tests"))
-    interpreters = [
-        str(Path(p).resolve()) if Path(p).exists() else shutil.which(p)
-        for p in args.interpreters or [sys.executable]
-    ]
-    require(all(interpreters), "A requested Python interpreter was not found")
+    # Each PEP 517 environment supplies its own Python to Maturin.
+    env.pop("PYO3_PYTHON", None)
     with tempfile.TemporaryDirectory(prefix="insta360-python-build-") as temporary:
         root = Path(temporary)
         artifacts = root / "artifacts"
@@ -403,26 +483,51 @@ def main():
         build = [
             "uv",
             "build",
-            "--python",
-            sys.executable,
             "--build-constraints",
             constraints,
             "--require-hashes",
         ]
-        run(*build, "--sdist", "--wheel", "--out-dir", artifacts, package, env=env)
-        wheel = next(artifacts.glob("*.whl"))
-        source = check_sdist(next(artifacts.glob("*.tar.gz")), root / "source")
-        test_installation(wheel, root, package / "tests", interpreters)
-        rebuilt = root / "rebuilt"
-        run(*build, "--wheel", "--out-dir", rebuilt, source, env=env)
-        # Use the tests shipped in the sdist as well as its rebuilt native wheel.
-        source_tests = next(source.rglob("test_public_api.py")).parent
-        second = root / "source-installation"
-        second.mkdir()
-        test_installation(
-            next(rebuilt.glob("*.whl")), second, source_tests, interpreters
+        run(
+            *build,
+            "--python",
+            "3.11",
+            "--sdist",
+            "--out-dir",
+            artifacts,
+            package,
+            env=env,
         )
-    print("Wheel, sdist, rebuilt wheel, and isolated native API suites passed.")
+        (sdist,) = artifacts.glob("*.tar.gz")
+        source = check_sdist(sdist, root / "source")
+        # Run rebuilt wheels against the tests shipped in that same archive.
+        source_tests = next(source.rglob("test_public_api.py")).parent
+        # Standard 3.15 accepts both wheels. Always exercise them independently.
+        standard = [p for p in interpreters if p != "3.15t"]
+        dual = [p for p in interpreters if p in ("3.15", "3.15t")]
+        for abi, targets in [(BASELINE_ABI, standard), (DUAL_ABI, dual)]:
+            if not targets:
+                continue
+            for kind, project, tests in [
+                ("direct", package, package / "tests"),
+                ("rebuilt", source, source_tests),
+            ]:
+                directory = artifacts / kind / abi
+                run(
+                    *build,
+                    "--python",
+                    BUILD_PYTHONS[abi],
+                    "--wheel",
+                    "--out-dir",
+                    directory,
+                    project,
+                    env=env,
+                )
+                (wheel,) = directory.glob("*.whl")
+                check_wheel(wheel, abi)
+                test_installation(wheel, directory, tests, targets)
+    print(
+        "Source archive, direct and rebuilt wheels, and isolated native API suites passed."
+    )
 
 
 if __name__ == "__main__":

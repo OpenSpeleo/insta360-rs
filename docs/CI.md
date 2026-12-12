@@ -157,8 +157,8 @@ requirements to test explicit disabled-feature errors.
 | Shipping library         | Strict Clippy and all test targets with `media,gpu,underwater-ai,ai-stitching`                                                                                                                              |
 | CLI and release build    | CLI-specific tests with all features, all-feature doctests, optimized library, CLI and example builds. Linux adds feature boundaries, disabled-AI exports, MSRV, API docs and extracted-crate qualification |
 | Numerical references     | Four isolated neural references with shipping features, plus the optimized LUT check on Linux                                                                                                               |
-| Python wheel             | Binding Rust tests, wheel build and repair, and installed-wheel tests on Python 3.15. Linux also smoke-tests the wheel in a clean container                                                                 |
-| Python 3.11–3.14         | Test the wheel from the Linux wheel job across the other CI interpreters                                                                                                                                    |
+| Python wheel             | Binding Rust tests, build and repair of both wheels, installed-wheel tests on standard 3.15 and free-threaded 3.15t, and clean Linux container smoke tests                                                  |
+| Python compatibility     | Test the downloaded Linux wheels on standard CPython 3.11–3.15 and free-threaded 3.15t                                                                                                                      |
 | Trigger matching release | Dispatch release for the matching tag after every required suite and compatibility job succeeds                                                                                                             |
 
 The shipping suite tests the library features consumed by FrameForge. It also
@@ -195,25 +195,30 @@ release profile. It compares optimized step-4 and step-16 LUT application with
 the scalar reference across all 16,777,216 RGB inputs. This checks byte
 equality; it runs no timing benchmarks and adds no timing threshold to CI.
 
-CI's `python-test-dist-<platform>` artifacts contain repaired test wheels;
+CI's `python-test-dist-<platform>` artifacts contain both repaired wheels.
 `python-test-dist-linux-x86_64` also contains the source distribution.
-`rust-crates` contains verified crate archives. These are available for
-inspection, while release builds its own distributions. Linux's clean smoke test
-uses a fresh Python container without system FFmpeg libraries and checks import,
-both shipped AI capabilities, probing, decoding, extraction, and typing
-metadata. GPU availability is not required in that container.
+`rust-crates` contains verified crate archives. Release builds its own
+distributions.
 
-The shipping job exercises the macOS editable installation with free-threaded
-CPython. The wheel job independently tests the stable ABI on standard CPython.
+| Wheel              | Full suite on every platform | Downloaded Linux artifact    | Clean Linux smoke tests |
+| ------------------ | ---------------------------- | ---------------------------- | ----------------------- |
+| `cp311-abi3`       | 3.15                         | 3.11, 3.12, 3.13, 3.14, 3.15 | 3.11, 3.15              |
+| `cp315-abi3.abi3t` | 3.15, 3.15t                  | 3.15t                        | 3.15, 3.15t             |
+
+The `t` suffix selects free-threaded CPython. Each clean smoke test runs without
+system FFmpeg libraries and checks import, both shipped AI capabilities,
+probing, decoding, extraction and typing metadata. No GPU is required in those
+containers. The shipping job separately exercises the macOS editable
+installation on 3.15t.
+
 The read-only token for checking the active GitHub run is scoped to that
 release-gate check.
 
 The PyO3 `extension-module` feature is enabled by Maturin when building wheels.
 Plain `cargo test --manifest-path src-python/Cargo.toml` leaves that feature off
-so Rust test executables can link libpython. The resulting wheel still uses the
-Python 3.10 stable ABI. The Python extension's release profile preserves the
-linker's output on macOS so the Mach-O string table stays aligned. Linux and
-Windows wheel producers explicitly strip the extension.
+so Rust test executables can link libpython. The Python extension's release
+profile preserves the linker's output on macOS so the Mach-O string table stays
+aligned. Linux and Windows wheel producers explicitly strip the extension.
 
 ## Local setup and checks
 
@@ -355,15 +360,16 @@ FFmpeg, then run the complete installed-package tests:
 ```sh
 uv sync --project src-python --locked --no-install-project --group wheel --group wheel-test
 . src-python/.venv/bin/activate
+wheel_dir="$(mktemp -d)"
 maturin build --locked --release --manifest-path src-python/Cargo.toml \
-  --compatibility linux --out dist
-python -m installer dist/*.whl
+  --compatibility linux --interpreter python --out "$wheel_dir"
+python -m installer "$wheel_dir"/*.whl
 python -I -X faulthandler src-python/scripts/run-tests.py
 ```
 
-The same strict test runner is used for manual testing and every Python
-3.11–3.15 installed-wheel job. It requires the native extension, fixture tools,
-software HEVC encoding, and nonzero test collection before running the suite.
+The same strict test runner is used for manual testing and every installed-wheel
+job, including 3.15t. It requires the native extension, fixture tools, software
+HEVC encoding, and nonzero test collection before running the suite.
 
 For the actual Linux distribution build, run:
 
@@ -371,9 +377,9 @@ For the actual Linux distribution build, run:
 bash scripts/ci/build-wheel.sh
 ```
 
-It emits a repaired manylinux_2_28 x86_64 wheel, source distribution, and
-runtime source material under `dist/`. Maturin builds the wheel from the sdist,
-verifying that the Rust path dependency and embedded resources survived
+It emits two repaired manylinux_2_28 x86_64 wheels, a source distribution and
+runtime source material under `dist/`. Maturin builds both wheels from the
+sdist, verifying that the Rust path dependency and embedded resources survived
 packaging. See [RELEASE.md](RELEASE.md) for the complete artifact/platform
 matrix.
 
@@ -410,15 +416,17 @@ cacheable objects. Linking and archiving run directly.
 
 The workflows use `astral-sh/setup-uv` to activate a job-local CPython
 environment. The wheel compatibility matrix selects each supported minor
-explicitly. Ninja, native wheel tools and the repaired wheel install into the
-job-local environment. CI and release install Python dependencies with
-`uv sync --locked` against `src-python/uv.lock`. The wheel suite uses the locked
-`installer` tool to unpack the exact CI artifact without resolving packages or
-compiling the checkout. Native build and compiler-cache actions sync their
-selected groups into the active environment. The manylinux builder uses a
-separate environment with its image-provided Python. CI caches managed
-interpreters and uv downloads. After editing dependency declarations, run
-`uv lock --project src-python` and commit the manifest and lock together.
+explicitly. uv uses `+gil` for standard 3.14 and 3.15 to distinguish them from
+free-threaded builds. CI and release install Python dependencies with
+`uv sync --locked` against `src-python/uv.lock`. For each test, uv checks that
+the selected wheel is compatible with the interpreter in a fresh environment.
+The locked `installer` tool unpacks that exact artifact. The runner checks the
+build type and GIL state before import, after import and after the suite so a
+native import cannot silently re-enable the GIL. Native build and compiler-cache
+actions sync their selected groups into the active environment. The manylinux
+builder uses a separate environment with its image-provided Python. CI caches
+managed interpreters and uv downloads. After editing dependency declarations,
+run `uv lock --project src-python` and commit the manifest and lock together.
 
 Standalone FFmpeg prewarming routes configure probes and codec compilation
 through the same compiler cache. Its native zlib and x265 builds use the shared
@@ -487,9 +495,9 @@ x265 supports its removed policies. Run `prek autoupdate` to update hooks,
 review the revisions, and rerun all checks. Keep binstall tool versions aligned
 when upgrading them. Compiler upgrades belong only in `rust-toolchain.toml`.
 
-Every platform builds and runtime-tests its CI wheel. Release builds fresh
+Every platform builds and runtime-tests both CI wheels. Release builds fresh
 wheels with compilation and repair checks without rerunning the runtime suites.
-Linux ARM64, Windows ARM64, musl, PyPy, and free-threaded CPython wheels are
+Linux ARM64, Windows ARM64, musl, PyPy and free-threaded CPython before 3.15 are
 outside this build matrix. See [RELEASE.md](RELEASE.md) for registry
 configuration and publication from a version tag.
 

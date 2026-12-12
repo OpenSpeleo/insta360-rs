@@ -55,7 +55,8 @@ those assets does not imply that their algorithms are implemented or qualified.
   Metal/D3D12/Vulkan compute backends.
 - Provides progress events, cancellation, bounded pipeline queues, whole-job
   GPU-to-CPU fallback, and atomic output publication.
-- Offers PyO3 bindings for Python 3.10+.
+- Offers PyO3 bindings for standard CPython 3.11+ and free-threaded CPython
+  3.15+.
 
 Packet-preserving extraction does not spatially split a packed dual-fisheye
 frame. Stitched exports use software decoding; native random-access previews can
@@ -661,11 +662,13 @@ the [literal copy inventory](docs/sdk-provenance.md), and
 
 ## Python
 
-The PyO3 package targets Python 3.10+ and exposes `probe`, blocking
+The PyO3 package targets Python 3.11+ and exposes `probe`, blocking
 packet-preserving `extract`, `capabilities`, frame/video export, job polling and
 cancellation, camera metadata, housing and color-conversion enums, backend
-selection, and media-acceleration policy. Wheels are not yet release-qualified
-or published.
+selection, and media-acceleration policy. The
+[wheel targets](src-python/docs/installation.md#wheel-compatibility) include
+standard CPython 3.11+ and free-threaded CPython 3.15+. Wheels are not yet
+release-qualified or published.
 
 When wheels become available, installation will use:
 

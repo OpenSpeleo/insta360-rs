@@ -1,8 +1,8 @@
 # Python guide
 
 The `insta360-rs` Python distribution exposes direct stream readers, decoded
-video frames, and file conversion. The extension is built with PyO3's Python
-3.10 stable ABI and maturin.
+video frames, and file conversion. Maturin builds the PyO3 extension for
+[standard CPython 3.11+ and free-threaded CPython 3.15+](installation.md#wheel-compatibility).
 
 `open_media()` returns the recording's video, audio, and other streams directly
 from the original input files. Opening the source probes stream headers;

@@ -322,6 +322,10 @@ jobs:
             Windows)
               base="$(cygpath -u "$base")"
               venv="$(cygpath -u "$VIRTUAL_ENV")"
+              # The Python DLL used by abi3t may be in a compatibility directory.
+              for dir in "$base"/abi3t*compat; do
+                if [[ -f "$dir/python3t.dll" ]]; then export PATH="$dir:$PATH"; fi
+              done
               export PATH="$venv/Scripts:$base:$PATH"
               ;;
             Linux) export LD_LIBRARY_PATH="$base/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" ;;
@@ -339,7 +343,7 @@ jobs:
       - name: Build and repair the native wheel from its source distribution
         if: runner.os != 'Linux'
         run: python scripts/ci/build-native-wheel.py
-      - name: Verify required notices against the repaired wheel
+      - name: Verify metadata and required notices for both repaired wheels
         shell: bash
         run: python scripts/ci/test_python_packaging.py --wheel dist/*.whl
       - uses: actions/upload-artifact@v7.0.2
@@ -349,16 +353,14 @@ jobs:
             dist/*.whl
             dist/insta360*.tar.gz
           if-no-files-found: error
-      - &install-repaired-wheel
-        name: Install the repaired wheel
-        shell: bash
-        run: |
-          uv sync --project src-python --locked --active --only-group wheel-test --inexact
-          python -m installer dist/*.whl
       - *cache-lfs
       - *hydrate-lfs
-      - name: Full Python 3.15 tests against the wheel
-        run: python -I -X faulthandler src-python/scripts/run-tests.py --require-recordings
+      - name: CPython 3.15 standard - baseline wheel
+        run: python scripts/ci/test-installed-wheel.py 3.15 cp311-abi3
+      - name: CPython 3.15 standard - dual ABI wheel
+        run: python scripts/ci/test-installed-wheel.py 3.15 cp315-abi3.abi3t
+      - name: CPython 3.15 free-threaded - dual ABI wheel
+        run: python scripts/ci/test-installed-wheel.py 3.15t cp315-abi3.abi3t
       - name: Smoke test without system FFmpeg libraries
         if: runner.os == 'Linux'
         shell: bash
@@ -373,20 +375,25 @@ jobs:
               Path("/tmp/fixture.mp4").read_bytes() + v3_tail()
           )
           PYTHON
-          docker run --rm \
-            -v "$(command -v uv):/usr/local/bin/uv:ro" \
-            -v "$PWD/src-python:/project:ro" \
-            -e UV_PROJECT_ENVIRONMENT=/tmp/wheel-test \
-            -v "$PWD/dist:/dist:ro" \
-            -v "$PWD/scripts/ci:/checks:ro" \
-            -v /tmp/fixture.insv:/fixture.insv:ro \
-            python:3.11-slim-bookworm \
-            sh -ec '
-              uv sync --project /project --locked --only-group wheel-test --python /usr/local/bin/python
-              export PATH="$UV_PROJECT_ENVIRONMENT/bin:$PATH"
-              python -m installer /dist/*.whl
-              python /checks/smoke-wheel.py /fixture.insv
-            '
+          # The slim image provides standard Python. Reuse uv's managed
+          # free-threaded interpreter from the installed-wheel suite.
+          uv python install 3.15t
+          smoke_wheel() {
+            local version=$1 abi=$2
+            docker run --rm \
+              -v "$(command -v uv):/usr/local/bin/uv:ro" \
+              -v "$(uv python dir):/managed:ro" -e UV_PYTHON_INSTALL_DIR=/managed \
+              -v "$PWD/src-python:/sdk/src-python:ro" \
+              -v "$PWD/dist:/sdk/dist:ro" \
+              -v "$PWD/scripts/ci:/sdk/scripts/ci:ro" \
+              -v /tmp/fixture.insv:/fixture.insv:ro \
+              "python:${version%t}-slim-bookworm" \
+              python /sdk/scripts/ci/test-installed-wheel.py "$version" "$abi" --smoke /fixture.insv
+          }
+          smoke_wheel 3.11 cp311-abi3
+          smoke_wheel 3.15 cp311-abi3
+          smoke_wheel 3.15 cp315-abi3.abi3t
+          smoke_wheel 3.15t cp315-abi3.abi3t
       - *compiler-cache-stats
 
   python-test:
@@ -401,7 +408,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.11', '3.12', '3.13', '3.14']
+        python: ['3.11', '3.12', '3.13', '3.14', '3.15', '3.15t']
     steps:
       - uses: actions/checkout@v5.1.0
         with:
@@ -423,9 +430,11 @@ jobs:
       - uses: ./.github/actions/setup-test-tools
       - name: Verify fixture prerequisites
         run: python scripts/ci/check-test-tools.py
-      - *install-repaired-wheel
       - name: Full Python tests against the installed extension
-        run: python -I -X faulthandler src-python/scripts/run-tests.py --require-recordings
+        env:
+          TEST_PYTHON: ${{ matrix.python }}
+          WHEEL_ABI: ${{ matrix.python == '3.15t' && 'cp315-abi3.abi3t' || 'cp311-abi3' }}
+        run: python scripts/ci/test-installed-wheel.py "$TEST_PYTHON" "$WHEEL_ABI"
 
   trigger-release:
     name: Trigger matching release

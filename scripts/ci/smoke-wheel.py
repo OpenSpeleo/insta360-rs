@@ -1,14 +1,19 @@
 """Exercise a repaired wheel on a host without any FFmpeg shared libraries."""
 
+import argparse
+import runpy
 from importlib.metadata import distribution
 from pathlib import Path
-import sys
 import tempfile
 
-import insta360_rs
 
+def smoke(source: Path, expected_python=None) -> None:
+    runner = Path(__file__).resolve().parents[2] / "src-python/scripts/run-tests.py"
+    check_runtime = runpy.run_path(str(runner))["check_runtime"]
+    check_runtime(expected_python)
+    import insta360_rs
 
-def smoke(source: Path) -> None:
+    check_runtime(expected_python, insta360_rs._native)
     capabilities = insta360_rs.capabilities()
     print(capabilities)
     assert capabilities.underwater_ai_compiled, "wheel must include the underwater AI engine"
@@ -27,8 +32,12 @@ def smoke(source: Path) -> None:
     assert files is not None
     assert any(str(path).endswith("py.typed") for path in files)
     assert any(str(path).endswith("__init__.pyi") for path in files)
+    check_runtime(expected_python, insta360_rs._native)
     print("Repaired wheel: AI capabilities, import, probe, decode, extraction, and typing files passed")
 
 
 if __name__ == "__main__":
-    smoke(Path(sys.argv[1]))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("--expected-python")
+    smoke(**vars(parser.parse_args()))

@@ -5,6 +5,8 @@ import importlib.machinery
 import importlib.metadata
 import inspect
 import os
+import sys
+import sysconfig
 import unittest
 from pathlib import Path, PurePath
 
@@ -29,6 +31,9 @@ class InstalledApiTests(unittest.TestCase):
                 sdk.mnn_runtime_version()
 
     def test_real_extension_and_distribution_version(self):
+        free_threaded = sysconfig.get_config_var("Py_GIL_DISABLED")
+        if sys.version_info[:2] == (3, 15) and free_threaded:
+            self.assertFalse(sys._is_gil_enabled(), "Expected a free-threaded import")
         self.assertTrue(
             any(
                 str(_native.__file__).endswith(suffix)
@@ -38,7 +43,7 @@ class InstalledApiTests(unittest.TestCase):
         self.assertEqual(sdk.__version__, _native.__version__)
         self.assertEqual(sdk.__version__, importlib.metadata.version("insta360-rs"))
         self.assertEqual(
-            importlib.metadata.metadata("insta360-rs")["Requires-Python"], ">=3.10"
+            importlib.metadata.metadata("insta360-rs")["Requires-Python"], ">=3.11"
         )
 
     def test_every_export_is_available_and_star_import_agrees(self):

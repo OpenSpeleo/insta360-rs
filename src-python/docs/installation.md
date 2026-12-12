@@ -2,9 +2,8 @@
 
 ## Requirements
 
-- Release wheels target the `cp310-abi3` stable ABI for standard, GIL-enabled
-  CPython 3.10 and later. Free-threaded Python builds a version-specific
-  extension in the checkout. See [wheel compatibility](#wheel-compatibility).
+- Release wheels support standard, GIL-enabled CPython 3.11+ and free-threaded
+  CPython 3.15+. See [wheel compatibility](#wheel-compatibility).
 - A Rust toolchain satisfying `rust-version` in the Cargo manifests, a C/C++
   toolchain, and libclang for FFmpeg bindgen.
 - FFmpeg development headers/libraries for `avcodec`, `avformat`, `avutil`, and
@@ -68,54 +67,40 @@ bash scripts/ci/build-wheel.sh
 python scripts/ci/build-native-wheel.py
 ```
 
-The builders write repaired wheels to `dist/`. The source archive contains the
-core Rust source, embedded resources, Python source and stubs, tests, and
+Each builder writes two repaired wheels to `dist/`. The source archive contains
+the core Rust source, embedded resources, Python source and stubs, tests, and
 documentation. Maturin rewrites path dependencies so an extracted source archive
 can build independently of the original checkout. The wheel contains `_native`,
 the Python wrapper, `__init__.pyi`, `py.typed`, and the license/notice metadata.
 It has no Python runtime dependencies.
 
-Use the [complete test runner](testing.md) to inspect both artifacts, rebuild
-the source archive, and exercise installed FFI on multiple interpreters.
+Use the [complete test runner](testing.md) to inspect the artifacts, rebuild the
+source archive, and exercise installed FFI on multiple interpreters.
 
 ## Wheel compatibility
 
-For example, `insta360_rs-0.1.0-cp310-abi3-win_amd64.whl` targets standard,
-GIL-enabled CPython 3.10 and later Python 3.x versions on Windows x86-64.
+Each supported platform has two wheels. A compatible installer automatically
+selects a wheel for your CPython interpreter and its architecture.
 
-| Filename tag | Meaning                                                                                  |
-| ------------ | ---------------------------------------------------------------------------------------- |
-| `cp310`      | Minimum CPython version: 3.10 when combined with `abi3`.                                 |
-| `abi3`       | CPython's stable ABI, allowing the same wheel to work across later CPython 3.x versions. |
-| `win_amd64`  | Windows with 64-bit x86 Python, on Intel or AMD processors.                              |
+| Filename tags      | Standard CPython | Free-threaded CPython |
+| ------------------ | ---------------- | --------------------- |
+| `cp311-abi3`       | 3.11 and later   | Unsupported           |
+| `cp315-abi3.abi3t` | 3.15 and later   | 3.15 and later        |
 
-`cp310` does not restrict this wheel to Python 3.10: `abi3` makes 3.10 the
-minimum compatible version. The same wheel can therefore be installed on
-standard CPython 3.11, 3.12, 3.13, 3.14, and subsequent Python 3.x versions
-without building a separate wheel for each interpreter version. See the
-[wheel tag specification](https://packaging.python.org/en/latest/specifications/platform-compatibility-tags/)
-and
-[PyO3's minimum ABI version explanation](https://pyo3.rs/v0.29.0/building-and-distribution.html#minimum-python-version-for-abi3-and-abi3t-builds).
+The second filename combines two
+[compatibility tags](https://packaging.python.org/en/latest/specifications/platform-compatibility-tags/).
+Its `WHEEL` metadata lists `cp315-abi3` and `cp315-abi3t` separately, each with
+the platform suffix. The same binary therefore works with both standard 3.15 and
+free-threaded 3.15t. Free-threaded 3.13 and 3.14 have no compatible release
+wheel.
 
-This is intentional: [`Cargo.toml`](../Cargo.toml) enables PyO3's `abi3-py310`
-feature, and [`pyproject.toml`](../pyproject.toml) declares
-`requires-python = ">=3.10"`. The stable ABI supplies compatibility across
-CPython versions; it does not remove operating-system, architecture, or
-interpreter-implementation requirements.
+[`Cargo.toml`](../Cargo.toml) enables PyO3's `abi3-py311` and `abi3t-py315`
+features. [`pyproject.toml`](../pyproject.toml) sets the package minimum to
+`>=3.11`. The wheel tags narrow that requirement for each binary.
 
-This particular Windows wheel does not target:
-
-- macOS or Linux, which require their own platform wheels;
-- 32-bit Python or native ARM64 Python;
-- PyPy or other non-CPython interpreters;
-- free-threaded CPython builds, which cannot load `abi3` wheels and require a
-  compatible build with different ABI tags. See
-  [PyO3's ABI compatibility details](https://pyo3.rs/v0.29.0/building-and-distribution.html#py_limited_apiabi3abi3t).
-
-The architecture must match the Python interpreter, not merely the machine's
-processor. ABI compatibility also does not establish runtime test coverage for
-every platform/version combination; see
-[testing](testing.md#pre-commit-hooks-and-ci) for the current validation matrix.
+The platform suffix must match Linux x86_64 (manylinux_2_28), macOS ARM64 or
+Windows x86_64 (`win_amd64`). PyPy and 32-bit interpreters are unsupported. See
+[testing](testing.md#pre-commit-hooks-and-ci) for the combinations CI runs.
 
 ## Runtime portability
 

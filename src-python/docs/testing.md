@@ -32,46 +32,41 @@ and created a pipeline when explicitly given Metal 4.0.
 
 ## Complete build verification
 
-The distribution check verifies the stable ABI tag on both wheels. Use a
-GIL-enabled CPython with the [native build prerequisites](installation.md) and
+The distribution check verifies the
+[wheel tags](installation.md#wheel-compatibility) and package metadata for the
+selected interpreters. Use the [native build prerequisites](installation.md) and
 configured FFmpeg libraries. Run from the repository root:
 
 ```sh
 python src-python/scripts/test.py
 ```
 
-The runner:
+The runner requires Cargo, uv, `ffmpeg` and `ffprobe`. It copies the workspace
+into a temporary directory and stages project and MNN notices at the same
+distinct paths used by release builders. It checks the source archive for docs,
+tests, build scripts, Rust sources and byte-identical embedded assets.
 
-1. Requires Cargo, `ffmpeg`, and `ffprobe`, then snapshots the workspace into a
-   temporary directory. It stages byte-identical project notices at the same
-   distinct package paths used by release builders, avoiding collisions with
-   root Cargo notices. It stages original MNN notices from the exact Cargo
-   source package and builds a wheel and source archive in isolation with the
-   locked PEP 517 backend; Cargo owns the native MNN build.
-2. Verifies stable ABI tags, distribution metadata, license/notice files, native
-   module, type stubs, and `py.typed`; requires the MNN notice tree under the
-   distribution's licenses directory and rejects leaked development artifacts.
-3. Checks that the source archive includes docs, tests, build scripts, core Rust
-   sources, and byte-identical embedded assets.
-4. Installs the wheel without dependencies in a fresh virtual environment and
-   runs all tests from outside the checkout with Python isolated mode (`-I`).
-5. Rebuilds a wheel from the extracted source archive and repeats the isolated
-   installation and suite using the tests shipped in that archive.
+For each requested ABI, the runner builds a wheel directly from the staged
+checkout and another from the extracted archive. It checks the filename against
+the embedded tags, package metadata, native module, license files, MNN notices,
+type stubs and `py.typed`. Each wheel and interpreter combination gets a fresh
+environment. The rebuilt wheels run the tests shipped in the archive. All suites
+run outside the checkout in Python isolated mode (`-I`).
 
-Build artifacts and test environments use temporary directories; Cargo output is
-cached in the workspace's `target/python-tests`, or your `CARGO_TARGET_DIR` if
-set. uv checks the project lock and supplies its build constraints to both
-isolated builds. It prepares a fresh environment for each test interpreter.
+uv uses the project lock to constrain the isolated builds. Cargo reuses
+`target/python-tests` or the configured `CARGO_TARGET_DIR`.
 
-Test one compiled ABI wheel on multiple CPython versions by repeating
-`--python`:
+Repeat `--python` to exercise multiple CPython versions in one run.
 
 ```sh
-python src-python/scripts/test.py --python python3.11 --python python3.13 --python python3.15
+python src-python/scripts/test.py --python 3.11 --python 3.15 --python 3.15t
 ```
 
-Interpreter paths are also accepted. All supplied interpreters must match the
-wheel's operating system and architecture.
+Use the minor selectors `3.11`, `3.12`, `3.13`, `3.14`, `3.15` and `3.15t`. The
+default is the calling interpreter's minor and threading mode. The runner
+explicitly selects GIL-enabled builds for 3.14 and 3.15. Standard 3.15 exercises
+both wheels independently. The `3.15t` selector tests only the dual-ABI wheel on
+free-threaded CPython.
 
 ## Fast iteration against an installed extension
 
@@ -96,7 +91,7 @@ extension or a wrapper imported directly from the source tree.
 general file checks, Ruff lint/format, Markdown formatting, and Bandit checks
 from
 [SpeleoDB's configuration](https://github.com/OpenSpeleo/SpeleoDB/blob/master/.pre-commit-config.yaml).
-Ruff uses this package's `pyproject.toml` and Python 3.10 language target;
+Ruff uses this package's `pyproject.toml` and Python 3.11 language target;
 isolated hook tools use Python 3.15. Bandit scans the shipped wrapper and build
 helpers. Python tests run separately from pre-commit, through the manual
 commands above or the dedicated CI jobs.
@@ -117,14 +112,16 @@ Ruff and formatting hooks can rewrite files; review changes and rerun them.
 test suite. Missing prerequisites fail instead of turning media coverage into
 skips. Rebuild the extension after Rust changes before running tests.
 
-CI's Full prek job runs both hook configurations. The Python wheel matrix runs
-`scripts/run-tests.py` against a repaired wheel on Python 3.15 for Linux, macOS
-ARM64 and Windows. Additional Python 3.11–3.14 jobs test the same Linux wheel
-retained as `python-test-dist-linux-x86_64`, avoiding a duplicate 3.15 run. All
-test suites run in `ci.yml`. After a matching version tag passes CI,
-`release.yml` builds fresh Linux, macOS, and Windows distributions. Release
-performs build and repair checks without rerunning the runtime suites or
-publishing CI's test wheel.
+CI's Full prek job runs both hook configurations. Linux x86_64, macOS ARM64 and
+Windows x86_64 each run `scripts/run-tests.py --require-recordings` on standard
+3.15 with each repaired wheel, then on 3.15t with the `cp315-abi3.abi3t` wheel.
+macOS also tests the editable installation on 3.15t.
+
+The Linux compatibility matrix downloads `python-test-dist-linux-x86_64` and
+tests `cp311-abi3` on standard 3.11–3.15 and `cp315-abi3.abi3t` on 3.15t.
+[CI](../../docs/CI.md) also checks both wheels in clean Linux containers. After
+a matching version tag passes CI, `release.yml` builds and repairs fresh
+distributions without rerunning the suites or publishing CI's test wheels.
 
 ## Contract coverage
 
@@ -198,11 +195,11 @@ read-only probe and export optical reports, and actual Legacy/AI image exports.
 Each of four AI styles executes inference; independent selected-image exports
 must reset temporal state, and zero restoration strength preserves exact output.
 CI requires the AI engine on every platform through
-`INSTA360_RS_REQUIRE_UNDERWATER_AI=1`. Linux (Python 3.11–3.15) and Windows
-(Python 3.15) require a usable GPU through `INSTA360_RS_REQUIRE_GPU=1`; software
-Vulkan and D3D12/WARP satisfy those checks. macOS runs GPU tests when Metal is
-available. The runner reports adapter availability in the job summary, so a
-successful macOS run without an adapter does not establish GPU execution.
+`INSTA360_RS_REQUIRE_UNDERWATER_AI=1`. The full Linux and Windows suites,
+including 3.15t, require a usable GPU through `INSTA360_RS_REQUIRE_GPU=1`.
+Software Vulkan and D3D12/WARP satisfy those checks. macOS runs GPU tests when
+Metal is available. The runner reports adapter availability in the job summary,
+so a successful macOS run without an adapter does not establish GPU execution.
 Installation alone is not the matrix test.
 
 Source and all-feature builds need CMake and a C/C++ compiler for MNN; see
@@ -211,4 +208,4 @@ Source and all-feature builds need CMake and a C/C++ compiler for MNN; see
 
 On macOS, the Python crate's `build.rs` reserves Mach-O load-command space for
 wheel repair. Delocate replaces short `@rpath` dependencies with longer paths to
-the bundled libraries. CI verifies the repaired wheel on Apple Silicon.
+the bundled libraries. CI verifies both repaired wheels on Apple Silicon.

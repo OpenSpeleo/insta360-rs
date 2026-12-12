@@ -1,8 +1,9 @@
 # insta360-rs for Python
 
-Python 3.10+ file-oriented bindings for the portable `insta360-rs` INSV parser
-and stitch pipeline. See the Rust crate documentation for supported cameras,
-calibration policy, and current exporter capabilities.
+File-oriented bindings for the portable `insta360-rs` INSV parser and stitch
+pipeline. Wheels support standard CPython 3.11+ and free-threaded CPython 3.15+.
+See the Rust crate documentation for supported cameras, calibration policy, and
+current exporter capabilities.
 
 Read the [Python documentation](docs/README.md) for installation, examples, the
 complete API reference, and testing. The binding sources live in `src-python/`.

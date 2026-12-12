@@ -1,4 +1,4 @@
-"""Prewarm native FFmpeg or build and repair a macOS or Windows wheel."""
+"""Prewarm native FFmpeg or build and repair macOS or Windows wheels."""
 
 import argparse
 import hashlib
@@ -9,13 +9,9 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import zipfile
 from pathlib import Path
-
-try:
-    import tomllib
-except ModuleNotFoundError:  # Python 3.10 during an isolated editable build
-    import tomli as tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -30,7 +26,7 @@ def output(*command, env=None):
 
 
 def verify_archive(wheel, target):
-    if "-cp310-abi3-" not in wheel.name or target not in wheel.name:
+    if not wheel.name.endswith(f"-{target}.whl"):
         raise RuntimeError(f"Unexpected wheel platform or ABI: {wheel.name}")
     windows = target.startswith("win_")
     with zipfile.ZipFile(wheel) as archive:
@@ -185,16 +181,12 @@ def main():
         return
     destination.mkdir(parents=True, exist_ok=True)
 
+    from wheel_artifacts import PACKAGE_TESTS, verify_wheels
+
     with tempfile.TemporaryDirectory(prefix="insta360-wheel-") as directory:
         temporary = Path(directory)
         source = temporary / "source"
-        shutil.copytree(
-            ROOT,
-            source,
-            ignore=shutil.ignore_patterns(
-                ".git", "target", ".cache", "dist", ".venv", "__pycache__", ".DS_Store"
-            ),
-        )
+        PACKAGE_TESTS["copy_source"](ROOT, source)
         package = source / "src-python"
         notices = package / "python" / "insta360_rs" / "_licenses"
         sources = notices / "sources"
@@ -213,6 +205,7 @@ def main():
             package / "uv.lock",
             Path(__file__),
             Path(__file__).with_name("build-sdist-wheel.py"),
+            Path(__file__).with_name("wheel_artifacts.py"),
             cache / "downloads" / "ffmpeg-8.1.2.tar.xz",
             cache / "downloads" / "x265_4.1.tar.gz",
         ):
@@ -242,47 +235,39 @@ def main():
             sys.executable,
             ROOT / "scripts/ci/build-sdist-wheel.py",
             *(["--strip"] if sys.platform == "win32" else []),
-            "--interpreter",
-            sys.executable,
             "--out",
             unrepaired,
             cwd=package,
             env=env,
         )
-        wheels = list(unrepaired.glob("*.whl"))
-        if len(wheels) != 1:
-            raise RuntimeError(f"Expected one native wheel, found {wheels}")
-        if sys.platform == "win32":
-            run(
-                sys.executable,
-                "-m",
-                "delvewheel",
-                "repair",
-                "--add-path",
-                prefix / "bin",
-                "--wheel-dir",
-                destination,
-                wheels[0],
-                env=env,
-            )
-        else:
-            run(
-                "delocate-wheel",
-                "--require-archs",
-                machine,
-                "--require-target-macos-version",
-                env["MACOSX_DEPLOYMENT_TARGET"],
-                "--wheel-dir",
-                destination,
-                wheels[0],
-                env=env,
-            )
-        repaired = list(destination.glob(f"*-{target}.whl"))
-        if len(repaired) != 1:
-            raise RuntimeError(
-                f"Expected one repaired wheel for {target}, found {repaired}"
-            )
-        verify_archive(repaired[0], target)
+        for wheel in unrepaired.glob("*.whl"):
+            if sys.platform == "win32":
+                run(
+                    sys.executable,
+                    "-m",
+                    "delvewheel",
+                    "repair",
+                    "--add-path",
+                    prefix / "bin",
+                    "--wheel-dir",
+                    destination,
+                    wheel,
+                    env=env,
+                )
+            else:
+                run(
+                    "delocate-wheel",
+                    "--require-archs",
+                    machine,
+                    "--require-target-macos-version",
+                    env["MACOSX_DEPLOYMENT_TARGET"],
+                    "--wheel-dir",
+                    destination,
+                    wheel,
+                    env=env,
+                )
+        for wheel in verify_wheels(destination, [target]):
+            verify_archive(wheel, target)
         # Linux provides the canonical source distribution; platform jobs only
         # contribute their repaired wheel to the release artifact set.
 

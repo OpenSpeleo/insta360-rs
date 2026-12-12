@@ -1,9 +1,10 @@
 # insta360-rs Python documentation
 
-`insta360-rs` installs the `insta360_rs` package: a Python 3.10+ interface to
-the Rust parser, FFmpeg stream readers, extraction, and stitching pipeline.
-Paths, owned bytes, typed results, and exceptions cross the PyO3 boundary. Video
-processing stays in Rust; NumPy and Python callbacks are not required.
+`insta360-rs` installs the `insta360_rs` interface to the Rust parser, FFmpeg
+stream readers, extraction, and stitching pipeline. Wheels target standard
+CPython 3.11+ and free-threaded CPython 3.15+. Paths, owned bytes, typed
+results, and exceptions cross the PyO3 boundary. Video processing stays in Rust;
+NumPy and Python callbacks are not required.
 
 - [Installation and building](installation.md)
 - [Media reading and export guide](guide.md)

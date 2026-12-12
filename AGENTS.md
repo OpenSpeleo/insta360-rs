@@ -319,12 +319,15 @@ validation.
 manual dispatch. Pull requests, tags, and other branch pushes do not trigger it;
 dispatch CI explicitly when branch validation is needed. Core, shipping library,
 CLI and release build, numerical references, and Python wheel suites cover the
-three platforms. Test the Linux wheel on Python 3.11–3.14 after the wheel
-producer finishes. Gate release on every suite, the compatibility matrix and
-prek.
+three platforms. On each platform, test both repaired wheels on standard CPython
+3.15 and the `cp315-abi3.abi3t` wheel on free-threaded 3.15t. Keep the macOS
+3.15t editable test. After the wheel jobs finish, test the downloaded Linux
+`cp311-abi3` wheel on standard 3.11–3.15 and the dual-ABI wheel on 3.15t. Gate
+release on every suite, the compatibility matrix and prek.
 
-Use tagged `astral-sh/setup-uv` directly for CI Python environments. Keep the
-wheel compatibility matrix's interpreter selection. Compiler-cache setup
+Use tagged `astral-sh/setup-uv` directly for CI Python environments. Select
+CPython by minor version and let uv resolve patch versions. Test 3.11 through
+3.14 with the GIL enabled. Only 3.15 gets both modes. Compiler-cache setup
 consumes the active environment.
 
 After all checks pass, CI fetches tags and dispatches `release.yml` on the
@@ -335,14 +338,14 @@ and attempt against the tag's commit, and builds fresh distributions. It never
 reuses CI's package artifacts or reruns its test suites. Rust publication keeps
 Cargo's package build verification and archive-size checks enabled.
 
-Release builds Linux, macOS ARM64, and Windows x86_64 wheels and a Linux source
-distribution; both publishing jobs wait for every wheel build. macOS and Windows
-jobs build and repair wheels without runtime test suites. CI publishes one
-FFmpeg SDK per platform per run. Release uses the verified source run's platform
-artifact and builds a compatible prefix when needed. Cargo owns the MNN source
-build; wheel builders preserve notices from its locked source package. Keep the
-existing Rust profiles and Maturin build settings unchanged unless explicitly
-requested. The Python extension keeps `publish = false` for crates.io.
+Release builds both wheel variants for Linux x86_64, macOS ARM64 and Windows
+x86_64, plus one Linux-produced source distribution. Both publishing jobs wait
+for every wheel build. CI publishes one FFmpeg SDK per platform per run. Release
+uses the verified source run's platform artifact and builds a compatible prefix
+when needed. Cargo owns the MNN source build; wheel builders preserve notices
+from its locked source package. Keep the existing Rust profiles and Maturin
+build settings unchanged unless explicitly requested. The Python extension keeps
+`publish = false` for crates.io.
 
 `[workspace.package].version` is the package-version authority. All eight crates
 inherit it and Maturin derives the Python version dynamically. The seven exact

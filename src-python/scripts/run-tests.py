@@ -9,11 +9,30 @@ import importlib.machinery
 import os
 import shutil
 import sys
+import sysconfig
 import unittest
 from pathlib import Path
 
 
-def main(require_recordings=False):
+def check_runtime(expected, native=None):
+    """Check the requested build and live GIL state, including after native imports."""
+    if expected is None:
+        return
+    version = f"{sys.version_info.major}.{sys.version_info.minor}"
+    free_threaded = bool(sysconfig.get_config_var("Py_GIL_DISABLED"))
+    actual = version + ("t" if free_threaded else "")
+    if sys.implementation.name != "cpython" or actual != expected:
+        raise RuntimeError(f"Expected CPython {expected}, got {sys.version}")
+    if hasattr(sys, "_is_gil_enabled") and sys._is_gil_enabled() == free_threaded:
+        raise RuntimeError(f"Unexpected GIL state on CPython {expected}")
+    if native is not None and not Path(native.__file__).resolve().is_relative_to(
+        Path(sys.prefix).resolve()
+    ):
+        raise RuntimeError(f"Extension outside the test environment: {native.__file__}")
+
+
+def main(require_recordings=False, expected_python=None):
+    check_runtime(expected_python)
     missing = [tool for tool in ("ffmpeg", "ffprobe") if not shutil.which(tool)]
     if missing:
         raise RuntimeError(
@@ -27,6 +46,7 @@ def main(require_recordings=False):
         raise RuntimeError(
             "Install or rebuild insta360-rs in this Python environment before testing"
         ) from error
+    check_runtime(expected_python, _native)
     if not any(
         str(_native.__file__).endswith(suffix)
         for suffix in importlib.machinery.EXTENSION_SUFFIXES
@@ -82,6 +102,7 @@ def main(require_recordings=False):
     result = unittest.TextTestRunner(verbosity=2, resultclass=QualificationResult).run(
         suite
     )
+    check_runtime(expected_python, _native)
     if required:
         raise RuntimeError(
             "Required camera tests did not pass: " + ", ".join(sorted(required))
@@ -96,4 +117,5 @@ if __name__ == "__main__":
         action="store_true",
         help="require an installed-wheel qualification run on every cataloged LFS recording",
     )
-    sys.exit(main(require_recordings=parser.parse_args().require_recordings))
+    parser.add_argument("--expected-python")
+    sys.exit(main(**vars(parser.parse_args())))

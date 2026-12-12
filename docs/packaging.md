@@ -96,14 +96,19 @@ the initial unpublished-dependency check and publication ordering.
 
 ## Python wheels
 
-The Python package uses PyO3's Python 3.10 stable ABI, so one repaired wheel per
-OS/architecture supports standard, GIL-enabled CPython 3.10 and later Python 3.x
-versions. See the
+Each of manylinux_2_28 x86_64, macOS ARM64 and Windows x86_64 gets two repaired
+wheels from the source distribution. `cp311-abi3` keeps standard CPython 3.11+
+support. `cp315-abi3.abi3t` allows one binary to run on both standard and
+free-threaded CPython 3.15+. See the
 [wheel compatibility table](../src-python/docs/installation.md#wheel-compatibility)
-for filename tags and interpreter/platform exclusions. Releases build
-manylinux_2_28 x86_64, macOS ARM64, and Windows x86_64 wheels. The full feature
-and Python matrices run on Linux; the independent underwater engine also runs
-Rust tests on macOS ARM64 and Windows in `ci.yml`, using a separate test wheel.
+for filename tags and interpreter/platform exclusions. Every platform tests both
+wheels in CI. Linux also runs the full interpreter matrix.
+
+The builders unpack one sdist and select a separate build interpreter for each
+Maturin invocation. Standard 3.11 produces the baseline wheel. Standard 3.15
+selects PyO3's free-threading-compatible stable ABI even when the build
+interpreter has the GIL. Both wheels declare `Requires-Python: >=3.11`.
+
 After validating the successful CI run for the tagged commit, `release.yml`
 builds fresh wheels and a source distribution; it does not publish CI's package
 artifacts or repeat test suites. All release platforms build and repair wheels
@@ -130,7 +135,7 @@ passes the corresponding real-X5 and clean GPU-less-host matrix.
 Release wheels must bundle the same capability-pruned shared FFmpeg runtime used
 at link time and repair loader paths with the platform-native wheel tool:
 `delocate` on macOS, `delvewheel` on Windows, and `auditwheel` on Linux. CI's
-Linux test wheel receives a clean-container check for import, `capabilities()`,
+Linux test wheels receive clean-container checks for import, `capabilities()`,
 and generated-fixture probing. Clean-host runtime qualification of release
 wheels on every supported platform remains separate from automated build and
 repair checks.

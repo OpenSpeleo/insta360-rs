@@ -5,6 +5,7 @@ import runpy
 import shutil
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import maturin
@@ -24,11 +25,6 @@ def get_requires_for_build_editable(config_settings=None):
         # Maturin uses patchelf to retain Cargo's library search paths on ELF.
         requirements.append("patchelf")
     elif sys.platform in ("darwin", "win32") and CHECKOUT_SETUP.is_file():
-        try:
-            import tomllib
-        except ModuleNotFoundError:
-            import tomli as tomllib
-
         with (PACKAGE / "pyproject.toml").open("rb") as manifest:
             groups = tomllib.load(manifest)["dependency-groups"]
         requirements.extend(groups["native-cmake"])

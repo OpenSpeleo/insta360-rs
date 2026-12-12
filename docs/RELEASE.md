@@ -122,8 +122,8 @@ python3 scripts/ci/check-release.py v0.1.0
 prek run --all-files --show-diff-on-failure
 ```
 
-Run the tests, builds, package dry run, and wheel build described in
-[CI.md](CI.md). Review the crate's package inventory, the wheel's
+Run the tests, builds, package dry run, and wheel builds described in
+[CI.md](CI.md). Review the crate's package inventory, both wheels'
 metadata/runtime licenses, source distribution, and changes in dependency
 resolution. Licensed recordings, physical GPU qualification, and vendor-oracle
 checks follow [testing.md](testing.md) and remain separate from
@@ -193,8 +193,12 @@ bypass CI.
 ## Distributed artifacts
 
 The Rust data dependencies include the original licensed resources and notices
-listed in [packaging.md](packaging.md). Python publishes CPython 3.10+ ABI3
-wheels for:
+listed in [packaging.md](packaging.md). Python publishes six wheels, two for
+each target. `cp311-abi3` supports standard CPython 3.11+. `cp315-abi3.abi3t`
+supports both standard and free-threaded CPython 3.15+. Before attestation, the
+PyPI job checks the complete set of six wheels and one Linux-generated source
+archive against the workspace version. Each wheel must carry all compatibility
+tags declared by its filename.
 
 | Platform       | Wheel target                 | Release validation |
 | -------------- | ---------------------------- | ------------------ |
@@ -202,17 +206,18 @@ wheels for:
 | macOS ARM64    | macOS 11+                    | Build and repair   |
 | Windows x86_64 | win_amd64                    | Build and repair   |
 
-CI runs the platform Rust suites and the full Python 3.15 suite against a
-repaired wheel on each of these three platforms. Linux additionally runs a
-clean-container smoke test and Python 3.11–3.14 against its same wheel. Release
-wheels are fresh builds and do not undergo those runtime suites. Linux software
-Vulkan and Windows D3D12 execution are required in CI; macOS Metal coverage
-depends on adapter availability and is reported in the job summary. Real-camera
-and physical GPU qualification remain separate.
+CI runs the platform Rust suites and tests both repaired wheels on standard
+CPython 3.15 on every target. The dual-ABI wheel also runs the full suite on
+free-threaded 3.15t. Linux adds
+[clean-container smoke tests and a compatibility matrix](CI.md) covering
+standard 3.11–3.15 and 3.15t. Release builds fresh wheels without repeating
+those suites. CI requires Linux software Vulkan and Windows D3D12. The macOS job
+reports Metal availability in its summary. Real-camera and physical GPU
+qualification remain separate.
 
 Shipped wheels enable both `underwater-ai` and `ai-stitching`. CI requires both
 capabilities from the installed extension and executes all seam modes through
-generated-fixture exports. The clean Linux container also rejects wheels that
+generated-fixture exports. The clean Linux containers also reject wheels that
 omit either engine. Both wheel builders build from the source distribution, with
 the same feature declarations and pinned MNN runtime as the tested commit.
 

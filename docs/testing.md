@@ -9,13 +9,14 @@ real-media limits.
 
 CI splits Rust coverage across the core, shipping library, CLI and release
 build, and numerical reference suites. A separate Python wheel suite builds and
-tests the installed extension on Python 3.15 for each platform. Linux retains
-compile checks for isolated features, the specific disabled-AI failure tests,
-extracted-archive verification and Python 3.11–3.14 compatibility. Feature-gated
-code that is absent from an all-feature build must keep focused coverage when
-the matrix changes. Media fixture capabilities are checked before testing; Linux
-Vulkan and Windows D3D12 execution are required, while unavailable macOS Metal
-coverage is reported.
+tests both repaired wheels on standard CPython 3.15 and the dual-ABI wheel on
+free-threaded 3.15t for each platform. Linux retains compile checks for isolated
+features, the specific disabled-AI failure tests, extracted-archive verification
+and a compatibility matrix covering standard 3.11–3.15 and free-threaded 3.15t.
+Feature-gated code that is absent from an all-feature build must keep focused
+coverage when the matrix changes. Media fixture capabilities are checked before
+testing; Linux Vulkan and Windows D3D12 execution are required, while
+unavailable macOS Metal coverage is reported.
 
 ## Public fixtures
 
@@ -318,7 +319,8 @@ identity, underwater scene quality, or camera/platform release qualification.
 `INSTA360_RS_REQUIRE_GPU=1` makes a missing GPU fail in Rust and Python.
 `INSTA360_RS_REQUIRE_UNDERWATER_AI=1` makes the strict Python runner fail if its
 installed extension lacks the AI engine. CI executes the full installed-wheel
-suite on Python 3.11–3.15, including actual restoration exports.
+suite on standard CPython 3.11–3.15 and free-threaded 3.15t, including actual
+restoration exports.
 
 ## Historical housing implementation verification
 

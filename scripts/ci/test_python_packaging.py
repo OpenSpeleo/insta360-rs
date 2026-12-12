@@ -3,6 +3,7 @@
 import hashlib
 import importlib.util
 import io
+import re
 import shutil
 import subprocess
 import sys
@@ -155,6 +156,7 @@ class PythonPackagingTests(unittest.TestCase):
             "src-python/.venv/python", "src-python/tests/__pycache__/test.pyc",
             "src-python/.DS_Store",
             "src-python/python/insta360_rs/_native.abi3.so",
+            "src-python/python/insta360_rs/_native.abi3t-darwin.so",
             "src-python/python/insta360_rs/_native.pyd",
         ):
             path = workspace / relative
@@ -199,7 +201,7 @@ class PythonPackagingTests(unittest.TestCase):
 
 
 def check_shipped_notices(wheel):
-    """Dropping each original license from the shipped wheel must fail validation."""
+    """Validate the repaired wheel and reject damaged copies of its contents."""
     validators = [runner.check_wheel]
     platform_tag = wheel.stem.rsplit("-", 1)[1]
     if platform_tag.startswith(("macosx_", "win_")):
@@ -209,28 +211,47 @@ def check_shipped_notices(wheel):
         validate(wheel)
     with zipfile.ZipFile(wheel) as original, tempfile.TemporaryDirectory() as directory:
         incomplete = Path(directory) / wheel.name
-        for notice in runner.MNN_NOTICES:
-            suffix = "/" + notice
-            missing, = (name for name in original.namelist()
-                        if ".dist-info/licenses/" in name and name.endswith(suffix))
+
+        def reject_change(member_name, reason, checks, replacement=None):
             with zipfile.ZipFile(incomplete, "w") as output:
                 for member in original.infolist():
-                    if member.filename != missing:
-                        with original.open(member) as src, output.open(member.filename, "w") as dst:
-                            shutil.copyfileobj(src, dst)
-            for validate in validators:
+                    if member.filename == member_name:
+                        if replacement is not None:
+                            output.writestr(member_name, replacement)
+                        continue
+                    with original.open(member) as src, output.open(member.filename, "w") as dst:
+                        shutil.copyfileobj(src, dst)
+            for validate in checks:
                 try:
                     validate(incomplete)
                 except RuntimeError as error:
-                    if notice not in str(error):
+                    if reason not in str(error):
                         raise
                 else:
-                    raise AssertionError(f"Wheel verification accepted missing {notice}")
-    print(f"Verified rejection of all {len(runner.MNN_NOTICES)} missing MNN notices in {wheel.name}")
+                    raise AssertionError(f"Wheel verification accepted invalid {member_name}")
+
+        for notice in runner.MNN_NOTICES:
+            missing, = (name for name in original.namelist()
+                        if ".dist-info/licenses/" in name and name.endswith("/" + notice))
+            reject_change(missing, notice, validators)
+
+        # Leave the filename intact and invalidate one embedded tag. For dual
+        # wheels retain the other valid tag to catch any-match validation.
+        for filename, pattern, replacement, reason in [
+            ("WHEEL", rb"(?m)^Tag: cp\d+-", b"Tag: cp310-", "WHEEL tags"),
+            ("METADATA", rb"(?m)^Requires-Python: >=3\.11", b"Requires-Python: >=3.10", "Python floor"),
+        ]:
+            member, = (n for n in original.namelist() if n.endswith(".dist-info/" + filename))
+            changed, count = re.subn(pattern, replacement, original.read(member), count=1)
+            if count != 1:
+                raise AssertionError(f"Failed to modify {member}")
+            reject_change(member, reason, [runner.check_wheel], changed)
+    print(f"Verified metadata, ABI tags and all {len(runner.MNN_NOTICES)} MNN notices in {wheel.name}")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--wheel":
-        check_shipped_notices(Path(sys.argv[2]))
+    if len(sys.argv) >= 3 and sys.argv[1] == "--wheel":
+        for path in sys.argv[2:]:
+            check_shipped_notices(Path(path))
     else:
         unittest.main()

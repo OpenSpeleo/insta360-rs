@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Build a repaired Linux wheel from its sdist, with a reproducible FFmpeg runtime.
+# Build both repaired Linux wheels from one sdist, with a reproducible FFmpeg runtime.
 set -euo pipefail
 
 # Validate prepared FFmpeg prefixes against the native recipe and builder image.
 # Rust/Python dependency and wheel-packaging changes do not rebuild FFmpeg.
-wheel_image=quay.io/pypa/manylinux_2_28_x86_64@sha256:53390351aeb4688114b02c36a23b3e6ce1166ee9b7afc5df1a4f776354fc764c
+wheel_image=quay.io/pypa/manylinux_2_28_x86_64@sha256:a68affc83eb85ea2d53c3ae9a72166148da53633b0a0e78b09b4ada08d958f5e
 native_cache_key() {
     local scripts_dir=$1
     {
@@ -86,6 +86,7 @@ trap finish EXIT
 export CARGO_HOME=/wheel-cache/cargo
 export RUSTUP_HOME=/wheel-cache/rustup
 export UV_CACHE_DIR=/wheel-cache/uv
+export UV_PYTHON_INSTALL_DIR=/wheel-cache/python
 export CARGO_TARGET_DIR=/wheel-target
 export CARGO_BUILD_JOBS=$INSTA360_WHEEL_JOBS
 export PATH="$CARGO_HOME/bin:/opt/python/cp311-cp311/bin:$PATH"
@@ -94,7 +95,9 @@ export PATH="$CARGO_HOME/bin:/opt/python/cp311-cp311/bin:$PATH"
 # must not replace a running script or change the package halfway through.
 mkdir -p /build/source
 tar -C /source --exclude=.git --exclude=target --exclude=.cache \
-    --exclude=dist --exclude=.venv --exclude=__pycache__ -cf - . |
+    --exclude=dist --exclude=.venv --exclude=__pycache__ \
+    --exclude='src-python/python/insta360_rs/_native*.so' \
+    --exclude='src-python/python/insta360_rs/_native*.pyd' -cf - . |
     tar -C /build/source -xf -
 
 native_key=$(native_cache_key /build/source/scripts/ci)
@@ -159,7 +162,7 @@ fi
 rustup toolchain install "$toolchain" --profile minimal --no-self-update
 
 export UV_PROJECT_ENVIRONMENT=/build/wheel-tools
-uv sync --project /build/source/src-python --locked --only-group wheel --python /opt/python/cp311-cp311/bin/python
+uv sync --project /build/source/src-python --locked --only-group wheel --python 3.11
 export PATH="$UV_PROJECT_ENVIRONMENT/bin:$PATH"
 if [[ ${INSTA360_SCCACHE_ENABLED:-0} == 1 ]]; then
     export RUSTC_WRAPPER=sccache CARGO_INCREMENTAL=0
@@ -170,7 +173,7 @@ notices=/build/source/src-python/python/insta360_rs/_licenses
 mkdir -p "$notices/sources" /dist/sources
 cp "$INSTA360_FFMPEG_PREFIX/share/insta360-rs/"*.txt "$notices/"
 cp /build/source/scripts/ci/build-{wheel,ffmpeg}.sh /build/source/scripts/ci/build-sdist-wheel.py "$notices/sources/"
-cp /build/source/scripts/ci/ffmpeg-runtime-config.sh "$notices/sources/"
+cp /build/source/scripts/ci/{ffmpeg-runtime-config.sh,wheel_artifacts.py} "$notices/sources/"
 cp /build/source/src-python/{pyproject.toml,uv.lock} "$notices/sources/"
 cp "$downloads/$ffmpeg_archive" "$downloads/$x265_archive" "$notices/sources/"
 cp "$notices/sources/"* /dist/sources/
@@ -190,33 +193,34 @@ python /build/source/src-python/scripts/stage-mnn-licenses.py "$notices/mnn" \
 python /build/source/src-python/scripts/stage-project-licenses.py /build/source/src-python --runtime
 cd /build/source/src-python
 python /build/source/scripts/ci/build-sdist-wheel.py --strip \
-    --interpreter /opt/python/cp310-cp310/bin/python \
     --compatibility linux --out /build/unrepaired
-auditwheel repair --plat manylinux_2_28_x86_64 \
-    --wheel-dir /dist /build/unrepaired/*.whl
+for wheel in /build/unrepaired/*.whl; do
+    auditwheel repair --plat manylinux_2_28_x86_64 --wheel-dir /dist "$wheel"
+done
 cp /build/unrepaired/*.tar.gz /dist/
 
+cd /build/source/scripts/ci
 python - "$ffmpeg_archive" "$x265_archive" <<'PY'
 from pathlib import Path
 import sys
 import zipfile
 
-wheels = list(Path("/dist").glob("*cp310-abi3-manylinux_2_28_x86_64.whl"))
-assert len(wheels) == 1, f"expected one Linux abi3 wheel, got {wheels}"
-assert "manylinux_2_28_x86_64" in wheels[0].name, wheels[0]
-with zipfile.ZipFile(wheels[0]) as archive:
-    names = archive.namelist()
-    for library in ("libavcodec", "libavformat", "libavutil", "libswscale", "libx265"):
-        assert any(".libs/" in name and library in name for name in names), library
-    for filename in ("FFMPEG-LICENSE.txt", "X265-LICENSE.txt", "SOURCES.txt",
-                     "mnn/MNN-LICENSE.txt", "mnn/mnn/3rd_party/half/LICENSE.txt",
-                     "mnn/mnn/3rd_party/lic/flatbuffer_license",
-                     "mnn/mnn/3rd_party/lic/skia_license",
-                     "mnn/mnn/3rd_party/lic/tensorflow_license"):
-        assert any(".dist-info/licenses/" in name and name.endswith(filename)
-                   for name in names), filename
-    for filename in (*sys.argv[1:], "ffmpeg-runtime-config.sh"):
-        assert any("/_licenses/sources/" in name and name.endswith(filename)
-                   for name in names), filename
-print(f"Verified repaired wheel and bundled runtime notices: {wheels[0].name}")
+from wheel_artifacts import verify_wheels
+
+for wheel in verify_wheels(Path("/dist"), ["manylinux_2_28_x86_64"]):
+    with zipfile.ZipFile(wheel) as archive:
+        names = archive.namelist()
+        for library in ("libavcodec", "libavformat", "libavutil", "libswscale", "libx265"):
+            assert any(".libs/" in name and library in name for name in names), library
+        for filename in ("FFMPEG-LICENSE.txt", "X265-LICENSE.txt", "SOURCES.txt",
+                         "mnn/MNN-LICENSE.txt", "mnn/mnn/3rd_party/half/LICENSE.txt",
+                         "mnn/mnn/3rd_party/lic/flatbuffer_license",
+                         "mnn/mnn/3rd_party/lic/skia_license",
+                         "mnn/mnn/3rd_party/lic/tensorflow_license"):
+            assert any(".dist-info/licenses/" in name and name.endswith(filename)
+                       for name in names), filename
+        for filename in (*sys.argv[1:], "ffmpeg-runtime-config.sh"):
+            assert any("/_licenses/sources/" in name and name.endswith(filename)
+                       for name in names), filename
+    print(f"Verified repaired wheel and bundled runtime notices: {wheel.name}")
 PY
