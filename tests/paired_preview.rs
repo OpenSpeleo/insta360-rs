@@ -6,6 +6,7 @@ mod preview;
 use preview::assert_same_selected_pair;
 use std::fs::OpenOptions;
 use std::io::Write;
+use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
@@ -688,6 +689,52 @@ fn selected_native_pairs_match_repeated_decoding_across_gaps_chapters_and_eof() 
             );
         }
     }
+}
+
+#[test]
+fn bounded_selection_preserves_pair_identity_through_a_clock_backlog_and_eof() {
+    let dir = tempfile::tempdir().unwrap();
+    // A real B-frame clip containing pictures 0..=4 and 16..=29 at 30 fps.
+    let path = original_with_pattern(dir.path(), "bounded-gap", true, false, "0", true);
+    let sequence = RecordingSequence::single(InputSet::new(vec![path]).unwrap()).unwrap();
+    let mut reference = PairedReader::open(&sequence, Duration::ZERO).unwrap();
+    let mut reader = PairedPreviewReader::new(&sequence, PreviewAcceleration::Software).unwrap();
+
+    for (cadence, limit, clock_ms, expected_pairs) in [
+        (1, 1, Some(2000), 1), // Late clock, one-pair budget.
+        (9, 4, None, 4),       // Cadence alone exceeds the budget.
+        (1, 4, Some(500), 1),  // Picture 16 crosses the gap and satisfies the clock.
+        (2, 4, Some(610), 3),  // Picture 19 satisfies both cadence and clock.
+        (2, 4, Some(2000), 4), // Both criteria share one budget.
+        (1, 9, Some(2000), 6), // EOF before the budget, retain picture 29.
+    ] {
+        let selection = PreviewSelection {
+            advance: NonZeroU32::new(cadence).unwrap(),
+            not_before: clock_ms.map(Duration::from_millis),
+        };
+        let before = reader.decode_stats();
+        reader.prefetch_next(cancel()).unwrap();
+        let pair = reader
+            .next_selected_pair_bounded(selection, NonZeroU32::new(limit).unwrap(), cancel())
+            .unwrap()
+            .unwrap();
+        let after = reader.decode_stats();
+        assert_eq!(
+            after.validated_pairs - before.validated_pairs,
+            expected_pairs
+        );
+        assert_eq!(after.materialized_pairs - before.materialized_pairs, 1);
+        let mut expected = reference.next_pair(&cancel()).unwrap().unwrap();
+        for _ in 1..expected_pairs {
+            expected = reference.next_pair(&cancel()).unwrap().unwrap();
+        }
+        assert_same_selected_pair(&pair, &expected);
+    }
+    assert!(reference.next_pair(&cancel()).unwrap().is_none());
+    assert!(reader
+        .next_selected_pair_bounded(PreviewSelection::default(), NonZeroU32::MIN, cancel())
+        .unwrap()
+        .is_none());
 }
 
 #[test]

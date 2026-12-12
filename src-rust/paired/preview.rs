@@ -505,19 +505,39 @@ impl PairedPreviewReader {
         selection: PreviewSelection,
         cancel: Arc<AtomicBool>,
     ) -> Result<Option<FramePair>> {
-        let eager = selection == PreviewSelection::default();
+        self.select_pair(selection, u64::MAX, cancel)
+    }
+
+    /// Consumes at most `max_pairs` synchronized pairs to select one preview,
+    /// counting the initial candidate. If cadence or the clock would consume more,
+    /// returns the last candidate within the budget. A later call continues
+    /// with its successor. At EOF the final pair is returned once.
+    pub fn next_selected_pair_bounded(
+        &mut self,
+        selection: PreviewSelection,
+        max_pairs: NonZeroU32,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Option<FramePair>> {
+        self.select_pair(selection, u64::from(max_pairs.get()), cancel)
+    }
+
+    fn select_pair(
+        &mut self,
+        selection: PreviewSelection,
+        max_pairs: u64,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Option<FramePair>> {
+        let eager = max_pairs == 1 || selection == PreviewSelection::default();
         let Some(mut candidate) = self.read_native_pair(None, cancel.clone(), eager)? else {
             return Ok(None);
         };
-        for _ in 1..selection.advance.get() {
-            let Some(next) = self.read_native_pair(None, cancel.clone(), false)? else {
+        for consumed in 1..max_pairs {
+            let before_clock = selection.not_before.is_some_and(|time| {
+                Duration::from_micros(candidate.pair.timestamp_micros.max(0) as u64) < time
+            });
+            if consumed >= u64::from(selection.advance.get()) && !before_clock {
                 break;
-            };
-            candidate = next;
-        }
-        while selection.not_before.is_some_and(|time| {
-            Duration::from_micros(candidate.pair.timestamp_micros.max(0) as u64) < time
-        }) {
+            }
             let Some(next) = self.read_native_pair(None, cancel.clone(), false)? else {
                 break;
             };

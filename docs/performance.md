@@ -191,6 +191,14 @@ retains a current candidate while obtaining the next pair, uses the existing two
 lens workers, and introduces no coordinator thread or unbounded queue. Packed
 inputs stay on their existing software path.
 
+For interactive playback, `next_selected_pair_bounded` lets the host resume
+rendering after at most `max_pairs` synchronized pairs. Cadence and clock
+catch-up share this limit, including the initial or prefetched candidate. When
+the clock lies beyond that budget, the call returns the last decoded candidate
+and the next call continues with its successor. The bound counts actual pairs
+even across variable frame intervals. Decoder preroll and recovery from damaged
+packets can still affect processing time.
+
 `decode_stats()` reports validated candidates, returned CPU-readable pairs,
 consumed/drained speculative pairs, and hardware transfer attempts. It excludes
 codec preroll and defers prefetch accounting until replies are consumed or

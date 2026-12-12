@@ -201,8 +201,30 @@ pub(super) fn native_pairs(recording: &Recording, expectations: &Sdk) {
     assert_eq!(after.materialized_pairs - before.materialized_pairs, 1);
     assert_eq!(after.speculative_pairs - before.speculative_pairs, 1);
     assert!(after.hardware_transfer_attempts - before.hardware_transfer_attempts <= 4);
-    let sought = reader.frame_at(time(last), cancel).unwrap();
+    let sought = reader.frame_at(time(last), cancel.clone()).unwrap();
     super::preview::assert_same_selected_pair(&selected, &sought);
+    drop(selected);
+
+    // A clock at the end of the clip must not consume the remaining footage
+    // when the host budgets exactly the interval between the catalogued pairs.
+    reader.frame_at(time(first), cancel.clone()).unwrap();
+    let before = reader.decode_stats();
+    let bounded = reader
+        .next_selected_pair_bounded(
+            PreviewSelection {
+                not_before: Some(sequence.duration),
+                ..PreviewSelection::default()
+            },
+            advance,
+            cancel,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        reader.decode_stats().validated_pairs - before.validated_pairs,
+        last - first
+    );
+    super::preview::assert_same_selected_pair(&bounded, &sought);
 }
 
 // Independent FFmpeg reference using the capture's catalogued layout and range.
