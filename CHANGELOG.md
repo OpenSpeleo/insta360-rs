@@ -9,7 +9,8 @@ details are intentionally omitted.
 ### Features
 
 - Stitch and stabilize supported Insta360 X4 footage with the recorded lens
-  guards and export playable clips from intact sections.
+  guards, resume preview at intact frames after video damage, and export
+  playable clips from intact sections. 526b227
 
 - Consolidate recording metadata alongside continuous camera streams.
 
@@ -18,7 +19,8 @@ details are intentionally omitted.
 
 ### Fixes
 
-- Open, stabilize and stitch supported Insta360 X6 dual-lens footage.
+- Open, stabilize and stitch supported Insta360 X6 footage with rolling-shutter
+  correction in the verified dual-lens mode. 526b227
 
 - Improve compatibility of exported HEVC videos with macOS players.
 
