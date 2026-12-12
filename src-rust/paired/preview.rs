@@ -1135,14 +1135,7 @@ fn initialize_hardware(context: &mut ffmpeg::codec::context::Context) -> bool {
         Device::AV_HWDEVICE_TYPE_CUDA,
         Device::AV_HWDEVICE_TYPE_VAAPI,
     ] {
-        #[cfg(target_os = "macos")]
-        if device == Device::AV_HWDEVICE_TYPE_VIDEOTOOLBOX
-            && !crate::hardware::videotoolbox_decode_supported(
-                context.id(),
-                // SAFETY: the borrowed decoder context remains live here.
-                unsafe { (*context.as_ptr()).codec_tag },
-            )
-        {
+        if !crate::hardware::should_probe_decoder_device(context, device) {
             continue;
         }
         unsafe {

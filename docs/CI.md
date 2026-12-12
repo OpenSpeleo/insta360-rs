@@ -116,12 +116,16 @@ executables.
 
 Linux requires Mesa software Vulkan and Windows requires a usable D3D12 adapter
 (the hosted runner's software WARP adapter can satisfy this), with
-`INSTA360_RS_REQUIRE_GPU=1`. macOS runs Metal tests when an adapter is
-available; standard hosted runners are not treated as guaranteed GPU hosts. The
-installed Python runner reports GPU availability in the job summary. An
-unavailable macOS adapter leaves GPU execution unqualified even when the
-all-feature build passes. Licensed recordings, vendor-oracle comparisons, and
-physical GPU qualification remain separate; see [testing.md](testing.md).
+`INSTA360_RS_REQUIRE_GPU=1`. Linux and Windows test jobs try to load the NVIDIA
+driver library once. If it cannot load, they set
+`INSTA360_RS_DISABLE_CUDA_DECODE=1` to skip repeated CUDA probes when opening
+preview decoders. Runners with a loadable driver keep automatic CUDA selection.
+macOS runs Metal tests when an adapter is available; standard hosted runners are
+not treated as guaranteed GPU hosts. The installed Python runner reports GPU
+availability in the job summary. An unavailable macOS adapter leaves GPU
+execution unqualified even when the all-feature build passes. Licensed
+recordings, vendor-oracle comparisons, and physical GPU qualification remain
+separate; see [testing.md](testing.md).
 
 Windows x64 MSVC GPU builds embed DXC through `wgpu/static-dxc`; both adapter
 discovery and rendering select it explicitly. FXC is not a supported fallback:

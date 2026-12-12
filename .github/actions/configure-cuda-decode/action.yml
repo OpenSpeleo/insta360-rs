@@ -1,0 +1,22 @@
+---
+name: Configure FFmpeg CUDA decoder probes
+description: Skip automatic decoder probes when the runner cannot load the NVIDIA driver
+runs:
+  using: composite
+  steps:
+    - name: Check the NVIDIA driver library
+      if: runner.os == 'Linux' || runner.os == 'Windows'
+      shell: python
+      run: |
+        import ctypes
+        import os
+
+        library = "nvcuda.dll" if os.name == "nt" else "libcuda.so.1"
+        try:
+            ctypes.CDLL(library)
+        except OSError as error:
+            print(f"Skipping FFmpeg CUDA decoder probes: {error}")
+            with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+                env.write("INSTA360_RS_DISABLE_CUDA_DECODE=1\n")
+        else:
+            print(f"Found {library} for FFmpeg CUDA decoding")

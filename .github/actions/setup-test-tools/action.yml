@@ -11,6 +11,7 @@ inputs:
 runs:
   using: composite
   steps:
+    - uses: ./.github/actions/configure-cuda-decode
     - name: Install Linux test dependencies and configure software Vulkan
       if: runner.os == 'Linux'
       shell: bash

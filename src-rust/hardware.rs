@@ -2,6 +2,26 @@
 
 use ffmpeg_next as ffmpeg;
 
+/// Whether automatic decoding should try opening this FFmpeg device.
+/// Set `INSTA360_RS_DISABLE_CUDA_DECODE=1` to skip CUDA driver initialization.
+pub fn should_probe_decoder_device(
+    context: &ffmpeg::codec::context::Context,
+    device: ffmpeg::ffi::AVHWDeviceType,
+) -> bool {
+    use ffmpeg::ffi::AVHWDeviceType::*;
+    match device {
+        AV_HWDEVICE_TYPE_CUDA => {
+            std::env::var("INSTA360_RS_DISABLE_CUDA_DECODE").as_deref() != Ok("1")
+        }
+        AV_HWDEVICE_TYPE_VIDEOTOOLBOX => {
+            // SAFETY: the borrowed decoder context owns the live codec parameters.
+            let tag = unsafe { (*context.as_ptr()).codec_tag };
+            videotoolbox_decode_supported(context.id(), tag)
+        }
+        _ => true,
+    }
+}
+
 /// Whether this host supports VideoToolbox hardware decoding for the codec.
 ///
 /// `codec_tag` is FFmpeg's little-endian container tag (used for ProRes variants).
@@ -60,6 +80,25 @@ fn videotoolbox_codec_type(codec: ffmpeg::codec::Id, codec_tag: u32) -> Option<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cuda_decode_opt_out_preserves_other_device_candidates() {
+        use ffmpeg::ffi::AVHWDeviceType::*;
+        let context = ffmpeg::codec::context::Context::new();
+        let disabled =
+            std::env::var_os("INSTA360_RS_DISABLE_CUDA_DECODE").is_some_and(|value| value == "1");
+        assert_eq!(
+            should_probe_decoder_device(&context, AV_HWDEVICE_TYPE_CUDA),
+            !disabled
+        );
+        for device in [
+            AV_HWDEVICE_TYPE_D3D11VA,
+            AV_HWDEVICE_TYPE_VAAPI,
+            AV_HWDEVICE_TYPE_QSV,
+        ] {
+            assert!(should_probe_decoder_device(&context, device));
+        }
+    }
 
     #[test]
     fn videotoolbox_checks_runtime_support_with_canonical_codec_types() {
