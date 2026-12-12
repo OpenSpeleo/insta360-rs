@@ -17,6 +17,11 @@ details are intentionally omitted.
 - Use available graphics hardware for AI underwater color restoration and
   stitching. f97b7fa
 
+### Performance
+
+- Playback clients can limit how many lens pairs they decode between previews.
+  b4c36db
+
 ### Fixes
 
 - Open, stabilize and stitch supported Insta360 X6 footage with rolling-shutter
