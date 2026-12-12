@@ -256,6 +256,7 @@ impl GpuStitcher {
         let adapter_info = public_adapter_info(adapter.get_info());
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("insta360-rs stitch device"),
+            default_queue: wgpu::QueueDescriptor::default(),
             required_features: wgpu::Features::empty(),
             required_limits: wgpu::Limits::default(),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
@@ -980,7 +981,7 @@ impl GpuStitcher {
             });
             self.device
                 .poll(wgpu::PollType::Wait {
-                    submission_index: Some(submission),
+                    submission_index: submission,
                     timeout: None,
                 })
                 .map_err(|error| {
@@ -1758,6 +1759,7 @@ fn create_sampled_texture(
         format,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | extra_usage,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })
 }
 
@@ -2291,7 +2293,7 @@ mod tests {
                     });
                     gpu.device
                         .poll(wgpu::PollType::Wait {
-                            submission_index: Some(submission),
+                            submission_index: submission,
                             timeout: None,
                         })
                         .unwrap();
@@ -2401,7 +2403,7 @@ mod tests {
                 stitcher
                     .device
                     .poll(wgpu::PollType::Wait {
-                        submission_index: Some(submission),
+                        submission_index: submission,
                         timeout: None,
                     })
                     .unwrap();

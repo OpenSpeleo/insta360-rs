@@ -92,25 +92,25 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
 tempfile = { version = "3", optional = true }
-wgpu = { version = "30", default-features = false, features = ["std", "wgsl"], optional = true }
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl"], optional = true }
 
 [build-dependencies]
 cc = { version = "1", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 mnn-src = { version = "=3.6.2", optional = true, default-features = false, features = ["static", "metal"] }
-wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "metal"], optional = true }
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "metal"], optional = true }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 mnn-src = { version = "=3.6.2", optional = true, default-features = false, features = ["static", "vulkan"] }
-wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "dx12"], optional = true }
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "dx12"], optional = true }
 
 [target.'cfg(all(target_os = "windows", target_arch = "x86_64", target_env = "msvc"))'.dependencies]
-wgpu = { version = "30", default-features = false, features = ["static-dxc"], optional = true }
+wgpu = { version = "31", default-features = false, features = ["static-dxc"], optional = true }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 mnn-src = { version = "=3.6.2", optional = true, default-features = false, features = ["static", "vulkan"] }
-wgpu = { version = "30", default-features = false, features = ["std", "wgsl", "vulkan"], optional = true }
+wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "vulkan"], optional = true }
 
 [dev-dependencies]
 tempfile = "3"

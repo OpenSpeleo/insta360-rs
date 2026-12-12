@@ -241,7 +241,7 @@ impl GpuStitcher {
     fn read_underwater_analysis(
         &self,
         readback: &wgpu::Buffer,
-        submission: wgpu::SubmissionIndex,
+        submission: Option<wgpu::SubmissionIndex>,
         processor: &mut dyn GpuUnderwaterProcessor,
     ) -> Result<()> {
         let result = (|| {
@@ -252,7 +252,7 @@ impl GpuStitcher {
             });
             self.device
                 .poll(wgpu::PollType::Wait {
-                    submission_index: Some(submission),
+                    submission_index: submission,
                     timeout: None,
                 })
                 .map_err(|error| {
@@ -636,7 +636,7 @@ mod tests {
             });
             gpu.device
                 .poll(wgpu::PollType::Wait {
-                    submission_index: Some(submission),
+                    submission_index: submission,
                     timeout: None,
                 })
                 .unwrap();
