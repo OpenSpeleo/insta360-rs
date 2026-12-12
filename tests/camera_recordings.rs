@@ -17,6 +17,14 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::fs::File;
 
+#[cfg(feature = "media")]
+#[derive(Deserialize)]
+struct MetadataCapture {
+    ordinal: usize,
+    exposure_us: [i64; 2],
+    record_ids: [u8; 2],
+}
+
 #[derive(Deserialize)]
 struct Sdk {
     boxes: Vec<String>,
@@ -27,6 +35,8 @@ struct Sdk {
     effective_optics: Value,
     canvas: [u32; 2],
     readout_ms: f64,
+    #[cfg(feature = "media")]
+    metadata_capture: MetadataCapture,
     capture_values: Value,
     #[serde(default)]
     intrinsics: Vec<[f64; 4]>,
@@ -108,7 +118,6 @@ struct Movie {
 struct Damage {
     clean_ordinals: Vec<u64>,
     damaged_video_ordinal: u64,
-    #[cfg(feature = "cli")]
     motion_gap_ordinals: Vec<u64>,
 }
 
@@ -290,6 +299,85 @@ fn lfs_recording_inventory() {
             );
         }
         assert_fields(&Value::Object(capture), &expectations.capture_values);
+    });
+}
+
+#[cfg(feature = "media")]
+#[test]
+#[ignore = "requires hydrated recording corpus"]
+fn lfs_recording_metadata_observations() {
+    use insta360_rs::{media::ChapterMotionMetadata, ReadoutDirection, RecordingSequence};
+    for_each_recording(|recording| {
+        let expected = sdk(recording);
+        let reference = &expected.metadata_capture;
+        let ordinal = reference.ordinal;
+        let sequence =
+            RecordingSequence::single(InputSet::discover(recording.path()).unwrap()).unwrap();
+        let mut reader = InsvReader::new(File::open(recording.path()).unwrap()).unwrap();
+        let presentation = reader.video_presentation_timestamps().unwrap();
+        let chapter = ChapterMotionMetadata::open(&sequence.chapters[0], None).unwrap();
+        let (direction, seconds) = chapter.readout().expect("qualified capture mode");
+        assert_eq!(direction, ReadoutDirection::TopToBottom);
+        assert!((seconds * 1000.0 - expected.readout_ms).abs() < 1e-8);
+        assert_eq!(
+            chapter.source_coverage_complete(),
+            expected.damage.is_none()
+        );
+
+        for (i, track) in presentation.iter().enumerate() {
+            let pts = track[ordinal];
+            let timing = chapter.capture_timing(i, pts).unwrap();
+            assert_eq!(timing.exposure_input_index, 0);
+            assert_eq!(timing.exposure_record_id, reference.record_ids[i]);
+            assert_eq!(
+                timing.shared_primary_exposure,
+                reference.record_ids == [4, 4]
+            );
+            assert_eq!(chapter.readout_for_lens(i), chapter.readout());
+            assert_eq!(
+                timing.exposure_timestamp_us,
+                reference.exposure_us[i].to_string()
+            );
+            let observation = chapter.observation(i, pts).unwrap();
+            assert_eq!(observation.imu_query_time_us, timing.imu_query_time_us);
+            let id = timing.imu_segment_id.unwrap();
+            let (_, samples) = chapter
+                .source_sample_runs()
+                .find(|(k, _)| *k == id)
+                .unwrap();
+            let relative =
+                timing.imu_query_time_us.parse::<i64>().unwrap() - chapter.camera_origin_micros();
+            let t = std::time::Duration::from_micros(relative.try_into().unwrap());
+            assert!(samples[0].timestamp <= t && t <= samples.last().unwrap().timestamp);
+        }
+        // An unreadable gyro declaration must not hide either lens's recorded exposure.
+        let mut invalid_gyro = sequence.chapters[0].clone();
+        invalid_gyro
+            .inspection
+            .records
+            .iter_mut()
+            .find(|r| r.id == 3)
+            .unwrap()
+            .format = 255;
+        let exposure_only = ChapterMotionMetadata::open(&invalid_gyro, None).unwrap();
+        assert!(exposure_only.source_error().unwrap().contains("format"));
+        for (lens, track) in presentation.iter().enumerate() {
+            let timing = exposure_only.capture_timing(lens, track[ordinal]).unwrap();
+            assert_eq!(
+                timing.exposure_timestamp_us,
+                reference.exposure_us[lens].to_string()
+            );
+            assert!(timing.imu_segment_id.is_none());
+        }
+
+        if let Some(damage) = &expected.damage {
+            let &[first, last] = damage.motion_gap_ordinals.as_slice() else {
+                panic!("missing cross-gap reference interval")
+            };
+            let lens = &presentation[0];
+            let id_at = |i| chapter.capture_timing(0, lens[i]).unwrap().imu_segment_id;
+            assert_ne!(id_at(first as usize), id_at(last as usize));
+        }
     });
 }
 

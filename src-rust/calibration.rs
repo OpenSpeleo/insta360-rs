@@ -1,7 +1,9 @@
 //! Parsing and selection of the factory calibration embedded in Insta360 media.
 
 mod housing_conversion;
+pub mod metashape;
 mod polynomial;
+
 pub use polynomial::{NormalizedPolynomialProjection, PolynomialCoefficientSource};
 
 use std::cmp::Reverse;

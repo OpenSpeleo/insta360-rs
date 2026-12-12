@@ -1,6 +1,7 @@
 //! Quaternion motion primitives and deterministic gyro integration.
 
 mod fusion;
+pub mod preintegration;
 pub mod profile;
 pub(crate) mod readout;
 
@@ -22,6 +23,12 @@ const COMMON_SAMPLE_SIZE: usize = 56;
 const MAX_MOTION_SAMPLES: usize = 5_000_000;
 const DEFAULT_ACCELEROMETER_RANGE_G: f64 = 8.0;
 const DEFAULT_GYROSCOPE_RANGE_DPS: f64 = 2_000.0;
+
+pub(crate) const DEFAULT_ACCELERATION_TOLERANCE_G: f64 = 0.15;
+
+pub(crate) fn acceleration_norm_range(tolerance_g: f64) -> std::ops::RangeInclusive<f64> {
+    (1.0 - tolerance_g)..=(1.0 + tolerance_g)
+}
 
 /// A unit quaternion stored as `(w, x, y, z)`.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]

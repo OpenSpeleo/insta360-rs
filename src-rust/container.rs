@@ -1823,6 +1823,17 @@ fn validate_record_bounds(offset: u64, size: u64, record_region_end: u64) -> Res
     Ok(())
 }
 
+/// Decodes a preserved format-1 metadata payload without reopening or decoding video.
+/// Applies the same bounded parser used by [`InsvReader`].
+pub fn decode_metadata_record(data: &[u8]) -> Result<InsvMetadata> {
+    if data.len() as u64 > MAX_METADATA_SIZE {
+        return Err(Error::InvalidMedia(
+            "metadata payload exceeds parser limit".into(),
+        ));
+    }
+    parse_metadata(data)
+}
+
 pub(crate) fn parse_metadata(data: &[u8]) -> Result<InsvMetadata> {
     let fields = protobuf_fields(data)?;
     let recorded_color_mode = parse_recorded_color_mode(&fields);

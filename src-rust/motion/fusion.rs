@@ -55,7 +55,7 @@ impl Default for FusionOptions {
     fn default() -> Self {
         Self {
             gravity_gain: 0.5,
-            acceleration_tolerance_g: 0.15,
+            acceleration_tolerance_g: super::DEFAULT_ACCELERATION_TOLERANCE_G,
             max_acceleration_innovation_radians: 20.0_f64.to_radians(),
             initialization_window: Duration::from_millis(250),
             minimum_initialization_duration: Duration::from_millis(20),
@@ -509,7 +509,7 @@ fn initialize(
 
 fn qualified_acceleration(acceleration: [f64; 3], options: FusionOptions) -> Option<[f64; 3]> {
     let magnitude = vector_length(acceleration);
-    if !magnitude.is_finite() || (magnitude - 1.0).abs() > options.acceleration_tolerance_g {
+    if !super::acceleration_norm_range(options.acceleration_tolerance_g).contains(&magnitude) {
         return None;
     }
     Some(scale(acceleration, 1.0 / magnitude))
@@ -675,6 +675,13 @@ mod tests {
         (0..=seconds * 100)
             .map(|i| sample(i as f64 * 0.01, accel, omega))
             .collect()
+    }
+
+    #[test]
+    fn default_fusion_accepts_both_acceleration_norm_endpoints() {
+        for g in [0.85, 1.15] {
+            assert!(qualified_acceleration([0.0, 0.0, g], FusionOptions::default()).is_some());
+        }
     }
 
     #[test]

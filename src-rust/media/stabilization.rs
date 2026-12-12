@@ -1,5 +1,7 @@
 //! File-level camera-clock alignment and gravity-referenced stabilization.
 
+mod metadata_runs;
+
 use std::io::{Read, Seek};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -9,8 +11,8 @@ use serde::{Deserialize, Serialize};
 use crate::container::{InsvInspection, InsvMetadata, RecordInfo, VideoPtsMapType};
 use crate::motion::profile::CameraMotionProfile;
 use crate::motion::{
-    decode_motion_record, AttitudeTrack, FrameMotion, FusionOptions, MotionSample,
-    ReadoutDirection, ReadoutPoseTable,
+    acceleration_norm_range, decode_motion_record, AttitudeTrack, FrameMotion, FusionOptions,
+    MotionSample, ReadoutDirection, ReadoutPoseTable, DEFAULT_ACCELERATION_TOLERANCE_G,
 };
 use crate::profile::recordings::{NativeCapture, ReadoutPolicy};
 use crate::telemetry::{decode_camera_exposure_record, CameraExposureSample};
@@ -20,6 +22,7 @@ use crate::{Error, InsvReader, Result, RollingShutterCorrection, Stabilization, 
 const MAX_GYRO_BYTES: u64 = 5_000_000 * 20;
 const MAX_EXPOSURE_BYTES: u64 = 10_000_000 * 16;
 const READOUT_POSES: usize = 129;
+const GRAVITY_SUPPORT_WINDOW: Duration = Duration::from_millis(250);
 
 /// Source telemetry support, independent of decoders, calibration and render resources.
 /// An absent error proves the corresponding motion preparation for every chapter.
@@ -150,26 +153,58 @@ fn inspect_motion_support_scoped(
 
 #[derive(Clone)]
 enum FrameClock {
-    Exposure(ExposureTimeline),
+    Exposure {
+        timeline: ExposureTimeline,
+        record: u8,
+    },
+    UnqualifiedCompanion,
     Decoder {
+        record: u8,
         first_frame_micros: i64,
         first_pts_micros: i64,
+        last_pts_micros: i64,
         exposures: Vec<CameraExposureSample>,
     },
 }
 
 impl FrameClock {
-    fn exposure_at(&self, pts_micros: i64, origin_micros: i64) -> Result<(f64, Duration)> {
+    fn record_id(&self) -> Option<u8> {
         match self {
-            Self::Exposure(timeline) => Ok((
+            Self::Exposure { record, .. } | Self::Decoder { record, .. } => Some(*record),
+            Self::UnqualifiedCompanion => None,
+        }
+    }
+
+    fn exposure_at(&self, pts_micros: i64, origin_micros: i64) -> Result<(f64, Duration)> {
+        self.exposure_if_covered(pts_micros, origin_micros)?
+            .ok_or_else(|| Error::InvalidMedia("decoded frame is outside exposure coverage".into()))
+    }
+
+    fn exposure_if_covered(
+        &self,
+        pts_micros: i64,
+        origin_micros: i64,
+    ) -> Result<Option<(f64, Duration)>> {
+        match self {
+            Self::UnqualifiedCompanion => Err(Error::MissingCapability(
+                "companion lens exposure clock is unqualified for simultaneous lens files".into(),
+            )),
+            Self::Exposure { timeline, .. } => Ok(Some((
                 timeline.timestamp_micros_from_origin_at_pts(pts_micros, origin_micros)?,
                 timeline.shutter_speed_at_pts(pts_micros)?,
-            )),
+            ))),
             Self::Decoder {
                 first_frame_micros,
                 first_pts_micros,
+                last_pts_micros,
                 exposures,
+                ..
             } => {
+                if pts_micros < *first_pts_micros || pts_micros > *last_pts_micros {
+                    return Err(Error::InvalidMedia(
+                        "video timestamp is outside the recorded presentation interval".into(),
+                    ));
+                }
                 let camera_micros = pts_micros
                     .checked_sub(*first_pts_micros)
                     .and_then(|relative| first_frame_micros.checked_add(relative))
@@ -180,16 +215,96 @@ impl FrameClock {
                 let index =
                     exposures.partition_point(|sample| sample.timestamp_micros <= camera_micros);
                 if index == 0 || camera_micros > exposures[exposures.len() - 1].timestamp_micros {
-                    return Err(Error::InvalidMedia(
-                        "decoded frame is outside exposure coverage".into(),
-                    ));
+                    return Ok(None);
                 }
-                Ok((
+                Ok(Some((
                     (i128::from(camera_micros) - i128::from(origin_micros)) as f64,
                     exposures[index - 1].shutter_speed,
-                ))
+                )))
             }
         }
+    }
+}
+
+/// Mapped frame centers, independent of whether IMU coverage reaches either end.
+/// Retain the integer origin so chapter comparisons preserve shutter fractions.
+#[derive(Clone, Copy)]
+struct CaptureBounds {
+    lens_count: usize,
+    origin_micros: i64,
+    first: [Option<f64>; 2],
+    last: [Option<f64>; 2],
+}
+
+impl CaptureBounds {
+    fn new(
+        clocks: &[FrameClock; 2],
+        presentation: &[Vec<i64>],
+        origin_micros: i64,
+        gyro_adjust_micros: f64,
+    ) -> Result<Self> {
+        let mut bounds = Self {
+            lens_count: presentation.len(),
+            origin_micros,
+            first: [None; 2],
+            last: [None; 2],
+        };
+        for lens in 0..bounds.lens_count {
+            let capture_at = |pts| -> Result<Option<f64>> {
+                Ok(clocks[lens].exposure_if_covered(pts, origin_micros)?.map(
+                    |(timestamp, shutter)| {
+                        timestamp + gyro_adjust_micros - shutter.as_secs_f64() * 500_000.0
+                    },
+                ))
+            };
+            bounds.first[lens] = capture_at(presentation[lens][0])?;
+            bounds.last[lens] =
+                capture_at(*presentation[lens].last().expect("validated video PTS"))?;
+        }
+        Ok(bounds)
+    }
+
+    fn require_complete(&self) -> Result<()> {
+        for lens in 0..self.lens_count {
+            if self.first[lens].is_none() || self.last[lens].is_none() {
+                return Err(Error::InvalidMedia(
+                    "decoded frame is outside exposure coverage".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    fn can_continue_after(&self, previous: &Self) -> Result<bool> {
+        let previous_origin = i128::from(previous.origin_micros) - i128::from(self.origin_micros);
+        let mut qualified = self.lens_count == previous.lens_count;
+        for lens in 0..self.lens_count.min(previous.lens_count) {
+            let Some((first, last)) = self.first[lens].zip(previous.last[lens]) else {
+                qualified = false;
+                continue;
+            };
+            if first <= previous_origin as f64 + last {
+                return Err(Error::InvalidMedia(format!(
+                    "lens {lens} chapter capture clock repeats or moves backwards"
+                )));
+            }
+        }
+        Ok(qualified)
+    }
+
+    fn initialization_window(&self, sample_origin_micros: i64) -> Result<Duration> {
+        let origin = i128::from(self.origin_micros) - i128::from(sample_origin_micros);
+        let first = origin as f64
+            + self.first[..self.lens_count]
+                .iter()
+                .copied()
+                .flatten()
+                .reduce(f64::min)
+                .ok_or_else(|| {
+                    Error::InvalidMedia("first capture is outside exposure coverage".into())
+                })?;
+        Duration::try_from_secs_f64((first / 1_000_000.0).min(2.0))
+            .map_err(|_| Error::InvalidMedia("no gyro pre-roll precedes the first capture".into()))
     }
 }
 
@@ -207,7 +322,7 @@ pub(super) struct FileStabilizer {
     samples: Vec<MotionSample>,
     clocks: [FrameClock; 2],
     camera_origin_micros: i64,
-    last_capture_micros: [f64; 2],
+    capture_bounds: CaptureBounds,
     gyro_adjust_micros: f64,
     mode: Stabilization,
     readout: Option<SensorReadout>,
@@ -278,37 +393,13 @@ impl FileStabilizer {
                 )));
             }
         }
-        let qualify_readout = match profile.rules.readout {
-            ReadoutPolicy::Native(mode) => {
-                config.rolling_shutter != RollingShutterCorrection::Off
-                    && mode.matches_metadata(&inspection.metadata)
-                    && native_tracks(inspection, mode)
-            }
-            _ => false,
-        };
-        let (presentation, identity_display) =
-            reader.video_timing(qualify_readout || profile.rules.capture.is_some())?;
-        let native_dual_30fps = identity_display
-            && presentation.len() == 2
-            && presentation.iter().all(|track| {
-                track.len() > 1
-                    && track
-                        .windows(2)
-                        .all(|pair| matches!(pair[1].checked_sub(pair[0]), Some(33_366 | 33_367)))
-            });
-        profile.native_readout = qualify_readout && native_dual_30fps;
-        if let Some(mode) = profile.rules.capture {
-            if !(native_dual_30fps
-                && secondary.is_some()
-                && !inspection.records.iter().any(|record| record.id == 15)
-                && native_tracks(inspection, mode)
-                && synchronized_presentation(&presentation))
-            {
-                return Err(Error::MissingCapability(format!(
-                    "{:?} stabilization requires synchronized dual {}-square HEVC tracks at 30000/1001 fps, with identity track transforms, one IMU and both exposure records",
-                    profile.model, mode.lens_width)));
-            }
-        }
+        let presentation = qualified_frame_times(
+            reader,
+            inspection,
+            &mut profile,
+            secondary.is_some(),
+            config.rolling_shutter != RollingShutterCorrection::Off,
+        )?;
         let gyro_payload = reader.read_record_payload(gyro, MAX_GYRO_BYTES)?;
         let primary_payload = reader.read_record_payload(primary, MAX_EXPOSURE_BYTES)?;
         let primary = decode_camera_exposure_record(&primary_payload, &inspection.metadata)?;
@@ -436,44 +527,23 @@ impl FileStabilizer {
         let shared_exposures = secondary.is_none();
         // The vendor converter uses the primary exposure clock when the
         // requested lens has no secondary exposure record.
-        let secondary = secondary.unwrap_or_else(|| primary.clone());
-        let build_clock = |exposures: Vec<CameraExposureSample>, pts: &[i64]| {
-            if exposure_mapping {
-                ExposureTimeline::new(&exposures, first_frame_micros, pts).map(FrameClock::Exposure)
-            } else {
-                Ok(FrameClock::Decoder {
-                    first_frame_micros,
-                    first_pts_micros: pts[0],
-                    exposures,
-                })
-            }
-        };
-        let mut clocks = [
-            build_clock(primary, &presentation[0])?,
-            build_clock(secondary, &presentation[1])?,
-        ];
-        let minimum_camera_interval = clocks
-            .iter()
-            .zip(&presentation)
-            .filter_map(|(clock, pts)| match clock {
-                FrameClock::Exposure(timeline) => timeline.minimum_frame_interval_micros(),
-                FrameClock::Decoder { .. } => {
-                    pts.windows(2).map(|pair| pair[1].abs_diff(pair[0])).min()
-                }
-            })
-            .min()
-            .map(|micros| micros as f64 / 1_000_000.0);
-        if metadata.reverse_video_track_order == Some(true) {
-            clocks.swap(0, 1);
-            presentation.swap(0, 1);
-        }
-
+        let clocks = build_frame_clocks(
+            metadata,
+            primary,
+            secondary,
+            &mut presentation,
+            exposure_mapping,
+            metadata.reverse_video_track_order == Some(true),
+        )?;
+        let minimum_camera_interval = minimum_camera_interval(&clocks, &presentation);
         // Build exposure clocks from the complete sample tables first so trimming the
         // requested presentation interval never moves its frame-to-exposure anchor.
-        let (camera_start, first_shutter) =
-            clocks[0].exposure_at(presentation[0][0], first_frame_micros)?;
-        let recording_first_center =
-            camera_start + gyro_adjust_micros - first_shutter.as_secs_f64() * 500_000.0;
+        let recording_bounds = CaptureBounds::new(
+            &clocks,
+            &presentation,
+            first_frame_micros,
+            gyro_adjust_micros,
+        )?;
         let mut warnings = Vec::new();
         let mut bounded_camera_interval = None;
         if let Some((start, end)) = range
@@ -516,6 +586,17 @@ impl FileStabilizer {
                 i128::from(first_frame_micros) + (last + readout_margin).ceil() as i128,
             ));
         }
+        let capture_bounds = if bounded_camera_interval.is_some() {
+            CaptureBounds::new(
+                &clocks,
+                &presentation,
+                first_frame_micros,
+                gyro_adjust_micros,
+            )?
+        } else {
+            recording_bounds
+        };
+        capture_bounds.require_complete()?;
         let selected_gyro = gyro_segment(gyro_payload, bounded_camera_interval)?;
         if selected_gyro.len() != gyro_payload.len() {
             warnings.push("gyro discontinuity outside the selected interval; heading is relative to the retained continuous motion segment".into());
@@ -535,46 +616,20 @@ impl FileStabilizer {
             Some(VideoPtsMapType::DecoderWithFirstFrameTimestamp);
         let mut samples = decode_motion_record(selected_gyro, &normalized_metadata)?;
         profile.normalize_samples(&mut samples)?;
-        let capture_at = |lens: usize, pts: i64| -> Result<f64> {
-            let (timestamp, shutter) = clocks[lens].exposure_at(pts, camera_origin_micros)?;
-            Ok(timestamp + gyro_adjust_micros - shutter.as_secs_f64() * 500_000.0)
+        if let Some(previous) = previous {
+            // File stabilizers require complete endpoints for both lenses.
+            capture_bounds.can_continue_after(&previous.capture_bounds)?;
+        }
+        // Scoped X4 rendering establishes heading independently of the seek position.
+        let missing_first_capture = recording_bounds.first.iter().all(Option::is_none);
+        let initialization_window = if previous.is_some()
+            || selected_gyro.as_ptr() != gyro_payload.as_ptr()
+            || missing_first_capture
+        {
+            FusionOptions::default().initialization_window
+        } else {
+            recording_bounds.initialization_window(camera_origin_micros)?
         };
-        let mut first_capture = f64::INFINITY;
-        let mut last_capture_micros = [0.0; 2];
-        for lens in 0..2 {
-            let first = capture_at(lens, presentation[lens][0])?;
-            first_capture = first_capture.min(first);
-            last_capture_micros[lens] = capture_at(
-                lens,
-                *presentation[lens].last().expect("validated video PTS"),
-            )?;
-            if let Some(previous) = previous {
-                // Subtract integer origins before converting to preserve fractional
-                // shutter centers even near the exact camera-clock limits.
-                let previous_origin =
-                    i128::from(previous.camera_origin_micros) - i128::from(camera_origin_micros);
-                if first <= previous_origin as f64 + previous.last_capture_micros[lens] {
-                    return Err(Error::InvalidMedia(format!(
-                        "lens {lens} chapter capture clock repeats or moves backwards"
-                    )));
-                }
-            }
-        }
-        // Initial heading for this run must be independent of the point the user
-        // happens to seek. An isolated post-gap run has its own initial heading.
-        if profile.rules.scoped_gravity_window_secs.is_some() {
-            first_capture = (i128::from(first_frame_micros) - i128::from(camera_origin_micros))
-                as f64
-                + recording_first_center;
-        }
-        let initialization_window =
-            if previous.is_some() || selected_gyro.as_ptr() != gyro_payload.as_ptr() {
-                FusionOptions::default().initialization_window
-            } else {
-                Duration::try_from_secs_f64((first_capture / 1_000_000.0).min(2.0)).map_err(
-                    |_| Error::InvalidMedia("no gyro pre-roll precedes the first capture".into()),
-                )?
-            };
         // X4 can start without a full gravity pre-roll. First try the shortest
         // qualified initial window, then extend the search within the same run.
         let extended_initialization = profile
@@ -657,7 +712,7 @@ impl FileStabilizer {
             samples,
             clocks,
             camera_origin_micros,
-            last_capture_micros,
+            capture_bounds,
             gyro_adjust_micros,
             mode: config.stabilization,
             readout,
@@ -722,40 +777,7 @@ impl FileStabilizer {
                     "chapter gyro clock moved backwards beyond available telemetry".into(),
                 )
             })?;
-        // A repeated sample must describe the same sensor measurement. Never
-        // average conflicting tails or infer an offset between camera clocks.
-        for sample in samples.iter() {
-            let absolute =
-                origin
-                    .checked_add(i64::try_from(sample.timestamp.as_micros()).map_err(|_| {
-                        Error::InvalidMedia("gyro chapter timestamp overflow".into())
-                    })?)
-                    .ok_or_else(|| Error::InvalidMedia("gyro chapter timestamp overflow".into()))?;
-            if absolute > previous_end {
-                break;
-            }
-            let relative = absolute
-                .checked_sub(self.camera_origin_micros)
-                .and_then(|value| u64::try_from(value).ok())
-                .map(Duration::from_micros)
-                .ok_or_else(|| {
-                    Error::InvalidMedia("chapter gyro overlap exceeds previous coverage".into())
-                })?;
-            let matched = self
-                .samples
-                .binary_search_by_key(&relative, |sample| sample.timestamp)
-                .ok()
-                .map(|index| &self.samples[index]);
-            if matched.is_none_or(|old| {
-                old.acceleration != sample.acceleration
-                    || old.angular_velocity != sample.angular_velocity
-            }) {
-                return Err(Error::InvalidMedia(
-                    "chapter gyro overlap contains conflicting or differently sampled measurements"
-                        .into(),
-                ));
-            }
-        }
+        verify_overlap(&self.samples, self.camera_origin_micros, samples, origin)?;
         if first > previous_end {
             let mut bridge = *self.samples.last().expect("validated gyro samples");
             bridge.timestamp = Duration::ZERO;
@@ -841,6 +863,62 @@ impl FileStabilizer {
     }
 }
 
+fn minimum_camera_interval(clocks: &[FrameClock; 2], presentation: &[Vec<i64>]) -> Option<f64> {
+    clocks
+        .iter()
+        .zip(presentation)
+        .filter_map(|(clock, pts)| match clock {
+            FrameClock::Exposure { timeline, .. } => timeline.minimum_frame_interval_micros(),
+            FrameClock::UnqualifiedCompanion => None,
+            FrameClock::Decoder { .. } => {
+                pts.windows(2).map(|pair| pair[1].abs_diff(pair[0])).min()
+            }
+        })
+        .min()
+        .map(|micros| micros as f64 / 1_000_000.0)
+}
+
+fn qualified_frame_times<R: Read + Seek>(
+    reader: &mut InsvReader<R>,
+    inspection: &InsvInspection,
+    profile: &mut CameraMotionProfile,
+    has_secondary_exposure: bool,
+    qualify_sensor_readout: bool,
+) -> Result<Vec<Vec<i64>>> {
+    let qualify_readout = match profile.rules.readout {
+        ReadoutPolicy::Native(mode) => {
+            qualify_sensor_readout
+                && mode.matches_metadata(&inspection.metadata)
+                && native_tracks(inspection, mode)
+        }
+        _ => false,
+    };
+    let (presentation, identity_display) =
+        reader.video_timing(qualify_readout || profile.rules.capture.is_some())?;
+    let native_dual_30fps = identity_display
+        && presentation.len() == 2
+        && presentation.iter().all(|track| {
+            track.len() > 1
+                && track
+                    .windows(2)
+                    .all(|pair| matches!(pair[1].checked_sub(pair[0]), Some(33_366 | 33_367)))
+        });
+    profile.native_readout = qualify_readout && native_dual_30fps;
+    if let Some(mode) = profile.rules.capture {
+        if !(native_dual_30fps
+            && has_secondary_exposure
+            && !inspection.records.iter().any(|record| record.id == 15)
+            && native_tracks(inspection, mode)
+            && synchronized_presentation(&presentation))
+        {
+            return Err(Error::MissingCapability(format!(
+                "{:?} stabilization requires synchronized dual {}-square HEVC tracks at 30000/1001 fps, with identity track transforms, one IMU and both exposure records",
+                profile.model, mode.lens_width)));
+        }
+    }
+    Ok(presentation)
+}
+
 fn synchronized_presentation(presentation: &[Vec<i64>]) -> bool {
     matches!(presentation, [a, b] if a == b)
 }
@@ -858,29 +936,129 @@ fn native_tracks(inspection: &InsvInspection, mode: NativeCapture) -> bool {
 /// times. Keep physical order and reject ambiguous overlap between runs. Full
 /// recording preparation preserves its first structural error.
 fn gyro_segment(bytes: &[u8], interval: Option<(i128, i128)>) -> Result<&[u8]> {
-    let mut run_start = 0;
-    let mut previous = None;
     let mut selected = None;
     let mut overlapping_runs = 0;
-    let timestamp = |row: &[u8]| i64::from_le_bytes(row[..8].try_into().unwrap());
-    let max_gap = FusionOptions::default().max_sample_gap.as_micros() as u64;
-    let mut finish = |start: usize, stop: usize| {
-        let run = &bytes[start..stop];
-        if let Some((lo, hi)) = interval {
-            if run.len() >= 40 {
-                let first = i128::from(timestamp(run));
-                let last = i128::from(timestamp(&run[run.len() - 20..]));
-                if first <= hi && last >= lo {
-                    overlapping_runs += 1;
-                    if first <= lo && last >= hi {
-                        selected = Some(run);
-                    }
+    let mut has_singleton = false;
+    visit_gyro_runs(bytes, interval.is_some(), false, |run| {
+        let Some((lo, hi)) = interval else {
+            return Ok(());
+        };
+        if run.is_empty() {
+            return Ok(());
+        }
+        let first = i128::from(raw_time(run));
+        let last = i128::from(raw_time(&run[run.len() - 20..]));
+        if first <= hi && last >= lo {
+            if run.len() == 20 {
+                has_singleton = true;
+            } else {
+                overlapping_runs += 1;
+                if first <= lo && last >= hi {
+                    selected = Some(run);
                 }
             }
         }
+        Ok(())
+    })?;
+    let Some((lo, hi)) = interval else {
+        return Ok(bytes);
     };
+    let selected = selected.ok_or_else(|| {
+        Error::InvalidMedia(
+            "no continuous gyro coverage for the selected frame exposure interval".into(),
+        )
+    })?;
+    if overlapping_runs > 1 {
+        return Err(Error::InvalidMedia(
+            "multiple gyro segments overlap the selected camera timestamps".into(),
+        ));
+    }
+    if has_singleton {
+        // A lone row cannot establish a second interpolation interval. It can
+        // directly contradict a physical row of the run at the same camera tick.
+        // Revisit the payload only on this recovery path; do not retain an
+        // allocation proportional to the number of damaged rows.
+        let (rows, _) = selected.as_chunks::<20>();
+        visit_gyro_runs(bytes, true, false, |run| {
+            if run.len() != 20 {
+                return Ok(());
+            }
+            let tick = raw_time(run);
+            if (lo..=hi).contains(&i128::from(tick))
+                && rows
+                    .binary_search_by_key(&tick, |r| raw_time(r))
+                    .is_ok_and(|row| rows[row].as_slice() != run)
+            {
+                return Err(Error::InvalidMedia(
+                    "isolated gyro observation conflicts at a recorded camera timestamp".into(),
+                ));
+            }
+            Ok(())
+        })?;
+    }
+    Ok(selected)
+}
+
+/// Compare both sides of the intersection; an omitted intermediate sample also changes the pose.
+fn verify_overlap(
+    old: &[MotionSample],
+    old_origin: i64,
+    next: &[MotionSample],
+    origin: i64,
+) -> Result<()> {
+    let (Some(first), Some(last)) = (next.first(), old.last()) else {
+        return Ok(());
+    };
+    let absolute = |origin: i64, sample: &MotionSample| {
+        i128::from(origin) + sample.timestamp.as_micros() as i128
+    };
+    let lo = absolute(origin, first);
+    if lo < absolute(old_origin, &old[0]) {
+        return Err(Error::InvalidMedia(
+            "chapter gyro clock moved backwards".into(),
+        ));
+    }
+    let hi =
+        absolute(old_origin, last).min(absolute(origin, next.last().expect("nonempty next track")));
+    if lo > hi {
+        return Ok(());
+    }
+    let old = &old[old.partition_point(|s| absolute(old_origin, s) < lo)
+        ..old.partition_point(|s| absolute(old_origin, s) <= hi)];
+    let next = &next[..next.partition_point(|s| absolute(origin, s) <= hi)];
+    if old.len() != next.len()
+        || old.iter().zip(next).any(|(a, b)| {
+            absolute(old_origin, a) != absolute(origin, b)
+                || a.acceleration != b.acceleration
+                || a.angular_velocity != b.angular_velocity
+        })
+    {
+        return Err(Error::InvalidMedia(
+            "conflicting overlapping IMU samples or missing observations".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn raw_time(row: &[u8]) -> i64 {
+    i64::from_le_bytes(row[..8].try_into().expect("complete gyro row"))
+}
+
+/// Visits physically contiguous runs without sorting or repairing sensor observations.
+fn visit_gyro_runs<'a>(
+    bytes: &'a [u8],
+    recover_damaged: bool,
+    split_gaps: bool,
+    mut finish: impl FnMut(&'a [u8]) -> Result<()>,
+) -> Result<()> {
+    if !bytes.len().is_multiple_of(20) {
+        return Err(Error::InvalidMedia("incomplete gyro payload".into()));
+    }
+    let max_gap = FusionOptions::default().max_sample_gap.as_micros() as u64;
+    let mut run_start = 0;
+    let mut previous = None;
     for (index, sample) in bytes.chunks_exact(20).enumerate() {
-        let time = timestamp(sample);
+        let time = raw_time(sample);
         let valid_axes = [14, 16, 18].into_iter().all(|offset| {
             let encoded = u16::from_le_bytes([sample[offset], sample[offset + 1]]);
             (9..u16::MAX - 8).contains(&encoded)
@@ -895,43 +1073,707 @@ fn gyro_segment(bytes: &[u8], interval: Option<(i128, i128)>) -> Result<&[u8]> {
                 )))
             }
         }) {
-            if interval.is_none() {
+            if !recover_damaged {
                 return Err(error);
             }
-            finish(run_start, boundary);
+            finish(&bytes[run_start..boundary])?;
             run_start = boundary + 20;
             previous = None;
             continue;
         }
         if let Some(prior) = previous {
             if time <= prior || time.abs_diff(prior) > max_gap {
-                if interval.is_none() {
+                if !recover_damaged && (time <= prior || !split_gaps) {
                     return Err(Error::InvalidMedia(if time <= prior {
                         "raw gyro timestamps must be strictly increasing, including pre-roll".into()
                     } else {
                         "gyro timestamps exceed the permitted sample gap".into()
                     }));
                 }
-                finish(run_start, boundary);
+                finish(&bytes[run_start..boundary])?;
                 run_start = boundary;
             }
         }
         previous = Some(time);
     }
-    if interval.is_none() {
-        return Ok(bytes);
+    finish(&bytes[run_start..])
+}
+
+/// Exposure timing is available independently of normalized IMU and attitude coverage.
+#[derive(Debug, Clone, Serialize)]
+pub struct MetadataCaptureTiming {
+    /// Physical input within the chapter's ordered InputSet.
+    pub exposure_input_index: usize,
+    /// Camera record containing the selected exposure (4 or 12).
+    pub exposure_record_id: u8,
+    /// Both physical lenses use the primary record on a qualified single-file layout.
+    pub shared_primary_exposure: bool,
+    pub exposure_timestamp_us: String,
+    pub exposure_duration_s: f64,
+    pub imu_query_time_us: String,
+    pub imu_segment_id: Option<String>,
+}
+
+/// Exposure-centered unsmoothed observation for one lens on the physical camera clock.
+#[derive(Debug, Clone, Serialize)]
+pub struct MetadataMotionObservation {
+    pub motion_segment_id: String,
+    pub exposure_timestamp_us: String,
+    pub exposure_duration_s: f64,
+    pub imu_query_time_us: String,
+    pub body_to_world_quaternion_wxyz: [f64; 4],
+    pub up_body: [f64; 3],
+    pub angular_velocity_body_rad_s: [f64; 3],
+    pub acceleration_norm_error_g: f64,
+    pub acceleration_norm_accepted: bool,
+    pub gravity_window_accepted_fraction: f64,
+    pub gravity_window_samples: usize,
+}
+
+/// One continuous attitude segment. Heading is independent across distinct IDs.
+#[derive(Debug, Clone, Serialize)]
+pub struct MetadataMotionSegment {
+    pub motion_segment_id: String,
+    pub start_camera_time_us: String,
+    pub end_camera_time_us: String,
+    pub unavailable_reason: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+struct GravitySupportSample {
+    // Absolute camera time, retaining fractional exposure-window boundaries.
+    camera_time_nanos: i128,
+    accepted: bool,
+}
+
+struct SegmentTrack {
+    raw_id: String,
+    source: std::ops::Range<usize>,
+    info: MetadataMotionSegment,
+    start: Duration,
+    end: Duration,
+    attitude: Option<AttitudeTrack>,
+    // Only the preceding window at a verified continuation point. Decisions
+    // retain their original attitude; no old samples are fused again.
+    gravity_history: Vec<GravitySupportSample>,
+}
+
+/// Partial metadata preparation; renderer coverage requirements remain unchanged.
+pub struct ChapterMotionMetadata {
+    samples: Vec<MotionSample>,
+    clocks: [FrameClock; 2],
+    camera_origin_micros: i64,
+    gyro_adjust_micros: f64,
+    capture_bounds: CaptureBounds,
+    segments: Vec<SegmentTrack>,
+    readout: Option<(ReadoutDirection, f64)>,
+    source_coverage_complete: bool,
+    source_error: Option<String>,
+}
+impl ChapterMotionMetadata {
+    pub fn open(
+        chapter: &crate::sequence::RecordingChapter,
+        previous: Option<&Self>,
+    ) -> Result<Self> {
+        // Use the same physical A/B layout qualification as the paired decoder.
+        crate::paired::DecodedLayout::inspect(chapter)?;
+        let split_lenses = chapter.inputs.paths().len() == 2;
+        let path = &chapter.inputs.paths()[0];
+        let file = std::fs::File::open(path).map_err(|e| crate::error::io_error(path, e))?;
+        let mut reader = InsvReader::new(file)?;
+        let inspection = &chapter.inspection;
+        let metadata = &inspection.metadata;
+        let mut profile = CameraMotionProfile::capture_profile(metadata)?;
+        validate_timing_metadata(metadata)?;
+        if inspection.records.iter().any(|r| matches!(r.id, 6 | 128)) {
+            return Err(Error::MissingCapability(
+                "edited motion timestamps are unsupported".into(),
+            ));
+        }
+        let read = |reader: &mut InsvReader<std::fs::File>, id, limit| -> Result<Option<Vec<u8>>> {
+            unique_record(&inspection.records, id)?
+                .map(|record| {
+                    if record.format != 0 {
+                        return Err(Error::MissingCapability(
+                            "unsupported telemetry record format".into(),
+                        ));
+                    }
+                    reader.read_record_payload(record, limit)
+                })
+                .transpose()
+        };
+        let primary = read(&mut reader, 4, MAX_EXPOSURE_BYTES)?
+            .ok_or_else(|| Error::MissingCapability("missing exposure record".into()))?;
+        let primary = decode_camera_exposure_record(&primary, metadata)?;
+        let secondary = if split_lenses {
+            None
+        } else {
+            read(&mut reader, 12, MAX_EXPOSURE_BYTES)?
+                .map(|data| decode_camera_exposure_record(&data, metadata))
+                .transpose()?
+        };
+        let mut presentation = qualified_frame_times(
+            &mut reader,
+            inspection,
+            &mut profile,
+            secondary.is_some(),
+            true,
+        )?;
+        if presentation.is_empty()
+            || presentation.len() > 2
+            || presentation
+                .iter()
+                .any(|p| p.is_empty() || p.windows(2).any(|w| w[0] >= w[1]))
+            || primary.is_empty()
+            || secondary.as_ref().is_some_and(Vec::is_empty)
+        {
+            return Err(Error::InvalidMedia(
+                "invalid exposure/video timeline".into(),
+            ));
+        }
+        let reverse_tracks =
+            presentation.len() == 2 && metadata.reverse_video_track_order == Some(true);
+        if presentation.len() == 1 && !split_lenses {
+            // Packed A/B pictures share the same physical stream PTS.
+            presentation.push(presentation[0].clone());
+        }
+        for sample in primary.iter().chain(secondary.iter().flatten()) {
+            validate_camera_timestamp(sample.timestamp_micros)?;
+        }
+        let exposure_mapping = match metadata.video_pts_map_type {
+            Some(VideoPtsMapType::ReadingInExposureFile) => true,
+            None
+            | Some(VideoPtsMapType::Unknown | VideoPtsMapType::DecoderWithFirstFrameTimestamp) => {
+                false
+            }
+            Some(VideoPtsMapType::Other(_)) => {
+                return Err(Error::MissingCapability("unknown exposure mapping".into()))
+            }
+        };
+        let clocks = build_frame_clocks(
+            metadata,
+            primary,
+            secondary,
+            &mut presentation,
+            exposure_mapping,
+            reverse_tracks,
+        )?;
+        let min_interval = minimum_camera_interval(&clocks, &presentation);
+        let fallback = profile
+            .rules
+            .scoped_gravity_window_secs
+            .map(|secs| Duration::from_secs(u64::from(secs)));
+        let mut options = FusionOptions::default();
+        let gyro = profile.qualify_imu(metadata).and_then(|range| {
+            options.max_angular_speed_rad_s =
+                range.gyroscope_degrees_per_second.to_radians() * 3.0_f64.sqrt();
+            read(&mut reader, 3, MAX_GYRO_BYTES)
+        });
+        let (gyro, read_error) = match gyro {
+            Ok(payload) => (payload.unwrap_or_default(), None),
+            Err(error) => (Vec::new(), Some(error.to_string())),
+        };
+        let run_result = metadata_runs::unique_runs(&gyro, fallback.is_some());
+        let source_error =
+            read_error.or_else(|| run_result.as_ref().err().map(ToString::to_string));
+        let runs = run_result.unwrap_or_default();
+        let source_coverage_complete = runs.len() == 1 && runs[0].len() == gyro.len();
+        let origin = runs
+            .first()
+            .map_or(metadata.first_frame_timestamp.unwrap_or(0), |run| {
+                raw_time(run)
+            });
+        let mut normalized = metadata.clone();
+        normalized.first_frame_timestamp = Some(origin);
+        normalized.gyro_timestamp_adjust_ms = Some(0.0);
+        normalized.video_pts_map_type = Some(VideoPtsMapType::DecoderWithFirstFrameTimestamp);
+        let mut runs = runs.into_iter();
+        let mut samples = runs
+            .next()
+            .map(|run| decode_motion_record(run, &normalized))
+            .transpose()?
+            .unwrap_or_default();
+        let mut breaks = Vec::new();
+        for run in runs {
+            breaks.push(samples.len());
+            samples.extend(decode_motion_record(run, &normalized)?);
+        }
+        profile.normalize_samples(&mut samples)?;
+        let gyro_adjust_micros = gyro_adjustment_micros(metadata)?;
+        let capture_bounds =
+            CaptureBounds::new(&clocks, &presentation, origin, gyro_adjust_micros)?;
+        let previous = match previous {
+            Some(p) if !source_coverage_complete || !p.source_coverage_complete => {
+                // A recovered run cannot seed fusion, but a proven capture overlap is still invalid.
+                capture_bounds.can_continue_after(&p.capture_bounds)?;
+                None
+            }
+            previous => previous,
+        };
+        let mut result = Self::from_runs(
+            samples,
+            clocks,
+            origin,
+            gyro_adjust_micros,
+            options,
+            capture_bounds,
+            previous,
+            breaks,
+            fallback,
+            chapter
+                .group_index
+                .map(u64::from)
+                .unwrap_or(chapter.timeline_start.as_micros() as u64),
+        )?;
+        result.readout = profile
+            .readout_profile(metadata)
+            .ok()
+            .filter(|(_, _, seconds)| min_interval.is_none_or(|dt| *seconds <= dt + 0.000002))
+            .map(|(direction, _, seconds)| (direction, seconds));
+        result.source_coverage_complete = source_coverage_complete;
+        result.source_error = source_error.or_else(|| {
+            result
+                .samples
+                .is_empty()
+                .then(|| "no usable gyro observations".into())
+        });
+        Ok(result)
     }
-    finish(run_start, bytes.len());
-    if selected.is_some() && overlapping_runs > 1 {
-        return Err(Error::InvalidMedia(
-            "multiple gyro segments overlap the selected camera timestamps".into(),
-        ));
-    }
-    selected.ok_or_else(|| {
-        Error::InvalidMedia(
-            "no continuous gyro coverage for the selected frame exposure interval".into(),
+
+    #[cfg(test)]
+    fn from_samples(
+        samples: Vec<MotionSample>,
+        clocks: [FrameClock; 2],
+        origin: i64,
+        gyro_adjust_micros: f64,
+        options: FusionOptions,
+        capture_bounds: CaptureBounds,
+        previous: Option<&Self>,
+    ) -> Result<Self> {
+        Self::from_runs(
+            samples,
+            clocks,
+            origin,
+            gyro_adjust_micros,
+            options,
+            capture_bounds,
+            previous,
+            Vec::new(),
+            None,
+            0,
         )
-    })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_runs(
+        mut samples: Vec<MotionSample>,
+        clocks: [FrameClock; 2],
+        mut origin: i64,
+        gyro_adjust_micros: f64,
+        options: FusionOptions,
+        capture_bounds: CaptureBounds,
+        previous: Option<&Self>,
+        mut breaks: Vec<usize>,
+        fallback: Option<Duration>,
+        chapter_id: u64,
+    ) -> Result<Self> {
+        if !samples.is_empty() {
+            crate::motion::preintegration::ValidatedMotionTrack::new(&samples)?;
+        }
+        let previous = match previous {
+            Some(p) if capture_bounds.can_continue_after(&p.capture_bounds)? => Some(p),
+            _ => None,
+        };
+        // A normal adjacent chapter need not duplicate telemetry. Bridge only a
+        // supported sample interval, preserving heading and segment identity.
+        let mut source_start = 0;
+        if let Some(previous) = previous.filter(|_| !samples.is_empty()) {
+            if let Some(last) = previous.samples.last() {
+                let absolute =
+                    i128::from(previous.camera_origin_micros) + last.timestamp.as_micros() as i128;
+                let delta = i128::from(origin) - absolute;
+                if delta > 0 && delta <= options.max_sample_gap.as_micros() as i128 {
+                    let shift = Duration::from_micros(
+                        u64::try_from(delta)
+                            .map_err(|_| Error::InvalidMedia("motion clock overflow".into()))?,
+                    );
+                    for sample in &mut samples {
+                        sample.timestamp = sample
+                            .timestamp
+                            .checked_add(shift)
+                            .ok_or_else(|| Error::InvalidMedia("motion clock overflow".into()))?;
+                    }
+                    origin = i64::try_from(absolute)
+                        .map_err(|_| Error::InvalidMedia("motion clock overflow".into()))?;
+                    source_start = 1;
+                    for index in &mut breaks {
+                        *index += 1;
+                    }
+                    samples.insert(
+                        0,
+                        MotionSample {
+                            timestamp: Duration::ZERO,
+                            ..*last
+                        },
+                    );
+                }
+            }
+        }
+        // Verify overlapping evidence before using any previous attitude.
+        if let Some(previous) = previous {
+            verify_overlap(
+                &previous.samples,
+                previous.camera_origin_micros,
+                &samples,
+                origin,
+            )?;
+        }
+        let mut segments = Vec::new();
+        let mut start = 0;
+        let mut remaining_poses = options.max_pose_count;
+        let mut breaks = breaks.into_iter().peekable();
+        for end in 1..=samples.len() {
+            let physical_break = breaks.next_if_eq(&end).is_some();
+            if end < samples.len()
+                && !physical_break
+                && samples[end].timestamp - samples[end - 1].timestamp <= options.max_sample_gap
+            {
+                continue;
+            }
+            if segments.len() >= metadata_runs::MAX_SEGMENTS {
+                return Err(Error::InvalidMedia(
+                    "too many motion segments in chapter".into(),
+                ));
+            }
+            let options = FusionOptions {
+                max_pose_count: remaining_poses,
+                ..options
+            };
+            let part = &samples[start..end];
+            let absolute = i128::from(origin) + part[0].timestamp.as_micros() as i128;
+            let mut id = format!("{chapter_id}:{absolute}");
+            let seed = previous.and_then(|p| {
+                let relative = u64::try_from(absolute - i128::from(p.camera_origin_micros)).ok()?;
+                let t = Duration::from_micros(relative);
+                let segment = p.segment_at(t).ok()?;
+                Some((segment, t))
+            });
+            let raw_id = seed.map_or_else(|| id.clone(), |(segment, _)| segment.raw_id.clone());
+            let seed = seed.filter(|(segment, _)| segment.attitude.is_some());
+            let attitude = if remaining_poses < 2 {
+                Err(Error::InvalidMedia(
+                    "chapter exceeds the fusion pose allocation limit".into(),
+                ))
+            } else if let Some((segment, time)) = seed {
+                id = segment.info.motion_segment_id.clone();
+                segment
+                    .attitude
+                    .as_ref()
+                    .ok_or_else(|| Error::InvalidMedia("missing segment attitude".into()))
+                    .and_then(|track| {
+                        AttitudeTrack::from_state(
+                            part,
+                            options,
+                            track.pose_at(time)?,
+                            track.heading_at(time)?,
+                            [0.0; 3],
+                        )
+                    })
+            } else if start == 0 {
+                // Only the first independent segment uses known frame pre-roll.
+                // Metadata can still serve later frames when the first capture
+                // has little or no IMU pre-roll; retain its default search window.
+                let initialization_window = capture_bounds
+                    .initialization_window(origin)
+                    .unwrap_or_default()
+                    .max(options.initialization_window);
+                AttitudeTrack::new_with_initialization_fallback(
+                    part,
+                    FusionOptions {
+                        initialization_window,
+                        ..options
+                    },
+                    fallback,
+                )
+            } else {
+                AttitudeTrack::new_with_initialization_fallback(part, options, fallback)
+            };
+            if let Ok(track) = &attitude {
+                remaining_poses -= track.diagnostics().pose_count;
+            }
+            let mut gravity_history = Vec::new();
+            if let (Ok(_), Some(previous), Some((segment, time))) = (&attitude, previous, seed) {
+                previous.visit_gravity_support(segment, time, |sample| {
+                    gravity_history.push(sample);
+                })?;
+            }
+            let reason = attitude.as_ref().err().map(ToString::to_string);
+            segments.push(SegmentTrack {
+                source: start.max(source_start)..end,
+                raw_id,
+                info: MetadataMotionSegment {
+                    motion_segment_id: id,
+                    start_camera_time_us: absolute.to_string(),
+                    end_camera_time_us: (i128::from(origin)
+                        + part[part.len() - 1].timestamp.as_micros() as i128)
+                        .to_string(),
+                    unavailable_reason: reason,
+                },
+                start: part[0].timestamp,
+                end: part[part.len() - 1].timestamp,
+                attitude: attitude.ok(),
+                gravity_history,
+            });
+            start = end;
+        }
+        Ok(Self {
+            samples,
+            clocks,
+            camera_origin_micros: origin,
+            gyro_adjust_micros,
+            capture_bounds,
+            segments,
+            readout: None,
+            source_coverage_complete: true,
+            source_error: None,
+        })
+    }
+
+    fn segment_at(&self, time: Duration) -> Result<&SegmentTrack> {
+        if let Some(reason) = &self.source_error {
+            return Err(Error::InvalidMedia(reason.clone()));
+        }
+        let i = self.segments.partition_point(|s| s.end < time);
+        self.segments
+            .get(i)
+            .filter(|s| s.start <= time)
+            .ok_or_else(|| Error::InvalidMedia("frame has no qualified motion coverage".into()))
+    }
+
+    /// Physical normalized samples by unambiguous sensor run. An adjacent-chapter
+    /// integration anchor is omitted; actual repeated camera observations remain.
+    pub fn source_sample_runs(&self) -> impl Iterator<Item = (&str, &[MotionSample])> {
+        self.segments.iter().map(|segment| {
+            (
+                segment.raw_id.as_str(),
+                &self.samples[segment.source.clone()],
+            )
+        })
+    }
+
+    /// Whether one undamaged physical run covers all original IMU rows.
+    pub fn source_coverage_complete(&self) -> bool {
+        self.source_coverage_complete
+    }
+
+    /// Preparation failure that prevented normalized samples, when capture timing survived.
+    pub fn source_error(&self) -> Option<&str> {
+        self.source_error.as_deref()
+    }
+
+    /// Readout direction and duration in seconds from the file-qualified camera profile.
+    pub fn readout(&self) -> Option<(ReadoutDirection, f64)> {
+        self.clocks[1].record_id().and(self.readout)
+    }
+
+    /// Readout for one physical lens whose capture clock has been qualified.
+    pub fn readout_for_lens(&self, lens: usize) -> Option<(ReadoutDirection, f64)> {
+        self.clocks.get(lens)?.record_id().and(self.readout)
+    }
+
+    fn exposure(&self, lens: usize, pts_micros: i64) -> Result<(f64, Duration, f64)> {
+        let clock = self
+            .clocks
+            .get(lens)
+            .ok_or_else(|| Error::InvalidMedia("invalid lens index".into()))?;
+        let (exposure, shutter) = clock.exposure_at(pts_micros, self.camera_origin_micros)?;
+        Ok((
+            exposure,
+            shutter,
+            exposure + self.gyro_adjust_micros - shutter.as_secs_f64() * 500_000.0,
+        ))
+    }
+
+    /// Maps a selected presentation timestamp independently of gravity initialization.
+    pub fn capture_timing(&self, lens: usize, pts_micros: i64) -> Result<MetadataCaptureTiming> {
+        let (exposure, shutter, center) = self.exposure(lens, pts_micros)?;
+        let camera_time =
+            |v: f64| (i128::from(self.camera_origin_micros) + v.round() as i128).to_string();
+        let segment = Duration::try_from_secs_f64(center / 1_000_000.0)
+            .ok()
+            .and_then(|t| self.segment_at(t).ok());
+        let record = self.clocks[lens]
+            .record_id()
+            .expect("qualified exposure clock");
+        Ok(MetadataCaptureTiming {
+            exposure_input_index: 0,
+            exposure_record_id: record,
+            shared_primary_exposure: self.clocks.iter().all(|c| c.record_id() == Some(4)),
+            exposure_timestamp_us: camera_time(exposure),
+            exposure_duration_s: shutter.as_secs_f64(),
+            imu_query_time_us: camera_time(center),
+            imu_segment_id: segment.map(|s| s.raw_id.clone()),
+        })
+    }
+
+    /// Segment status, including intervals that could not initialize gravity.
+    pub fn segments(&self) -> impl Iterator<Item = &MetadataMotionSegment> {
+        self.segments.iter().map(|s| &s.info)
+    }
+    /// Camera-clock origin used by normalized samples; never a video timeline origin.
+    pub fn camera_origin_micros(&self) -> i64 {
+        self.camera_origin_micros
+    }
+    /// Normalized full-rate body samples (g and radians/second), relative to the camera origin.
+    pub fn samples(&self) -> &[MotionSample] {
+        &self.samples
+    }
+
+    fn visit_gravity_support(
+        &self,
+        segment: &SegmentTrack,
+        time: Duration,
+        mut visit: impl FnMut(GravitySupportSample),
+    ) -> Result<()> {
+        let origin_nanos = i128::from(self.camera_origin_micros) * 1000;
+        let camera_time_nanos = origin_nanos + time.as_nanos() as i128;
+        let left_nanos = camera_time_nanos - GRAVITY_SUPPORT_WINDOW.as_nanos() as i128;
+        let history = &segment.gravity_history;
+        let begin = history.partition_point(|s| s.camera_time_nanos < left_nanos);
+        let end = history.partition_point(|s| s.camera_time_nanos <= camera_time_nanos);
+        for sample in &history[begin..end] {
+            visit(*sample);
+        }
+
+        let left = time
+            .saturating_sub(GRAVITY_SUPPORT_WINDOW)
+            .max(segment.start);
+        let begin = self.samples.partition_point(|sample| {
+            sample.timestamp < left
+                || history.last().is_some_and(|last| {
+                    origin_nanos + sample.timestamp.as_nanos() as i128 <= last.camera_time_nanos
+                })
+        });
+        let end = self
+            .samples
+            .partition_point(|sample| sample.timestamp <= time);
+        let attitude = segment
+            .attitude
+            .as_ref()
+            .ok_or_else(|| Error::InvalidMedia("missing segment attitude".into()))?;
+        for sample in &self.samples[begin..end] {
+            let norm = sample
+                .acceleration
+                .iter()
+                .map(|v| v * v)
+                .sum::<f64>()
+                .sqrt();
+            let up = attitude
+                .pose_at(sample.timestamp)?
+                .inverse()
+                .rotate_vector([0.0, 0.0, 1.0]);
+            let cosine = sample
+                .acceleration
+                .iter()
+                .zip(up)
+                .map(|(a, b)| a * b)
+                .sum::<f64>()
+                / norm;
+            visit(GravitySupportSample {
+                camera_time_nanos: origin_nanos + sample.timestamp.as_nanos() as i128,
+                accepted: acceleration_norm_range(DEFAULT_ACCELERATION_TOLERANCE_G).contains(&norm)
+                    && cosine >= 20.0_f64.to_radians().cos(),
+            });
+        }
+        Ok(())
+    }
+
+    /// Observes the actual selected source PTS, never the requested output FPS grid.
+    pub fn observation(&self, lens: usize, pts_micros: i64) -> Result<MetadataMotionObservation> {
+        let s = self;
+        let (exposure, shutter, center) = s.exposure(lens, pts_micros)?;
+        let time = Duration::try_from_secs_f64(center / 1_000_000.0)
+            .map_err(|_| Error::InvalidMedia("frame precedes IMU coverage".into()))?;
+        let segment = s.segment_at(time)?;
+        let attitude = segment
+            .attitude
+            .as_ref()
+            .ok_or_else(|| Error::InvalidMedia("missing segment attitude".into()))?;
+        let q = attitude.pose_at(time)?;
+        let sample = crate::motion::preintegration::interpolate(&s.samples, time)?;
+        let mut accepted = 0usize;
+        let mut count = 0usize;
+        s.visit_gravity_support(segment, time, |sample| {
+            count += 1;
+            if sample.accepted {
+                accepted += 1;
+            }
+        })?;
+        let norm = sample.acceleration[0]
+            .hypot(sample.acceleration[1])
+            .hypot(sample.acceleration[2]);
+        Ok(MetadataMotionObservation {
+            motion_segment_id: segment.info.motion_segment_id.clone(),
+            gravity_window_samples: count,
+            gravity_window_accepted_fraction: if count > 0 {
+                accepted as f64 / count as f64
+            } else {
+                0.0
+            },
+            exposure_timestamp_us: (s.camera_origin_micros as i128 + exposure.round() as i128)
+                .to_string(),
+            exposure_duration_s: shutter.as_secs_f64(),
+            imu_query_time_us: (s.camera_origin_micros as i128 + center.round() as i128)
+                .to_string(),
+            body_to_world_quaternion_wxyz: [q.w, q.x, q.y, q.z],
+            up_body: q.inverse().rotate_vector([0.0, 0.0, 1.0]),
+            angular_velocity_body_rad_s: sample.angular_velocity,
+            acceleration_norm_error_g: (norm - 1.0).abs(),
+            acceleration_norm_accepted: acceleration_norm_range(DEFAULT_ACCELERATION_TOLERANCE_G)
+                .contains(&norm),
+        })
+    }
+}
+
+fn build_frame_clocks(
+    metadata: &InsvMetadata,
+    primary: Vec<CameraExposureSample>,
+    secondary: Option<Vec<CameraExposureSample>>,
+    presentation: &mut [Vec<i64>],
+    exposure_mapping: bool,
+    reverse_tracks: bool,
+) -> Result<[FrameClock; 2]> {
+    let first_frame_micros = metadata.first_frame_timestamp.ok_or_else(|| {
+        Error::MissingCalibration("first-frame camera timestamp is missing".into())
+    })?;
+    validate_camera_timestamp(first_frame_micros)?;
+    let build_clock = |exposures: Vec<CameraExposureSample>, pts: &[i64], record| {
+        if exposure_mapping {
+            ExposureTimeline::new(&exposures, first_frame_micros, pts)
+                .map(|timeline| FrameClock::Exposure { timeline, record })
+        } else {
+            Ok(FrameClock::Decoder {
+                record,
+                first_frame_micros,
+                first_pts_micros: pts[0],
+                last_pts_micros: *pts.last().expect("validated video PTS"),
+                exposures,
+            })
+        }
+    };
+    let other_clock = match presentation.get(1) {
+        Some(pts) => match secondary {
+            Some(records) => build_clock(records, pts, 12)?,
+            None => build_clock(primary.clone(), pts, 4)?,
+        },
+        None => FrameClock::UnqualifiedCompanion,
+    };
+    let mut clocks = [build_clock(primary, &presentation[0], 4)?, other_clock];
+    if reverse_tracks {
+        clocks.swap(0, 1);
+        presentation.swap(0, 1);
+    }
+    Ok(clocks)
 }
 
 fn unique_record(records: &[RecordInfo], id: u8) -> Result<Option<&RecordInfo>> {
@@ -946,12 +1788,11 @@ fn unique_record(records: &[RecordInfo], id: u8) -> Result<Option<&RecordInfo>> 
 }
 
 fn validate_timing_metadata(metadata: &InsvMetadata) -> Result<()> {
-    if let Some(field) = metadata.unknown_fields.iter().find(|field| {
-        matches!(
-            field.number,
-            24 | 25 | 28 | 29 | 30 | 59 | 62 | 64 | 65 | 133
-        )
-    }) {
+    if let Some(field) = metadata
+        .unknown_fields
+        .iter()
+        .find(|field| matches!(field.number, 24 | 25 | 28 | 29 | 30 | 59 | 62 | 64 | 133))
+    {
         return Err(Error::InvalidMedia(format!(
             "stabilization timing metadata tag {} is malformed or unsupported",
             field.number
@@ -990,6 +1831,600 @@ mod tests {
     const ORIGIN: i64 = 1_000_000;
     const FFT: i64 = 1_100_000;
     const YAW_COUNTS: i32 = 1_000;
+
+    fn metadata_samples() -> Vec<MotionSample> {
+        (0..=1000)
+            .map(|i| MotionSample {
+                timestamp: Duration::from_millis(i),
+                acceleration: [0.0, 0.0, 1.0],
+                angular_velocity: [0.0, 0.0, i as f64 / 1000.0],
+            })
+            .collect()
+    }
+
+    fn metadata_clocks(origin: i64) -> [FrameClock; 2] {
+        let clock = FrameClock::Decoder {
+            record: 4,
+            first_frame_micros: origin,
+            first_pts_micros: 0,
+            last_pts_micros: 2_000_000,
+            exposures: vec![
+                CameraExposureSample {
+                    timestamp_micros: origin,
+                    shutter_speed: Duration::ZERO,
+                },
+                CameraExposureSample {
+                    timestamp_micros: origin + 2_000_000,
+                    shutter_speed: Duration::ZERO,
+                },
+            ],
+        };
+        [clock.clone(), clock]
+    }
+
+    fn metadata_sample_range(
+        samples: &[MotionSample],
+        start_ms: usize,
+        end_ms: usize,
+        previous: Option<&ChapterMotionMetadata>,
+    ) -> ChapterMotionMetadata {
+        let start = Duration::from_millis(start_ms as u64);
+        let samples = samples[start_ms..=end_ms]
+            .iter()
+            .map(|sample| MotionSample {
+                timestamp: sample.timestamp - start,
+                ..*sample
+            })
+            .collect();
+        ChapterMotionMetadata::from_samples(
+            samples,
+            metadata_clocks(ORIGIN),
+            ORIGIN + start_ms as i64 * 1000,
+            0.0,
+            FusionOptions::default(),
+            metadata_capture_bounds(ORIGIN, start_ms as i64 * 1000, end_ms as i64 * 1000),
+            previous,
+        )
+        .unwrap()
+    }
+
+    fn metadata_capture_bounds(origin: i64, first_pts: i64, last_pts: i64) -> CaptureBounds {
+        CaptureBounds::new(
+            &metadata_clocks(origin),
+            &[vec![first_pts, last_pts], vec![first_pts, last_pts]],
+            origin,
+            0.0,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn missing_shutter_endpoint_starts_new_motion_segment_despite_contiguous_gyro() {
+        let samples = metadata_samples();
+        let mut first = metadata_sample_range(&samples, 0, 300, None);
+        first.capture_bounds.last[0] = None;
+        let second = metadata_sample_range(&samples, 301, 700, Some(&first));
+        assert_ne!(first.segments[0].raw_id, second.segments[0].raw_id);
+        assert_ne!(
+            first.segments[0].info.motion_segment_id,
+            second.segments[0].info.motion_segment_id
+        );
+        assert_eq!(second.samples[0].timestamp, Duration::ZERO);
+        assert_eq!(second.camera_origin_micros, ORIGIN + 301_000);
+    }
+
+    #[test]
+    fn raw_capture_timing_and_source_rows_survive_failed_gravity_and_adjacent_bridge() {
+        let mut samples = metadata_samples();
+        for s in &mut samples {
+            s.acceleration = [0.0, 0.0, 2.0];
+        }
+        let a = metadata_sample_range(&samples, 0, 300, None);
+        let b = metadata_sample_range(&samples, 301, 600, Some(&a));
+        let first = a.capture_timing(0, 300_000).unwrap();
+        let next = b.capture_timing(0, 301_000).unwrap();
+        assert!(a.observation(0, 300_000).is_err());
+        assert!(b.observation(0, 301_000).is_err());
+        assert!(first.imu_segment_id.is_some());
+        assert_eq!(first.imu_segment_id, next.imu_segment_id);
+        assert_eq!(next.imu_query_time_us, (ORIGIN + 301_000).to_string());
+        let (_, physical) = b.source_sample_runs().next().unwrap();
+        assert_eq!(physical.len(), 300);
+        assert_eq!(physical[0].timestamp, Duration::from_millis(1));
+    }
+
+    #[test]
+    fn pose_budget_applies_across_runs_without_losing_raw_timing() {
+        let samples = metadata_samples();
+        let chapter = ChapterMotionMetadata::from_runs(
+            samples[..100].to_vec(),
+            metadata_clocks(ORIGIN),
+            ORIGIN,
+            0.0,
+            FusionOptions {
+                max_pose_count: 50,
+                ..FusionOptions::default()
+            },
+            metadata_capture_bounds(ORIGIN, 0, 99_000),
+            None,
+            vec![50],
+            None,
+            0,
+        )
+        .unwrap();
+        let mut segments = chapter.segments();
+        assert!(segments.next().unwrap().unavailable_reason.is_none());
+        assert!(segments
+            .next()
+            .unwrap()
+            .unavailable_reason
+            .as_deref()
+            .unwrap()
+            .contains("limit"));
+        assert!(chapter
+            .capture_timing(0, 75_000)
+            .unwrap()
+            .imu_segment_id
+            .is_some());
+    }
+
+    #[test]
+    fn overlapping_records_must_contain_every_interior_observation() {
+        let old = metadata_samples();
+        let mut overlapping = old[100..=200].to_vec();
+        overlapping.remove(50);
+        assert!(verify_overlap(&old, ORIGIN, &overlapping, ORIGIN).is_err());
+        assert!(verify_overlap(&old, ORIGIN, &old[100..=200], ORIGIN).is_ok());
+    }
+
+    #[test]
+    fn metadata_gravity_window_survives_short_chapters_and_overlap() {
+        let mut samples = metadata_samples();
+        for (i, sample) in samples.iter_mut().enumerate() {
+            sample.angular_velocity = [0.0; 3];
+            if i > 250 && (i / 10) % 2 == 1 {
+                sample.acceleration[2] = 1.2;
+            }
+        }
+        let whole = metadata_sample_range(&samples, 0, 1000, None);
+        let mut previous = metadata_sample_range(&samples, 0, 300, None);
+        for start_ms in (301..601).step_by(10) {
+            let next = metadata_sample_range(&samples, start_ms, start_ms + 9, Some(&previous));
+            for offset_us in [0, 500, 9000] {
+                let pts = start_ms as i64 * 1000 + offset_us;
+                let actual = next.observation(0, pts).unwrap();
+                let expected = whole.observation(0, pts).unwrap();
+                assert_eq!(actual.motion_segment_id, expected.motion_segment_id);
+                assert_eq!(
+                    actual.gravity_window_samples,
+                    expected.gravity_window_samples
+                );
+                assert_eq!(
+                    actual.gravity_window_accepted_fraction,
+                    expected.gravity_window_accepted_fraction
+                );
+                assert_eq!(
+                    actual.gravity_window_samples,
+                    if offset_us == 500 { 250 } else { 251 }
+                );
+                // With constant up and zero rotation, the magnitude gate alone
+                // gives an independent expectation for accepted measurements.
+                let accepted = samples
+                    .iter()
+                    .filter(|sample| {
+                        let micros = sample.timestamp.as_micros() as i64;
+                        (pts - 250_000..=pts).contains(&micros) && sample.acceleration[2] == 1.0
+                    })
+                    .count();
+                assert_eq!(
+                    actual.gravity_window_accepted_fraction,
+                    accepted as f64 / actual.gravity_window_samples as f64
+                );
+            }
+            assert_eq!(
+                next.samples().len(),
+                11,
+                "history must not extend public samples"
+            );
+            assert!(next.segments[0].gravity_history.len() <= 251);
+            previous = next;
+        }
+
+        // Start well before the previous chapter's tail: retaining only that
+        // tail would omit the preceding window at this continuation point.
+        let mut overlap_previous = metadata_sample_range(&samples, 0, 1000, None);
+        // Only the sensor tail overlaps: the preceding chapter's images end
+        // before the next chapter's first capture at 300 ms.
+        overlap_previous.capture_bounds = metadata_capture_bounds(ORIGIN, 0, 299_000);
+        let overlap = metadata_sample_range(&samples, 300, 700, Some(&overlap_previous));
+        for pts in [300_000, 300_500, 400_000, 700_000] {
+            let actual = overlap.observation(0, pts).unwrap();
+            let expected = whole.observation(0, pts).unwrap();
+            assert_eq!(
+                actual.gravity_window_samples,
+                expected.gravity_window_samples
+            );
+            assert_eq!(
+                actual.gravity_window_accepted_fraction,
+                expected.gravity_window_accepted_fraction
+            );
+        }
+    }
+
+    #[test]
+    fn metadata_gravity_history_resets_after_gap_or_failed_segment() {
+        let samples = metadata_samples();
+        let previous = metadata_sample_range(&samples, 0, 300, None);
+        let after_gap = metadata_sample_range(&samples, 501, 800, Some(&previous));
+        let fresh = after_gap.observation(0, 502_000).unwrap();
+        assert_eq!(fresh.gravity_window_samples, 2);
+        assert_ne!(
+            fresh.motion_segment_id,
+            previous.observation(0, 300_000).unwrap().motion_segment_id
+        );
+        assert!(after_gap.segments[0].gravity_history.is_empty());
+
+        // The short segment after the gap cannot initialize attitude. Even an
+        // adjacent subsequent chapter must start its own support history.
+        let failed = metadata_sample_range(&samples, 501, 510, Some(&previous));
+        assert!(failed.segments[0].attitude.is_none());
+        let restarted = metadata_sample_range(&samples, 511, 800, Some(&failed));
+        let fresh = restarted.observation(0, 511_000).unwrap();
+        assert_eq!(fresh.gravity_window_samples, 2);
+        assert!(restarted.segments[0].gravity_history.is_empty());
+
+        // Nor may a later gap inside a chapter reuse that chapter's carried
+        // history from its first, successfully continued segment.
+        let mut with_gap = samples[301..=800].to_vec();
+        with_gap.retain(|sample| {
+            sample.timestamp <= Duration::from_millis(350)
+                || sample.timestamp >= Duration::from_millis(501)
+        });
+        for sample in &mut with_gap {
+            sample.timestamp -= Duration::from_millis(301);
+        }
+        let separated = ChapterMotionMetadata::from_samples(
+            with_gap,
+            metadata_clocks(ORIGIN),
+            ORIGIN + 301_000,
+            0.0,
+            FusionOptions::default(),
+            metadata_capture_bounds(ORIGIN, 301_000, 800_000),
+            Some(&previous),
+        )
+        .unwrap();
+        assert!(!separated.segments[0].gravity_history.is_empty());
+        assert!(separated.segments[1].gravity_history.is_empty());
+        assert_eq!(
+            separated
+                .observation(0, 502_000)
+                .unwrap()
+                .gravity_window_samples,
+            2
+        );
+    }
+
+    #[test]
+    fn metadata_keeps_good_frames_around_gap_and_interpolates_capture() {
+        let mut samples = metadata_samples();
+        samples.retain(|s| {
+            s.timestamp <= Duration::from_millis(300) || s.timestamp >= Duration::from_millis(600)
+        });
+        assert!(
+            AttitudeTrack::new(&samples, FusionOptions::default()).is_err(),
+            "renderer must remain strict"
+        );
+        let motion = ChapterMotionMetadata::from_samples(
+            samples,
+            metadata_clocks(ORIGIN),
+            ORIGIN,
+            0.0,
+            FusionOptions::default(),
+            metadata_capture_bounds(ORIGIN, 100_500, 1_100_000),
+            None,
+        )
+        .unwrap();
+        let early = motion.observation(0, 100_500).unwrap();
+        let late = motion.observation(0, 800_000).unwrap();
+        assert!((early.angular_velocity_body_rad_s[2] - 0.1005).abs() < 1e-12);
+        assert_ne!(early.motion_segment_id, late.motion_segment_id);
+        assert_eq!(motion.segments().count(), 2);
+        assert!(motion.observation(0, 450_000).is_err());
+        assert!(
+            motion.observation(0, 1_100_000).is_err(),
+            "uncovered tail is frame-local"
+        );
+    }
+
+    #[test]
+    fn metadata_local_initialization_failure_does_not_discard_later_segment() {
+        let mut samples = metadata_samples();
+        samples.retain(|s| {
+            s.timestamp < Duration::from_millis(10) || s.timestamp >= Duration::from_millis(600)
+        });
+        let motion = ChapterMotionMetadata::from_samples(
+            samples,
+            metadata_clocks(ORIGIN),
+            ORIGIN,
+            0.0,
+            FusionOptions::default(),
+            metadata_capture_bounds(ORIGIN, 5_000, 800_000),
+            None,
+        )
+        .unwrap();
+        assert!(motion
+            .segments()
+            .next()
+            .unwrap()
+            .unavailable_reason
+            .is_some());
+        assert!(motion.observation(0, 5_000).is_err());
+        assert!(motion.observation(0, 800_000).is_ok());
+    }
+
+    #[test]
+    fn metadata_continues_overlap_and_adjacent_chapters_but_not_gaps() {
+        let samples = metadata_samples();
+        let previous = ChapterMotionMetadata::from_samples(
+            samples.clone(),
+            metadata_clocks(ORIGIN),
+            ORIGIN,
+            0.0,
+            FusionOptions::default(),
+            metadata_capture_bounds(ORIGIN, 0, 799_000),
+            None,
+        )
+        .unwrap();
+        let prior = previous.observation(0, 799_000).unwrap();
+        for offset_ms in [800, 1001, 1200] {
+            let origin = ORIGIN + offset_ms * 1000;
+            let mut next = samples.clone();
+            for sample in &mut next {
+                sample.angular_velocity[2] += offset_ms as f64 / 1000.0;
+            }
+            // Copy overlap byte-for-byte, as encoded normalized records do.
+            for (i, sample) in next.iter_mut().enumerate() {
+                if let Some(old) = samples.get(i + offset_ms as usize) {
+                    sample.angular_velocity = old.angular_velocity;
+                }
+            }
+            let motion = ChapterMotionMetadata::from_samples(
+                next,
+                metadata_clocks(origin),
+                origin,
+                0.0,
+                FusionOptions::default(),
+                metadata_capture_bounds(origin, 0, 1_000_000),
+                Some(&previous),
+            )
+            .unwrap();
+            assert_eq!(motion.capture_bounds.origin_micros, origin);
+            assert_eq!(motion.capture_bounds.first, [Some(0.0); 2]);
+            if offset_ms == 1001 {
+                assert_eq!(motion.camera_origin_micros, ORIGIN + 1_000_000);
+                assert_eq!(motion.samples()[0].timestamp, Duration::ZERO);
+            }
+            let observation = motion.observation(0, 100_000).unwrap();
+            assert_eq!(
+                observation.imu_query_time_us,
+                (origin + 100_000).to_string()
+            );
+            assert_eq!(
+                observation.motion_segment_id == prior.motion_segment_id,
+                offset_ms != 1200
+            );
+            if offset_ms == 800 {
+                let expected = previous.observation(0, 900_000).unwrap();
+                for (a, b) in observation
+                    .body_to_world_quaternion_wxyz
+                    .iter()
+                    .zip(expected.body_to_world_quaternion_wxyz)
+                {
+                    assert!((a - b).abs() < 1e-9);
+                }
+            }
+        }
+        let mut conflict = samples.clone();
+        conflict[0].acceleration[0] = 0.1;
+        assert!(ChapterMotionMetadata::from_samples(
+            conflict,
+            metadata_clocks(ORIGIN),
+            ORIGIN,
+            0.0,
+            FusionOptions::default(),
+            metadata_capture_bounds(ORIGIN, 800_000, 1_000_000),
+            Some(&previous)
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn metadata_capture_clocks_advance_for_both_mapped_lenses() {
+        for origin in [ORIGIN, (1_i64 << 53) - 2_000_000] {
+            for exposure_mapping in [false, true] {
+                for reverse in [false, true] {
+                    let prepare = |delay: i64,
+                                   single: bool,
+                                   previous: Option<&ChapterMotionMetadata>|
+                     -> Result<ChapterMotionMetadata> {
+                        let mut metadata = metadata();
+                        metadata.first_frame_timestamp = Some(origin + 100_000 + delay);
+                        metadata.reverse_video_track_order = Some(reverse);
+                        let exposure = |offset, shutter| CameraExposureSample {
+                            timestamp_micros: origin + offset + delay,
+                            shutter_speed: Duration::from_micros(shutter),
+                        };
+                        let mut presentation = if single {
+                            vec![vec![7_000], vec![9_000]]
+                        } else {
+                            vec![vec![10_000, 60_000], vec![10_000, 70_000, 150_000]]
+                        };
+                        let clocks = build_frame_clocks(
+                            &metadata,
+                            vec![exposure(100_000, 10_001), exposure(150_000, 10_001)],
+                            Some(vec![
+                                exposure(100_000, 20_001),
+                                exposure(160_000, 20_001),
+                                exposure(240_000, 20_001),
+                            ]),
+                            &mut presentation,
+                            exposure_mapping,
+                            reverse,
+                        )?;
+                        let bounds = CaptureBounds::new(&clocks, &presentation, origin, 2_000.0)?;
+                        if !single {
+                            assert_eq!(
+                                bounds.last,
+                                if reverse {
+                                    [Some(231_999.5), Some(146_999.5)]
+                                } else {
+                                    [Some(146_999.5), Some(231_999.5)]
+                                }
+                            );
+                        }
+                        ChapterMotionMetadata::from_samples(
+                            metadata_samples(),
+                            clocks,
+                            origin,
+                            2_000.0,
+                            FusionOptions::default(),
+                            bounds,
+                            previous,
+                        )
+                    };
+                    let previous = prepare(0, false, None).unwrap();
+                    let continued = prepare(200_000, true, Some(&previous)).unwrap();
+                    assert_eq!(
+                        continued.segments[0].info.motion_segment_id,
+                        previous.segments[0].info.motion_segment_id
+                    );
+                    assert!(prepare(0, false, Some(&previous)).is_err());
+                    // Primary captures advance, but the secondary capture is
+                    // first before and then exactly at its preceding final center.
+                    for delay in [120_000, 140_000] {
+                        let error = prepare(delay, true, Some(&previous)).err().unwrap();
+                        let lens = usize::from(!reverse);
+                        assert!(error
+                            .to_string()
+                            .contains(&format!("lens {lens} chapter capture clock")));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn metadata_initialization_uses_preroll_and_preserves_short_start_coverage() {
+        for first_capture in [-10_000, 0, 10_000, 800_000] {
+            let stable_ms = if first_capture == 800_000 { 300 } else { 120 };
+            let mut samples = metadata_samples();
+            for sample in &mut samples {
+                sample.angular_velocity = [0.0; 3];
+                sample.acceleration[2] = if sample.timestamp < Duration::from_millis(stable_ms) {
+                    2.0
+                } else {
+                    1.0
+                };
+            }
+            let clocks = metadata_clocks(ORIGIN + first_capture);
+            // Bounds can extend beyond IMU coverage. Only an observation in the
+            // uncovered head or tail should fail, not chapter preparation.
+            let bounds = CaptureBounds::new(
+                &clocks,
+                &[vec![0, 1_200_000], vec![0, 1_200_000]],
+                ORIGIN,
+                0.0,
+            )
+            .unwrap();
+            let motion = ChapterMotionMetadata::from_samples(
+                samples,
+                clocks,
+                ORIGIN,
+                0.0,
+                FusionOptions::default(),
+                bounds,
+                None,
+            )
+            .unwrap();
+            let diagnostics = motion.segments[0].attitude.as_ref().unwrap().diagnostics();
+            assert!(diagnostics.initialization_start >= Duration::from_millis(stable_ms));
+            let window_ms = if first_capture == 800_000 { 800 } else { 250 };
+            assert!(diagnostics.initialization_end <= Duration::from_millis(window_ms));
+            if first_capture < 0 {
+                assert!(motion.observation(0, 0).is_err());
+            } else if first_capture < 250_000 {
+                assert!(motion.observation(0, 0).unwrap().acceleration_norm_error_g > 0.15);
+            }
+            let late = motion.observation(0, 900_000 - first_capture).unwrap();
+            assert_eq!(late.up_body, [0.0, 0.0, 1.0]);
+            assert_eq!(late.gravity_window_accepted_fraction, 1.0);
+            assert!(late.gravity_window_samples >= 20);
+            assert!(motion.observation(0, 1_200_000).is_err());
+        }
+    }
+
+    #[test]
+    fn metadata_initialization_retains_quality_gates_and_two_second_bound() {
+        for (stable_ms, first_capture) in [(None, 800_000), (Some(2_100), 2_800_000)] {
+            let samples = (0..=3000)
+                .map(|ms| MotionSample {
+                    timestamp: Duration::from_millis(ms),
+                    acceleration: [
+                        0.0,
+                        0.0,
+                        if stable_ms.is_some_and(|start| ms >= start) {
+                            1.0
+                        } else {
+                            2.0
+                        },
+                    ],
+                    angular_velocity: [0.0; 3],
+                })
+                .collect();
+            let clocks = metadata_clocks(ORIGIN + first_capture);
+            let bounds = CaptureBounds::new(&clocks, &[vec![0], vec![0]], ORIGIN, 0.0).unwrap();
+            let motion = ChapterMotionMetadata::from_samples(
+                samples,
+                clocks,
+                ORIGIN,
+                0.0,
+                FusionOptions::default(),
+                bounds,
+                None,
+            )
+            .unwrap();
+            assert!(motion.segments[0].info.unavailable_reason.is_some());
+            assert!(motion.observation(0, 0).is_err());
+            assert_eq!(motion.samples().len(), 3001);
+        }
+    }
+
+    #[test]
+    fn metadata_preroll_does_not_extend_later_gap_initialization() {
+        let mut samples = metadata_samples();
+        samples.retain(|s| {
+            s.timestamp <= Duration::from_millis(100) || s.timestamp >= Duration::from_millis(600)
+        });
+        for sample in &mut samples {
+            if (Duration::from_millis(600)..Duration::from_millis(900)).contains(&sample.timestamp)
+            {
+                sample.acceleration[2] = 2.0;
+            }
+        }
+        let motion = ChapterMotionMetadata::from_samples(
+            samples,
+            metadata_clocks(ORIGIN),
+            ORIGIN,
+            0.0,
+            FusionOptions::default(),
+            metadata_capture_bounds(ORIGIN, 800_000, 1_000_000),
+            None,
+        )
+        .unwrap();
+        assert!(motion.segments[0].info.unavailable_reason.is_none());
+        assert!(motion.segments[1].info.unavailable_reason.is_some());
+        assert!(motion.observation(0, 950_000).is_err());
+    }
 
     fn metadata() -> InsvMetadata {
         InsvMetadata {
@@ -1420,6 +2855,49 @@ mod tests {
                     policy == RollingShutterCorrection::Auto
                 );
             }
+        }
+    }
+
+    #[test]
+    fn scoped_renderer_requires_shutter_coverage_only_for_selected_decoder_frames() {
+        let mut metadata = metadata();
+        metadata.camera_name = Some("Insta360 X4".into());
+        metadata.video_pts_map_type = Some(VideoPtsMapType::DecoderWithFirstFrameTimestamp);
+        let config = StitchConfig {
+            stabilization: Stabilization::DirectionLock,
+            rolling_shutter: RollingShutterCorrection::Off,
+            ..StitchConfig::default()
+        };
+        let prepare = |range, shutter: Vec<_>, last_pts| {
+            FileStabilizer::from_payloads_scoped(
+                CameraMotionProfile::from_metadata(&metadata).unwrap(),
+                &metadata,
+                &config,
+                &gyro(),
+                shutter,
+                None,
+                vec![vec![0, 33_333, 66_667, last_pts]; 2],
+                None,
+                range,
+            )
+        };
+        let early = Duration::from_micros(33_333);
+        let later = Duration::from_micros(66_667);
+        for (shutter, last_pts) in [
+            (exposures(0), 200_000),
+            (exposures(0)[2..].to_vec(), 100_000),
+        ] {
+            let inside = prepare(Some((early, later)), shutter.clone(), last_pts).unwrap();
+            let seek = prepare(Some((later, later)), shutter.clone(), last_pts).unwrap();
+            assert_eq!(
+                inside.frame_motion(66_667).unwrap().correction(),
+                seek.frame_motion(66_667).unwrap().correction()
+            );
+            assert!(prepare(None, shutter, last_pts)
+                .err()
+                .unwrap()
+                .to_string()
+                .contains("outside exposure coverage"));
         }
     }
 

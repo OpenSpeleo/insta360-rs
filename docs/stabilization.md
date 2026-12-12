@@ -103,11 +103,16 @@ still or video interval can use a continuous run whose camera timestamps cover
 every requested exposure. Preparation keeps each original 20-byte observation in
 order, splits at saturated samples, invalid timestamps and gaps exceeding the
 fusion limit, and requires one covering run. A second multi-sample run that
-overlaps any part of the request makes the result ambiguous. A run following
-damage establishes its own heading and reports that fact. Seeking elsewhere in
-the same run preserves the heading. An interval across a break fails. Correction
-never extrapolates a pose beyond the retained run. Large reads and attitude
-storage retain the existing per-chapter limits.
+overlaps any part of the request makes the result ambiguous. A lone row can
+contradict a measurement at the same recorded tick. A lone off-grid timestamp
+does not establish a second interpolation interval. The X4 recording contains
+such a row in its damaged section, 105 µs before a sample in the run qualified
+by the independent image rotations. Per-frame metadata takes a more conservative
+approach: it splits raw runs on either side of any contested tick. A run
+following damage establishes its own heading and reports that fact. Seeking
+elsewhere in the same run preserves the heading. An interval across a break
+fails. Correction never extrapolates a pose beyond the retained run. Large reads
+and attitude storage retain the existing per-chapter limits.
 
 X4 first tries its pre-roll, or the ordinary initial window after a break. Only
 when it has no coherent gravity interval does the search extend into up to four
@@ -209,6 +214,31 @@ Rejected gravity observations leave gyro propagation active. Invalid timestamps,
 excessive gaps, possible saturation, unqualified initial gravity, and allocation
 limits fail explicitly. Pose lookup does not extrapolate outside telemetry
 coverage.
+
+Renderer and metadata preparation share mapped per-lens capture bounds and the
+two-second limit on first-capture pre-roll used for gravity initialization. Both
+reorder exposure clocks together with presentation timestamps when lens tracks
+are reversed, and require each chapter's first capture center to follow the
+preceding chapter's last center for both lenses. This check does not depend on
+complete IMU coverage. Capture bounds retain their integer camera origin even
+when an adjacent telemetry sample is prepended on an earlier sample origin.
+
+A scoped X4 renderer checks shutter coverage at the selected video frames and
+uses the original chapter clock for gravity pre-roll. If the first shutter is
+missing, it uses the same default gravity search across seeks. For decoder-clock
+metadata, queries outside the video interval or shutter coverage fail, while
+covered frames and source IMU remain available. A chapter boundary with a
+missing capture endpoint starts an independent motion segment.
+
+Metadata preparation additionally retains its default 250 ms initialization
+search when first-capture pre-roll is shorter or absent. This preserves later
+usable observations when initial frames precede telemetry or a brief startup
+disturbance prevents their gravity qualification. Longer available pre-roll
+allows initialization after startup disturbances beyond 250 ms, with unchanged
+quality gates. Only the first independent segment uses this policy; later
+segments separated by telemetry gaps use the ordinary initialization window. X4
+may extend initialization within the same run under its measured motion policy.
+Rendering requires complete coverage of the selected interval.
 
 Residual stationary gyro-bias estimation is optional and disabled by default. It
 requires a strictly qualified still interval. Slow constant yaw and yaw bias are

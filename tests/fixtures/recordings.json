@@ -248,6 +248,11 @@
         "color_transfer": "bt709",
         "color_range": "full",
         "readout_ms": 8.956889152526855,
+        "metadata_capture": {
+          "ordinal": 303,
+          "exposure_us": [12463125, 12463125],
+          "record_ids": [4, 4]
+        },
         "capture_values": {
           "dimension": [
             2880,
@@ -340,6 +345,7 @@
           "lfs_x4_guard_preserves_smooth_sky_across_both_seams",
           "lfs_x4_archive_maps_healthy_sensor_rows_and_retains_damage",
           "lfs_x4_exposure_archive_uses_sample_table_anchor_and_preserves_outside_rows",
+          "lfs_recording_metadata_observations",
           "lfs_x4_motion_preserves_discontinuities_and_matches_image_rotations",
           "lfs_x4_altered_track_matrix_omits_auto_and_rejects_required_readout",
           "lfs_x4_readout_matches_held_out_image_rays_in_both_native_tracks"
@@ -640,6 +646,11 @@
         "color_transfer": "bt709",
         "color_range": "full",
         "readout_ms": 21.244001388549805,
+        "metadata_capture": {
+          "ordinal": 2,
+          "exposure_us": [42914846, 42914846],
+          "record_ids": [4, 4]
+        },
         "capture_values": {
           "dimension": [
             3840,
@@ -708,6 +719,7 @@
       },
       "reference_tests": {
         "media": [
+          "lfs_recording_metadata_observations",
           "lfs_x5_stabilization_uses_independent_native_frame_times"
         ]
       }
@@ -996,6 +1008,11 @@
         "color_transfer": "bt709",
         "color_range": "limited",
         "readout_ms": 19.52,
+        "metadata_capture": {
+          "ordinal": 2,
+          "exposure_us": [10381200, 10381107],
+          "record_ids": [12, 4]
+        },
         "capture_values": {
           "dimension": [
             1920,
@@ -1078,6 +1095,7 @@
       },
       "reference_tests": {
         "media": [
+          "lfs_recording_metadata_observations",
           "lfs_x6_gravity_axes_and_capture_times_match_both_native_fisheyes",
           "lfs_x6_readout_matches_held_out_image_rays_in_both_native_tracks"
         ]

@@ -33,6 +33,17 @@ pub struct FramePair {
     pub b_time_base: ffmpeg::Rational,
 }
 
+/// Decoder-owned source location for one lens of a native frame pair.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FrameSource {
+    /// Index in the chapter's ordered input paths.
+    pub input_index: usize,
+    /// Actual container stream index within that input (not a video ordinal).
+    pub stream_index: usize,
+    /// Packed-source pixel rectangle `[x, y, width, height]`, or the full stream.
+    pub crop: Option<[u32; 4]>,
+}
+
 /// Stable native identity for saving the exact pair currently displayed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FramePairIdentity {
@@ -70,6 +81,28 @@ pub struct PairedReader {
 }
 
 impl PairedReader {
+    /// Returns actual decoder provenance for a pair from the current chapter.
+    /// Call before advancing into another chapter. Pair identity is unchanged.
+    pub fn frame_sources(&self, pair: &FramePair) -> Result<[FrameSource; 2]> {
+        if pair.chapter_index != self.chapter_index {
+            return Err(invalid("frame provenance belongs to a different chapter"));
+        }
+        let current = self
+            .current
+            .as_ref()
+            .ok_or_else(|| invalid("frame provenance has no active decoder"))?;
+        Ok(std::array::from_fn(|camera| {
+            let decoder = current.camera_decoder(camera);
+            FrameSource {
+                input_index: decoder.input,
+                stream_index: decoder.index,
+                crop: current
+                    .packed
+                    .map(|(width, height)| [camera as u32 * (width / 2), 0, width / 2, height]),
+            }
+        }))
+    }
+
     /// Seeks in recording time, retaining decoder preroll but excluding it from output.
     /// A/B identity comes from declared track order, validated `_00_`/`_10_`
     /// filenames, or the calibrated left/right halves of a proven packed layout.

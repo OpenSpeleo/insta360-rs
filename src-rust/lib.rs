@@ -53,7 +53,7 @@ pub use motion::{
     ReadoutDirection, ReadoutPoseTable, Stabilizer,
 };
 #[cfg(feature = "media")]
-pub use paired::{FramePair, FramePairIdentity, PairedReader};
+pub use paired::{FramePair, FramePairIdentity, FrameSource, PairedReader};
 pub use sequence::{RecordingChapter, RecordingSequence};
 pub use stitch::{CpuStitcher, LensFrame, PanoramaFrame, StitchEngine};
 #[cfg(feature = "media")]

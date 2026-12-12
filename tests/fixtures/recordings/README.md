@@ -8,6 +8,12 @@ the SDK root to fetch the recordings and verify their sizes and hashes.
 python3 scripts/ci/hydrate-lfs.py
 ```
 
+The `sdk.metadata_capture` reference pairs an original video ordinal with the
+two physical lens exposure timestamps in microseconds. These observations use
+the original little-endian timestamp and shutter rows in records 4 and 12, the
+frame-table anchor, and the capture's lens ordering. X4 and X5 share the primary
+exposure table. X6 lens A uses record 12 and lens B uses record 4.
+
 ## Register a recording
 
 Add the LFS file and one entry in the [corpus catalog](../recordings.json). Use

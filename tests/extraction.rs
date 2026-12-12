@@ -86,6 +86,10 @@ fn fixture_with_records(path: &Path, records: &[(u8, u8, Vec<u8>)]) -> Option<Ve
         String::from_utf8_lossy(&result.stderr)
     );
 
+    Some(append_records(path, records))
+}
+
+fn append_records(path: &Path, records: &[(u8, u8, Vec<u8>)]) -> Vec<u8> {
     let mut payload = Vec::new();
     // Real indexed tails reserve all-zero slots for absent record IDs.
     let mut directory = vec![0; 10];
@@ -115,7 +119,134 @@ fn fixture_with_records(path: &Path, records: &[(u8, u8, Vec<u8>)]) -> Option<Ve
         .expect("append tail")
         .write_all(&tail)
         .expect("write tail");
-    Some(tail)
+    tail
+}
+
+fn split_file_sequence(
+    directory: &Path,
+    gyro_range: Option<u64>,
+    configure: impl Fn(&mut [(u8, u8, Vec<u8>)]),
+) -> RecordingSequence {
+    let a = directory.join("VID_fixture_00_001.insv");
+    let b = directory.join("VID_fixture_10_001.insv");
+    let generated = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=size=48x48:rate=20",
+            "-frames:v",
+            "3",
+            "-c:v",
+            "mpeg4",
+            "-f",
+            "mp4",
+        ])
+        .arg(&a)
+        .output()
+        .unwrap();
+    assert!(
+        generated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&generated.stderr)
+    );
+    fs::copy(&a, &b).unwrap();
+    for (file, origin) in [(&a, 1_000_000), (&b, 2_000_000)] {
+        let mut records = telemetry_records("Insta360 X5", origin, 0, 1, gyro_range);
+        configure(&mut records);
+        let metadata = &mut records[0].2;
+        protobuf_integer(metadata, 130, 1); // Unrotated.
+        protobuf_integer(metadata, 131, 2); // Dual stream files.
+        protobuf_varint(metadata, 25 * 8 + 1);
+        metadata.extend(10.0_f64.to_le_bytes()); // 10 ms readout.
+        protobuf_varint(metadata, 27 * 8 + 2);
+        metadata.extend([8, 8, 48, 16, 48, 24, 48, 32, 48]); // Full 48 × 48 crop.
+        append_records(file, &records);
+    }
+    RecordingSequence::single(InputSet::new(vec![b, a]).unwrap()).unwrap()
+}
+
+#[test]
+fn split_file_metadata_never_assigns_the_primary_clock_to_the_companion_lens() {
+    use insta360_rs::media::ChapterMotionMetadata;
+    let dir = tempdir().unwrap();
+    let sequence = split_file_sequence(dir.path(), Some(2_000), |_| {});
+    let chapter = ChapterMotionMetadata::open(&sequence.chapters[0], None).unwrap();
+    let primary = chapter.capture_timing(0, 50_000).unwrap();
+    assert_eq!(primary.exposure_timestamp_us, "1050000");
+    assert_eq!(primary.exposure_input_index, 0);
+    assert_eq!(primary.exposure_record_id, 4);
+    assert!(!primary.shared_primary_exposure);
+    assert!(primary.imu_segment_id.is_some());
+    assert!(chapter
+        .source_sample_runs()
+        .any(|(_, samples)| !samples.is_empty()));
+    for error in [
+        chapter.capture_timing(1, 50_000).unwrap_err(),
+        chapter.observation(1, 50_000).unwrap_err(),
+    ] {
+        assert!(
+            matches!(error, insta360_rs::Error::MissingCapability(ref reason) if reason.contains("companion"))
+        );
+    }
+    assert_eq!(
+        chapter.readout_for_lens(0),
+        Some((insta360_rs::ReadoutDirection::TopToBottom, 0.010))
+    );
+    assert!(chapter.readout_for_lens(1).is_none());
+    assert!(chapter.readout().is_none());
+
+    // Shutter telemetry spans -20 ms to +150 ms, while decoded video spans 0..100 ms.
+    for pts in [-1, 100_001] {
+        assert!(chapter.capture_timing(0, pts).is_err());
+        assert!(chapter.observation(0, pts).is_err());
+    }
+}
+
+#[test]
+fn unusable_imu_calibration_preserves_independent_exposure_timing() {
+    use insta360_rs::media::ChapterMotionMetadata;
+    for (range, malformed_factory, expected_error) in [
+        (None, false, "ranges are missing"),
+        (Some(0), false, "IMU range metadata"),
+        (Some(2_000), true, "calibration layout"),
+    ] {
+        let dir = tempdir().unwrap();
+        let sequence = split_file_sequence(dir.path(), range, |records| {
+            if malformed_factory {
+                let metadata = &mut records[0].2;
+                protobuf_varint(metadata, 31 * 8 + 2);
+                metadata.extend([1, 0]); // A one-byte factory calibration.
+            }
+        });
+        let chapter = ChapterMotionMetadata::open(&sequence.chapters[0], None).unwrap();
+        assert!(chapter.source_error().unwrap().contains(expected_error));
+        assert!(chapter.samples().is_empty());
+        let timing = chapter.capture_timing(0, 50_000).unwrap();
+        assert_eq!(timing.exposure_timestamp_us, "1050000");
+        assert_eq!(timing.exposure_duration_s, 0.01);
+        assert_eq!(timing.exposure_record_id, 4);
+        assert!(timing.imu_segment_id.is_none());
+    }
+}
+
+#[test]
+fn incomplete_decoder_shutters_preserve_covered_frames_and_source_imu() {
+    use insta360_rs::media::ChapterMotionMetadata;
+    let dir = tempdir().unwrap();
+    let sequence = split_file_sequence(dir.path(), Some(2_000), |records| {
+        let shutter = &mut records.iter_mut().find(|r| r.0 == 4).unwrap().2;
+        shutter.truncate(2 * 16); // Last shutter at +50 ms, final picture at +100 ms.
+    });
+    let chapter = ChapterMotionMetadata::open(&sequence.chapters[0], None).unwrap();
+    assert!(chapter.source_coverage_complete());
+    let timing = chapter.capture_timing(0, 50_000).unwrap();
+    assert_eq!(timing.exposure_timestamp_us, "1050000");
+    assert!(timing.imu_segment_id.is_some());
+    assert!(chapter.capture_timing(0, 100_000).is_err());
 }
 
 fn protobuf_varint(output: &mut Vec<u8>, mut value: u64) {
@@ -131,18 +262,28 @@ fn protobuf_integer(output: &mut Vec<u8>, tag: u32, value: u64) {
     protobuf_varint(output, value);
 }
 
-fn telemetry_records(epoch_micros: i64, blend_angle: u64, mapping: u64) -> Vec<(u8, u8, Vec<u8>)> {
-    let mut metadata = b"\x12\x0eUnknown Camera".to_vec();
+fn telemetry_records(
+    camera: &str,
+    epoch_micros: i64,
+    blend_angle: u64,
+    mapping: u64,
+    gyro_range: Option<u64>,
+) -> Vec<(u8, u8, Vec<u8>)> {
+    let mut metadata = vec![0x12];
+    protobuf_varint(&mut metadata, camera.len() as u64);
+    metadata.extend(camera.as_bytes());
     protobuf_integer(&mut metadata, 24, epoch_micros as u64);
     protobuf_integer(&mut metadata, 29, 0);
     protobuf_integer(&mut metadata, 62, 1);
     protobuf_integer(&mut metadata, 64, mapping);
     protobuf_integer(&mut metadata, 128, blend_angle);
-    // 32 g and 2000 degrees/s; no camera calibration is needed for extraction.
-    let range = [8, 32, 16, 0xd0, 0x0f];
-    protobuf_varint(&mut metadata, 65 * 8 + 2);
-    protobuf_varint(&mut metadata, range.len() as u64);
-    metadata.extend(range);
+    if let Some(gyro_range) = gyro_range {
+        let mut range = vec![8, 32]; // Accelerometer full-scale, g.
+        protobuf_integer(&mut range, 2, gyro_range);
+        protobuf_varint(&mut metadata, 65 * 8 + 2);
+        protobuf_varint(&mut metadata, range.len() as u64);
+        metadata.extend(range);
+    }
     let mut motion = Vec::new();
     let mut exposure = Vec::new();
     for delta in [-20_000_i64, 50_000, 150_000] {
@@ -627,8 +768,8 @@ fn sequence_metadata_and_telemetry_share_the_continuous_video_timeline() {
     let first = temp.path().join("first.insv");
     let second = temp.path().join("second.insv");
     let originals = [
-        telemetry_records(1_000_000, 10, 1),
-        telemetry_records(9_000_000, 20, 1),
+        telemetry_records("Unknown Camera", 1_000_000, 10, 1, Some(2_000)),
+        telemetry_records("Unknown Camera", 9_000_000, 20, 1, Some(2_000)),
     ];
     let Some(first_tail) = fixture_with_records(&first, &originals[0]) else {
         return;
@@ -830,7 +971,7 @@ fn lfs_x4_archive_maps_healthy_sensor_rows_and_retains_damage() {
 fn unsupported_metadata_clock_mapping_preserves_consolidated_original_records() {
     let temp = tempdir().expect("tempdir");
     let source = temp.path().join("source.insv");
-    let originals = telemetry_records(1_000_000, 10, 99);
+    let originals = telemetry_records("Unknown Camera", 1_000_000, 10, 99, Some(2_000));
     let Some(tail) = fixture_with_records(&source, &originals) else {
         return;
     };

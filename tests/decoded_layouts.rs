@@ -15,8 +15,8 @@ use std::time::Duration;
 use insta360_rs::media::Exporter;
 use insta360_rs::paired::{PairedPreviewReader, PreviewAcceleration};
 use insta360_rs::{
-    AudioPolicy, EquirectangularProjection, FrameSelection, ImageExportOptions, InputSet,
-    MediaAcceleration, PairedReader, ProcessingBackend, RecordingSequence,
+    AudioPolicy, EquirectangularProjection, FrameSelection, FrameSource, ImageExportOptions,
+    InputSet, MediaAcceleration, PairedReader, ProcessingBackend, RecordingSequence,
     RollingShutterCorrection, Stabilization, StitchConfig, VideoExportOptions,
 };
 
@@ -274,6 +274,25 @@ fn legacy_and_packed_pairs_keep_native_identity_nonzero_origins_and_repeated_see
         let mut identities = Vec::new();
         while let Some(pair) = serial.next_pair(&cancel).unwrap() {
             assert_lens_colors(&pair);
+            let sources = serial.frame_sources(&pair).unwrap();
+            assert_eq!(sources[0].input_index, 0);
+            assert_eq!(sources[0].stream_index, 0);
+            assert_eq!(
+                sources[1].input_index,
+                usize::from(matches!(layout, Layout::Legacy))
+            );
+            assert_eq!(
+                sources[1].stream_index,
+                usize::from(matches!(layout, Layout::Tracks))
+            );
+            assert_eq!(
+                sources[0].crop,
+                matches!(layout, Layout::Packed).then_some([0, 0, 64, 64])
+            );
+            assert_eq!(
+                sources[1].crop,
+                matches!(layout, Layout::Packed).then_some([64, 0, 64, 64])
+            );
             assert_eq!(
                 pair.timestamp_micros,
                 (identities.len() as f64 * 1_000_000.0 / 12.0).round() as i64
@@ -308,6 +327,96 @@ fn legacy_and_packed_pairs_keep_native_identity_nonzero_origins_and_repeated_see
                 Err(insta360_rs::Error::Cancelled)
             ));
             cancel.store(false, Ordering::Relaxed);
+        }
+    }
+}
+
+#[test]
+fn decoder_provenance_uses_actual_stream_indexes_with_audio_first() {
+    for layout in [Layout::Tracks, Layout::Legacy, Layout::Packed] {
+        let directory = tempfile::tempdir().unwrap();
+        let inputs = fixture(
+            directory.path(),
+            "Insta360 ONE X2",
+            41,
+            3,
+            layout,
+            4,
+            "0",
+            true,
+        );
+        // Reorder the actual container streams independently of the metadata's
+        // video ordinal. Both legacy inputs now have audio 0 and video 1.
+        for path in inputs.paths() {
+            let remux = directory.path().join("audio-first.mp4");
+            run(Command::new("ffmpeg")
+                .args(["-v", "error", "-nostdin", "-i"])
+                .arg(path)
+                .args(["-map", "0:a", "-map", "0:v", "-c", "copy", "-f", "mp4"])
+                .arg(&remux));
+            OpenOptions::new()
+                .append(true)
+                .open(&remux)
+                .unwrap()
+                .write_all(&trailer("Insta360 ONE X2", 41, 3, layout))
+                .unwrap();
+            fs::rename(remux, path).unwrap();
+        }
+        let mut sequence = RecordingSequence::single(inputs).unwrap();
+        for reverse in [false, true] {
+            if reverse && !matches!(layout, Layout::Tracks) {
+                continue;
+            }
+            if matches!(layout, Layout::Tracks) {
+                sequence.chapters[0]
+                    .inspection
+                    .metadata
+                    .reverse_video_track_order = Some(reverse);
+            }
+            let mut reader = PairedReader::open(&sequence, Duration::ZERO).unwrap();
+            let mut pair = reader.next_pair(&AtomicBool::new(false)).unwrap().unwrap();
+            let actual = reader.frame_sources(&pair).unwrap();
+            let expected = match layout {
+                Layout::Tracks => [
+                    FrameSource {
+                        input_index: 0,
+                        stream_index: if reverse { 2 } else { 1 },
+                        crop: None,
+                    },
+                    FrameSource {
+                        input_index: 0,
+                        stream_index: if reverse { 1 } else { 2 },
+                        crop: None,
+                    },
+                ],
+                Layout::Legacy => [
+                    FrameSource {
+                        input_index: 0,
+                        stream_index: 1,
+                        crop: None,
+                    },
+                    FrameSource {
+                        input_index: 1,
+                        stream_index: 1,
+                        crop: None,
+                    },
+                ],
+                Layout::Packed => [
+                    FrameSource {
+                        input_index: 0,
+                        stream_index: 1,
+                        crop: Some([0, 0, 64, 64]),
+                    },
+                    FrameSource {
+                        input_index: 0,
+                        stream_index: 1,
+                        crop: Some([64, 0, 64, 64]),
+                    },
+                ],
+            };
+            assert_eq!(actual, expected, "{layout:?}, reverse={reverse}");
+            pair.chapter_index += 1;
+            assert!(reader.frame_sources(&pair).is_err());
         }
     }
 }

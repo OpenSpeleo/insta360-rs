@@ -933,7 +933,7 @@ fn overlap_alpha(angle: f64, belt: f64) -> f64 {
     (distance_from_seam / belt + 0.5).clamp(0.0, 1.0)
 }
 
-fn calibration_to_source_dimensions(
+pub(crate) fn calibration_to_source_dimensions(
     frame_dimensions: (u32, u32),
     lens: &ParsedLens,
     lens_index: usize,
@@ -974,8 +974,7 @@ fn studio_sharpen_alpha(alpha: f64) -> f64 {
     }
 }
 
-#[cfg(test)]
-fn project_camera_ray(
+pub(crate) fn project_camera_ray(
     lens: &ParsedLens,
     ray: [f64; 3],
     geometry: Option<ResolvedLensGeometry>,

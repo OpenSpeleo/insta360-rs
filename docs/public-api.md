@@ -510,3 +510,133 @@ selection.
 interactive rendering. Preparation verifies its timing and available IMU
 coverage. `motion::profile::CameraMotionProfile` identifies the applicable IMU
 profile. See [stabilization](stabilization.md) for the sensor-mode constraints.
+
+## Photogrammetry observations
+
+`PairedReader::frame_sources(&FramePair)` returns `[FrameSource; 2]` in lens A/B
+order. Each descriptor carries the actual chapter `input_index`, container
+`stream_index` (not a video ordinal), and optional packed-source pixel crop
+`[x, y, width, height]`. Call it while the pair's chapter is active, before
+advancing into another chapter. `FramePair` and its stable identity are
+unchanged. Decoder fixtures cover audio-first containers, reversed lens order,
+legacy paired files and packed video.
+
+`media::ChapterMotionMetadata` exposes exposure-centered unsmoothed attitude and
+normalized full-rate samples without preparing a renderer. It reuses the
+renderer’s exposure-clock mapping and sensor-axis conventions. It permits
+partial motion coverage: a telemetry gap greater than 100 ms starts a new
+attitude segment, and a frame outside qualified coverage returns an error
+without discarding good observations elsewhere in the chapter. Rendering
+requires complete coverage of the requested interval.
+
+Pass the preceding chapter to continue a verified sensor run. Repeated camera
+rows must agree in both directions, including every interior timestamp. Each
+lens must advance past its preceding final exposure center. Capture bounds keep
+their signed clock origin when a previous sensor sample anchors the next
+chapter.
+
+`capture_timing(lens, pts_micros)` returns the mapped exposure time, duration
+and adjusted IMU query time even when a run cannot initialize gravity. Its
+optional `imu_segment_id` identifies continuous raw coverage. Use matching raw
+IDs for preintegration. Fused pose differences use matching
+`MetadataMotionObservation.motion_segment_id` values. Both are opaque IDs scoped
+to the recording. Independent attitude segments each establish a new heading.
+The exposure record supplies shutter duration. On decoder-clock recordings, the
+SDK maps video PTS relative to the recorded first-frame camera time.
+Exposure-file recordings use the matched record timestamps. Decoder-clock
+queries require both video and shutter coverage. If the last shutter is missing,
+earlier covered video frames and normalized source IMU remain available.
+Cross-chapter motion starts independently when the adjoining capture endpoints
+cannot be checked. Missing IMU ranges or malformed IMU calibration leave
+qualified capture timings available and are reported by `source_error()`.
+
+The timing result identifies the physical input and vendor exposure record. It
+marks record 4 as shared only when that record serves both lenses in one file.
+For a simultaneous `_00_`/`_10_` pair the primary file qualifies A. The
+companion clock and its link to the body IMU have no qualified model. B timing
+and attitude queries return a missing-capability error. The primary file's raw
+IMU observations remain available. `readout_for_lens(lens)` returns the sweep
+for a lens with a qualified clock. `readout()` covers both lenses. Frame clocks
+and readout follow the camera and capture qualifications in
+[stabilization](stabilization.md).
+
+`source_sample_runs()` returns normalized physical observations for each
+unambiguous raw run. The adjacent-chapter integration anchor is excluded. Actual
+duplicate camera records remain observable for source accounting. Timestamps are
+relative to the signed `camera_origin_micros()`. X4 can retain usable runs on
+either side of a damaged or ambiguous clock range. A lone sensor row after a
+clock reset also reserves its timestamp and can split a competing run. Those
+runs carry distinct IDs. The byte-for-byte gyro payload preserves every input
+row. `source_coverage_complete()` reports whether one intact run covered the
+source. `source_error()` describes failures leaving only capture timing
+available. A chapter has at most 4,096 retained run descriptors and shares one
+fusion pose budget across its runs.
+
+The first independently initialized segment uses available first-capture
+pre-roll up to two seconds and a minimum initialization search of 250 ms. The X4
+profile can extend that search to four seconds within the same run when its
+ordinary window fails. `segments()` exposes the retained coverage and gravity
+initialization outcome. `readout()` returns the file-qualified sweep direction
+and duration in seconds.
+
+Angular velocity and acceleration are linearly interpolated at the exposure
+center; attitude uses spherical interpolation through its quaternion track.
+Acceleration magnitude error is computed from the interpolated acceleration
+vector. Exact sample times retain the recorded values; observations neither
+extrapolate nor interpolate across a telemetry gap. Gravity support counts are
+limited to the current continuous segment and are diagnostic heuristics, not
+calibrated uncertainty estimates. Verified chapter continuation retains the
+preceding 250 ms of gravity-acceptance history, including through short
+chapters, without replaying attitude fusion. Overlapping timestamps count once;
+gaps and independently initialized segments do not inherit that history.
+
+`motion::preintegration::ValidatedMotionTrack::new(&samples)` validates finite
+measurements and strict timestamp ordering once in O(n). Its `sample_at`,
+`preintegrate` and `preintegrate_cancellable` methods reuse that validation;
+interval integration performs binary searches and visits only its participating
+samples. Construct one track before a batch of intervals. The compatible free
+functions `preintegrate` and `preintegrate_cancellable` validate the full
+supplied slice on each call. Specific-force integrals exclude gravity and
+initial velocity and must not be interpreted as absolute position or velocity.
+Angular travel, acceleration extrema, RMS departure and norm-rejection duration
+use the linearly interpolated measurements clipped to the requested interval.
+Scalar integration splits at interior norm minima, retaining rate reversals;
+threshold crossings determine rejection duration. Bounded adaptive quadrature
+integrates norm and squared departure directly, preserving precision near 1 g.
+Quaternion and specific-force vector integration keep their existing midpoint
+substeps. Regression cases cover submillisecond clipping, reversing rates,
+interior minima, threshold crossings, near-constant force and interval
+splitting.
+
+`calibration::metashape::fit_metashape` sets its legacy `xml` only after
+independent-grid projection validation. Support is defined in the resolved
+source canvas, then scaled into the output image; nonuniform resizing therefore
+produces an ellipse, not an artificially smaller circle. Validation includes the
+optical center and 48 azimuthal support boundaries. Results distinguish the
+declared FOV from the maximum evaluated angle, and report the output support
+ellipse, boundary count and sample counts in eight angular sectors. The support
+is the source canvas’s inscribed circle intersected with the native angular
+domain; no user mask is changed. RMS and maximum errors measure projection
+transfer, not physical underwater calibration accuracy. The legacy
+`lens_type = 0` synthetic renderer uses a different Y-axis convention and is
+explicitly unsupported by this transfer API; synthetic qualification fixtures
+must use the native projection model.
+
+The additive `MetashapeFit.initialization` provides `status`, `xml`,
+`requires_refinement` and `reason`. Status is `validated` for a strictly passing
+fit that also passes the numerical guard, `approximate` for a numerically usable
+strict rejection, or `unavailable`. Approximate candidates require refinement;
+there is no RMS/maximum pixel cap for initialization. The guard checks finite
+parameters and projections, positive focal/affine focal terms and a positive
+definite radial/tangential Jacobian on both fitting and validation grids,
+including optical center and support boundaries. This is sampled local
+nonfolding evidence, not global invertibility. Both XML paths require this
+numerical guard, including when a folded native projection fits exactly.
+Projection residuals remain available for rejected fits. The `initialization`
+field is skipped when serializing the legacy fit diagnostics and can be
+serialized separately. Applications should write candidate XML separately from
+strictly validated XML and retain both decisions.
+
+`container::decode_metadata_record` parses an archived format-1 payload without
+opening a video. These APIs reuse the camera clock, optical resolver and motion
+conventions described in the calibration and stabilization documentation.

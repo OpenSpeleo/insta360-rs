@@ -5,7 +5,7 @@
 
 use super::readout::ReadoutDirection;
 use super::MotionSample;
-use crate::container::{FileRotation, InsvMetadata, UnknownMetadataValue};
+use crate::container::{FileRotation, ImuRange, InsvMetadata, UnknownMetadataValue};
 use crate::profile::camera_profile_for_name;
 use crate::profile::recordings::{MotionRules, ReadoutPolicy};
 use crate::types::CameraModel;
@@ -79,6 +79,12 @@ impl X5MotionProfile {
 impl CameraMotionProfile {
     /// Resolves a camera with a measured raw-to-projector basis and known IMU layout.
     pub fn from_metadata(metadata: &InsvMetadata) -> Result<Self> {
+        let mut profile = Self::capture_profile(metadata)?;
+        profile.qualify_imu(metadata)?;
+        Ok(profile)
+    }
+
+    pub(crate) fn capture_profile(metadata: &InsvMetadata) -> Result<Self> {
         let name = metadata
             .camera_name
             .as_deref()
@@ -101,17 +107,31 @@ impl CameraMotionProfile {
                 "{model:?} stabilization requires the qualified sensor crop, orientation and exposure clock"
             )));
         }
-        let range = metadata.imu_range.ok_or_else(|| {
-            Error::MissingCalibration("raw IMU full-scale ranges are missing".into())
-        })?;
-        super::validate_imu_range(range)?;
         Ok(Self {
             model,
-            factory_calibration: parse_factory_calibration(metadata)?,
+            factory_calibration: None,
             rolling_readout_ms: metadata.rolling_shutter_time,
             native_readout: false,
             rules,
         })
+    }
+
+    pub(crate) fn qualify_imu(&mut self, metadata: &InsvMetadata) -> Result<ImuRange> {
+        if metadata
+            .unknown_fields
+            .iter()
+            .any(|field| field.number == 65)
+        {
+            return Err(Error::InvalidMedia(
+                "IMU range metadata is malformed or unsupported".into(),
+            ));
+        }
+        let range = metadata.imu_range.ok_or_else(|| {
+            Error::MissingCalibration("raw IMU full-scale ranges are missing".into())
+        })?;
+        super::validate_imu_range(range)?;
+        self.factory_calibration = parse_factory_calibration(metadata)?;
+        Ok(range)
     }
 
     /// Rotates one observation into camera-body coordinates while preserving
