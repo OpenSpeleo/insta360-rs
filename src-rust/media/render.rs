@@ -169,6 +169,7 @@ pub(super) struct PreparedRecording {
     sequence: RecordingSequence,
     config: StitchConfig,
     current: Option<PreparedChapter>,
+    motion_range: Option<(Duration, Duration)>,
 }
 
 impl PreparedRecording {
@@ -177,7 +178,20 @@ impl PreparedRecording {
             sequence,
             config,
             current: None,
+            motion_range: None,
         }
+    }
+
+    pub(super) fn set_motion_range(&mut self, start: Duration, end: Duration) -> bool {
+        if self.config.stabilization == crate::Stabilization::Off
+            || self.motion_range == Some((start, end))
+            || !self.sequence.supports_scoped_motion()
+        {
+            return false;
+        }
+        self.current = None;
+        self.motion_range = Some((start, end));
+        true
     }
 
     pub(super) fn prepare(
@@ -219,13 +233,14 @@ impl PreparedRecording {
             let file = File::open(&chapter.inputs.paths()[0])
                 .map_err(|error| crate::error::io_error(&chapter.inputs.paths()[0], error))?;
             let mut reader = crate::InsvReader::new(file)?;
-            let stabilizer = FileStabilizer::from_reader_continuing(
+            let stabilizer = FileStabilizer::from_reader_in_range(
                 &mut reader,
                 &chapter.inspection,
                 &self.config,
                 self.current
                     .as_ref()
                     .and_then(|previous| previous.stabilizer.as_ref()),
+                self.motion_range,
             )?;
             check_cancel(cancel)?;
             let current = PreparedChapter {
@@ -259,6 +274,14 @@ pub struct RecordingFrameRenderer {
 }
 
 impl RecordingFrameRenderer {
+    /// Restricts the required X4 motion coverage to an inclusive, recording-relative
+    /// source interval. Whole-sequence preflight otherwise requires uninterrupted IMU.
+    pub fn set_motion_range(&mut self, start: Duration, end: Duration) {
+        if self.prepared.set_motion_range(start, end) {
+            self.retained_stitch_plan = None;
+        }
+    }
+
     pub fn new(sequence: RecordingSequence, config: StitchConfig) -> Result<Self> {
         let (events, _) = crossbeam_channel::bounded(1);
         let context = ExportContext {

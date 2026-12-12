@@ -117,6 +117,30 @@ impl ExposureTimeline {
         Ok(relative_camera + fraction * camera_delta as f64)
     }
 
+    /// Inverts the recorded exposure clock onto the video timeline. The first
+    /// presented frame is time zero. Out-of-coverage samples remain unmapped.
+    #[cfg(feature = "media")]
+    pub(crate) fn presentation_ns_at_camera_ns(&self, camera_ns: i128) -> Option<i128> {
+        let tick = |index: usize| i128::from(self.exposures[index].timestamp_micros) * 1_000;
+        let upper = self
+            .exposures
+            .partition_point(|sample| i128::from(sample.timestamp_micros) * 1_000 <= camera_ns);
+        let left = upper.checked_sub(1)?;
+        let base =
+            i128::from(self.presentation_micros[left]) - i128::from(self.presentation_micros[0]);
+        let delta = camera_ns - tick(left);
+        if delta == 0 {
+            return Some(base * 1_000);
+        }
+        let right_pts = *self.presentation_micros.get(upper)?;
+        let span = tick(upper) - tick(left);
+        let scaled = delta
+            .checked_mul(i128::from(right_pts) - i128::from(self.presentation_micros[left]))?;
+        let whole = scaled / span;
+        let fraction_ns = ((scaled % span) * 1_000 + span / 2) / span;
+        Some((base + whole) * 1_000 + fraction_ns)
+    }
+
     /// Returns the frame's shutter duration; between frames the preceding value applies.
     pub fn shutter_speed_at_pts(&self, pts_micros: i64) -> Result<Duration> {
         Ok(self.exposures[self.preceding_frame(pts_micros)?].shutter_speed)
@@ -143,4 +167,32 @@ impl ExposureTimeline {
             .partition_point(|timestamp| *timestamp <= pts_micros)
             - 1)
     }
+}
+
+#[cfg(feature = "media")]
+pub(crate) fn gyro_adjustment_micros(metadata: &crate::container::InsvMetadata) -> Result<f64> {
+    let value = match metadata.has_gyro_timestamp_adjust {
+        Some(true) => metadata.gyro_timestamp_adjust_ms.ok_or_else(|| {
+            Error::MissingCalibration("recorded gyro timestamp adjustment is missing".into())
+        })?,
+        Some(false) => 0.0,
+        None if metadata
+            .gyro_timestamp_adjust_ms
+            .is_none_or(|value| value == 0.0) =>
+        {
+            0.0
+        }
+        None => {
+            return Err(Error::MissingCalibration(
+                "gyro timestamp adjustment lacks its validity flag".into(),
+            ))
+        }
+    };
+    let micros = value * 1_000.0;
+    if !micros.is_finite() || micros.abs() > i64::MAX as f64 {
+        return Err(Error::InvalidMedia(
+            "gyro timestamp adjustment is outside the supported range".into(),
+        ));
+    }
+    Ok(micros)
 }

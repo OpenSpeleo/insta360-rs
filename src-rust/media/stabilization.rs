@@ -7,13 +7,13 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::container::{InsvInspection, InsvMetadata, RecordInfo, VideoPtsMapType};
-use crate::motion::profile::X5MotionProfile;
+use crate::motion::profile::CameraMotionProfile;
 use crate::motion::{
     decode_motion_record, AttitudeTrack, FrameMotion, FusionOptions, MotionSample,
     ReadoutDirection, ReadoutPoseTable,
 };
 use crate::telemetry::{decode_camera_exposure_record, CameraExposureSample};
-use crate::timing::{validate_camera_timestamp, ExposureTimeline};
+use crate::timing::{gyro_adjustment_micros, validate_camera_timestamp, ExposureTimeline};
 use crate::{Error, InsvReader, Result, RollingShutterCorrection, Stabilization, StitchConfig};
 
 const MAX_GYRO_BYTES: u64 = 5_000_000 * 20;
@@ -28,6 +28,23 @@ pub struct MotionSupport {
     pub rolling_shutter_error: Option<String>,
 }
 
+impl crate::RecordingSequence {
+    /// Whether a requested interval can qualify a continuous part of a damaged
+    /// IMU record independently. This metadata-only check does not read the file.
+    pub fn supports_scoped_motion(&self) -> bool {
+        let [chapter] = self.chapters.as_slice() else {
+            return false;
+        };
+        chapter
+            .inspection
+            .metadata
+            .camera_name
+            .as_deref()
+            .and_then(crate::profile::camera_profile_for_name)
+            .is_some_and(|profile| profile.camera == crate::CameraModel::X4)
+    }
+}
+
 /// Checks timing and telemetry with bounded, adjacent-chapter motion state.
 ///
 /// Reads sample tables and telemetry, but never decodes images or initializes GPU,
@@ -40,9 +57,36 @@ pub fn inspect_motion_support(
     sequence: &crate::RecordingSequence,
     cancel: &AtomicBool,
 ) -> Result<MotionSupport> {
+    inspect_motion_support_scoped(sequence, cancel, None)
+}
+
+/// Checks the requested inclusive recording-relative motion interval. A point
+/// selects the next presented frame. For X4 single-chapter sources an intact
+/// IMU run may qualify the range even when another section is damaged.
+pub fn inspect_motion_support_in_range(
+    sequence: &crate::RecordingSequence,
+    cancel: &AtomicBool,
+    start: Duration,
+    end: Duration,
+) -> Result<MotionSupport> {
+    if start > end {
+        return Err(Error::InvalidMedia(
+            "motion interval ends before its start".into(),
+        ));
+    }
+    let range = sequence.supports_scoped_motion().then_some((start, end));
+    inspect_motion_support_scoped(sequence, cancel, range)
+}
+
+fn inspect_motion_support_scoped(
+    sequence: &crate::RecordingSequence,
+    cancel: &AtomicBool,
+    range: Option<(Duration, Duration)>,
+) -> Result<MotionSupport> {
     fn prepare(
         sequence: &crate::RecordingSequence,
         cancel: &AtomicBool,
+        range: Option<(Duration, Duration)>,
         rolling_shutter: RollingShutterCorrection,
     ) -> Result<()> {
         if cancel.load(Ordering::Relaxed) {
@@ -65,11 +109,12 @@ pub fn inspect_motion_support(
             let file =
                 std::fs::File::open(path).map_err(|error| crate::error::io_error(path, error))?;
             let mut reader = InsvReader::new(file)?;
-            let next = FileStabilizer::from_reader_continuing(
+            let next = FileStabilizer::from_reader_in_range(
                 &mut reader,
                 &chapter.inspection,
                 &config,
                 previous.as_ref(),
+                range,
             );
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
@@ -78,18 +123,19 @@ pub fn inspect_motion_support(
         }
         Ok(())
     }
-    let rolling_shutter_error = match prepare(sequence, cancel, RollingShutterCorrection::Required)
+    let rolling_shutter_error =
+        match prepare(sequence, cancel, range, RollingShutterCorrection::Required) {
+            Ok(()) => {
+                return Ok(MotionSupport {
+                    stabilization_error: None,
+                    rolling_shutter_error: None,
+                })
+            }
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(error) => Some(error.to_string()),
+        };
+    let stabilization_error = match prepare(sequence, cancel, range, RollingShutterCorrection::Off)
     {
-        Ok(()) => {
-            return Ok(MotionSupport {
-                stabilization_error: None,
-                rolling_shutter_error: None,
-            })
-        }
-        Err(Error::Cancelled) => return Err(Error::Cancelled),
-        Err(error) => Some(error.to_string()),
-    };
-    let stabilization_error = match prepare(sequence, cancel, RollingShutterCorrection::Off) {
         Ok(()) => None,
         Err(Error::Cancelled) => return Err(Error::Cancelled),
         Err(error) => Some(error.to_string()),
@@ -177,11 +223,22 @@ impl FileStabilizer {
         Self::from_reader_continuing(reader, inspection, config, None)
     }
 
+    #[cfg(test)]
     pub(super) fn from_reader_continuing<R: Read + Seek>(
         reader: &mut InsvReader<R>,
         inspection: &InsvInspection,
         config: &StitchConfig,
         previous: Option<&Self>,
+    ) -> Result<Option<Self>> {
+        Self::from_reader_in_range(reader, inspection, config, previous, None)
+    }
+
+    pub(super) fn from_reader_in_range<R: Read + Seek>(
+        reader: &mut InsvReader<R>,
+        inspection: &InsvInspection,
+        config: &StitchConfig,
+        previous: Option<&Self>,
+        range: Option<(Duration, Duration)>,
     ) -> Result<Option<Self>> {
         if config.stabilization == Stabilization::Off {
             if config.rolling_shutter == RollingShutterCorrection::Required {
@@ -193,7 +250,7 @@ impl FileStabilizer {
             return Ok(None);
         }
         // Validate the camera convention before reading large telemetry payloads.
-        X5MotionProfile::from_metadata(&inspection.metadata)?;
+        let mut profile = CameraMotionProfile::from_metadata(&inspection.metadata)?;
         validate_timing_metadata(&inspection.metadata)?;
         if inspection
             .records
@@ -219,7 +276,19 @@ impl FileStabilizer {
                 )));
             }
         }
-        let presentation = reader.video_presentation_timestamps()?;
+        let qualify_readout = config.rolling_shutter != RollingShutterCorrection::Off
+            && profile.model == crate::CameraModel::X4
+            && x4_readout_mode(inspection);
+        let (presentation, identity_display) = reader.video_timing(qualify_readout)?;
+        profile.x4_native_readout = identity_display
+            && presentation.len() == 2
+            && presentation.iter().all(|track| {
+                track.len() > 1
+                    && track
+                        .windows(2)
+                        .all(|pair| matches!(pair[1].checked_sub(pair[0]), Some(33_366 | 33_367)))
+            });
+
         let gyro_payload = reader.read_record_payload(gyro, MAX_GYRO_BYTES)?;
         let primary_payload = reader.read_record_payload(primary, MAX_EXPOSURE_BYTES)?;
         let primary = decode_camera_exposure_record(&primary_payload, &inspection.metadata)?;
@@ -228,7 +297,8 @@ impl FileStabilizer {
             .transpose()?
             .map(|payload| decode_camera_exposure_record(&payload, &inspection.metadata))
             .transpose()?;
-        Self::from_payloads_continuing(
+        Self::from_payloads_scoped(
+            profile,
             &inspection.metadata,
             config,
             &gyro_payload,
@@ -236,6 +306,7 @@ impl FileStabilizer {
             secondary,
             presentation,
             previous,
+            range,
         )
         .map(Some)
     }
@@ -260,6 +331,7 @@ impl FileStabilizer {
         )
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn from_payloads_continuing(
         metadata: &InsvMetadata,
@@ -267,10 +339,34 @@ impl FileStabilizer {
         gyro_payload: &[u8],
         primary: Vec<CameraExposureSample>,
         secondary: Option<Vec<CameraExposureSample>>,
-        mut presentation: Vec<Vec<i64>>,
+        presentation: Vec<Vec<i64>>,
         previous: Option<&Self>,
     ) -> Result<Self> {
-        let profile = X5MotionProfile::from_metadata(metadata)?;
+        Self::from_payloads_scoped(
+            CameraMotionProfile::from_metadata(metadata)?,
+            metadata,
+            config,
+            gyro_payload,
+            primary,
+            secondary,
+            presentation,
+            previous,
+            None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_payloads_scoped(
+        profile: CameraMotionProfile,
+        metadata: &InsvMetadata,
+        config: &StitchConfig,
+        gyro_payload: &[u8],
+        primary: Vec<CameraExposureSample>,
+        secondary: Option<Vec<CameraExposureSample>>,
+        mut presentation: Vec<Vec<i64>>,
+        previous: Option<&Self>,
+        range: Option<(Duration, Duration)>,
+    ) -> Result<Self> {
         validate_timing_metadata(metadata)?;
         if presentation.is_empty()
             || presentation.len() > 2
@@ -295,31 +391,6 @@ impl FileStabilizer {
                 "stabilization requires at least two complete raw gyro samples".into(),
             ));
         }
-        // Check each physical sensor axis before rotation; a vector norm cannot
-        // distinguish valid simultaneous axis motion from a clipped component.
-        let mut previous_timestamp = None;
-        for (index, sample) in gyro_payload.chunks_exact(20).enumerate() {
-            let timestamp = i64::from_le_bytes(sample[..8].try_into().unwrap());
-            validate_camera_timestamp(timestamp)?;
-            if previous_timestamp.is_some_and(|previous| previous >= timestamp) {
-                return Err(Error::InvalidMedia(
-                    "raw gyro timestamps must be strictly increasing, including pre-roll".into(),
-                ));
-            }
-            previous_timestamp = Some(timestamp);
-            for offset in [14, 16, 18] {
-                let encoded = u16::from_le_bytes([sample[offset], sample[offset + 1]]);
-                if encoded <= 8 || encoded >= u16::MAX - 8 {
-                    return Err(Error::InvalidMedia(format!(
-                        "raw gyro sample {index} reaches a sensor saturation rail"
-                    )));
-                }
-            }
-        }
-        let first_gyro_micros = i64::from_le_bytes(gyro_payload[..8].try_into().unwrap());
-        let previous_end_micros = previous.map(Self::last_sample_camera_time).transpose()?;
-        let camera_origin_micros =
-            previous_end_micros.map_or(first_gyro_micros, |end| first_gyro_micros.min(end));
         let first_frame_micros = metadata.first_frame_timestamp.ok_or_else(|| {
             Error::MissingCalibration(
                 "stabilization requires the first-frame camera timestamp".into(),
@@ -377,6 +448,63 @@ impl FileStabilizer {
             presentation.swap(0, 1);
         }
 
+        // Build exposure clocks from the complete sample tables first so trimming the
+        // requested presentation interval never moves its frame-to-exposure anchor.
+        let (camera_start, first_shutter) =
+            clocks[0].exposure_at(presentation[0][0], first_frame_micros)?;
+        let recording_first_center =
+            camera_start + gyro_adjust_micros - first_shutter.as_secs_f64() * 500_000.0;
+        let mut warnings = Vec::new();
+        let mut bounded_camera_interval = None;
+        if let Some((start, end)) =
+            range.filter(|_| previous.is_none() && profile.model == crate::CameraModel::X4)
+        {
+            let mut first = f64::INFINITY;
+            let mut last = f64::NEG_INFINITY;
+            for (lens, pts) in presentation.iter_mut().enumerate() {
+                let origin = pts[0];
+                let relative = |value: i64| i128::from(value) - i128::from(origin);
+                let lo = pts.partition_point(|&value| relative(value) < start.as_micros() as i128);
+                let hi = pts.partition_point(|&value| relative(value) <= end.as_micros() as i128);
+                // Point seeks present the first source frame at or after the cursor.
+                let hi = if start == end && lo < pts.len() {
+                    hi.max(lo + 1)
+                } else {
+                    hi
+                };
+                let selected = pts.get(lo..hi).filter(|s| !s.is_empty()).ok_or_else(|| {
+                    Error::InvalidMedia("selected motion interval contains no source frames".into())
+                })?;
+                for &timestamp in selected {
+                    let (clock, shutter) =
+                        clocks[lens].exposure_at(timestamp, first_frame_micros)?;
+                    let center = clock + gyro_adjust_micros - shutter.as_secs_f64() * 500_000.0;
+                    first = first.min(center);
+                    last = last.max(center);
+                }
+                *pts = selected.to_vec();
+            }
+            let readout_margin = if config.rolling_shutter == RollingShutterCorrection::Off {
+                0.0
+            } else {
+                profile
+                    .readout_profile(metadata)
+                    .map_or(0.0, |(_, _, seconds)| seconds * 500_000.0)
+            };
+            bounded_camera_interval = Some((
+                i128::from(first_frame_micros) + (first - readout_margin).floor() as i128,
+                i128::from(first_frame_micros) + (last + readout_margin).ceil() as i128,
+            ));
+        }
+        let selected_gyro = gyro_segment(gyro_payload, bounded_camera_interval)?;
+        if selected_gyro.len() != gyro_payload.len() {
+            warnings.push("gyro discontinuity outside the selected interval; heading is relative to the retained continuous motion segment".into());
+        }
+        let first_gyro_micros = i64::from_le_bytes(selected_gyro[..8].try_into().unwrap());
+        let previous_end_micros = previous.map(Self::last_sample_camera_time).transpose()?;
+        let camera_origin_micros =
+            previous_end_micros.map_or(first_gyro_micros, |end| first_gyro_micros.min(end));
+
         // Decode onto one nonnegative camera clock, retaining pre-roll. The
         // public media-relative decoder keeps its mode-2 guard; only this path
         // supplies the verified exposure mapping and applies the offset once.
@@ -385,7 +513,7 @@ impl FileStabilizer {
         normalized_metadata.gyro_timestamp_adjust_ms = Some(0.0);
         normalized_metadata.video_pts_map_type =
             Some(VideoPtsMapType::DecoderWithFirstFrameTimestamp);
-        let mut samples = decode_motion_record(gyro_payload, &normalized_metadata)?;
+        let mut samples = decode_motion_record(selected_gyro, &normalized_metadata)?;
         profile.normalize_samples(&mut samples)?;
         let capture_at = |lens: usize, pts: i64| -> Result<f64> {
             let (timestamp, shutter) = clocks[lens].exposure_at(pts, camera_origin_micros)?;
@@ -412,15 +540,31 @@ impl FileStabilizer {
                 }
             }
         }
-        let initialization_window = if previous.is_some() {
-            FusionOptions::default().initialization_window
-        } else {
-            Duration::try_from_secs_f64((first_capture / 1_000_000.0).min(2.0)).map_err(|_| {
-                Error::InvalidMedia("no gyro pre-roll precedes the first capture".into())
-            })?
-        };
+        // Initial heading for this run must be independent of the point the user
+        // happens to seek. An isolated post-gap run has its own initial heading.
+        if profile.model == crate::CameraModel::X4 {
+            first_capture = (i128::from(first_frame_micros) - i128::from(camera_origin_micros))
+                as f64
+                + recording_first_center;
+        }
+        let initialization_window =
+            if previous.is_some() || selected_gyro.as_ptr() != gyro_payload.as_ptr() {
+                FusionOptions::default().initialization_window
+            } else {
+                Duration::try_from_secs_f64((first_capture / 1_000_000.0).min(2.0)).map_err(
+                    |_| Error::InvalidMedia("no gyro pre-roll precedes the first capture".into()),
+                )?
+            };
+        // X4 can start without a full gravity pre-roll. First try the shortest
+        // qualified initial window, then extend the search within the same run.
+        let x4_initialization =
+            (profile.model == crate::CameraModel::X4).then_some(Duration::from_secs(4));
         let options = FusionOptions {
-            initialization_window,
+            initialization_window: if x4_initialization.is_some() {
+                initialization_window.max(FusionOptions::default().minimum_initialization_duration)
+            } else {
+                initialization_window
+            },
             max_angular_speed_rad_s: metadata
                 .imu_range
                 .unwrap()
@@ -432,9 +576,8 @@ impl FileStabilizer {
         let attitude = if let Some(previous) = previous {
             previous.continue_attitude(&mut samples, camera_origin_micros, options)?
         } else {
-            AttitudeTrack::new(&samples, options)?
+            AttitudeTrack::new_with_initialization_fallback(&samples, options, x4_initialization)?
         };
-        let mut warnings = Vec::new();
         let readout = if config.rolling_shutter == RollingShutterCorrection::Off {
             None
         } else {
@@ -475,8 +618,8 @@ impl FileStabilizer {
         }
         let diagnostics = attitude.diagnostics();
         let report = format!(
-            "X5 gravity fusion: {} IMU samples, {} gravity observations initialized from {:.3}..{:.3}s of retained pre-roll, {} gravity updates, {} rejected updates; {}; {}; rolling shutter {}",
-            samples.len(), diagnostics.initialization_samples,
+            "{:?} gravity fusion: {} IMU samples, {} gravity observations initialized from {:.3}..{:.3}s of retained telemetry, {} gravity updates, {} rejected updates; {}; {}; rolling shutter {}",
+            profile.model, samples.len(), diagnostics.initialization_samples,
             diagnostics.initialization_start.as_secs_f64(), diagnostics.initialization_end.as_secs_f64(), diagnostics.gravity_updates,
             diagnostics.gravity_rejections,
             if exposure_mapping { "actual video PTS mapped through exposure timestamps" } else { "decoder PTS plus first-frame camera timestamp" },
@@ -672,6 +815,110 @@ impl FileStabilizer {
     }
 }
 
+/// The physical sweep was measured for this camera mode only. An X4 that
+/// writes a different crop, cadence, layout, or firmware needs a new reference.
+fn x4_readout_mode(inspection: &InsvInspection) -> bool {
+    let metadata = &inspection.metadata;
+    metadata.firmware.as_deref() == Some("v1.8.30_build1")
+        && metadata.reverse_video_track_order == Some(true)
+        && metadata.video_pts_map_type == Some(VideoPtsMapType::ReadingInExposureFile)
+        && inspection.video_tracks.len() == 2
+        && inspection
+            .video_tracks
+            .iter()
+            .all(|track| track.width == 2880 && track.height == 2880 && track.codec == "hvc1")
+        && metadata.crop_window.as_ref().is_some_and(|crop| {
+            (
+                crop.source_width,
+                crop.source_height,
+                crop.destination_width,
+                crop.destination_height,
+                crop.x_offset,
+                crop.y_offset,
+            ) == (8000, 6000, 5760, 5760, 0, 0)
+        })
+}
+
+/// Find one contiguous sequence of physical samples covering the requested camera
+/// times. Keep physical order and reject ambiguous overlap between runs. Full
+/// recording preparation preserves its first structural error.
+fn gyro_segment(bytes: &[u8], interval: Option<(i128, i128)>) -> Result<&[u8]> {
+    let mut run_start = 0;
+    let mut previous = None;
+    let mut selected = None;
+    let mut overlapping_runs = 0;
+    let timestamp = |row: &[u8]| i64::from_le_bytes(row[..8].try_into().unwrap());
+    let max_gap = FusionOptions::default().max_sample_gap.as_micros() as u64;
+    let mut finish = |start: usize, stop: usize| {
+        let run = &bytes[start..stop];
+        if let Some((lo, hi)) = interval {
+            if run.len() >= 40 {
+                let first = i128::from(timestamp(run));
+                let last = i128::from(timestamp(&run[run.len() - 20..]));
+                if first <= hi && last >= lo {
+                    overlapping_runs += 1;
+                    if first <= lo && last >= hi {
+                        selected = Some(run);
+                    }
+                }
+            }
+        }
+    };
+    for (index, sample) in bytes.chunks_exact(20).enumerate() {
+        let time = timestamp(sample);
+        let valid_axes = [14, 16, 18].into_iter().all(|offset| {
+            let encoded = u16::from_le_bytes([sample[offset], sample[offset + 1]]);
+            (9..u16::MAX - 8).contains(&encoded)
+        });
+        let boundary = index * 20;
+        if let Err(error) = validate_camera_timestamp(time).and_then(|_| {
+            if valid_axes {
+                Ok(())
+            } else {
+                Err(Error::InvalidMedia(format!(
+                    "raw gyro sample {index} reaches a sensor saturation rail"
+                )))
+            }
+        }) {
+            if interval.is_none() {
+                return Err(error);
+            }
+            finish(run_start, boundary);
+            run_start = boundary + 20;
+            previous = None;
+            continue;
+        }
+        if let Some(prior) = previous {
+            if time <= prior || time.abs_diff(prior) > max_gap {
+                if interval.is_none() {
+                    return Err(Error::InvalidMedia(if time <= prior {
+                        "raw gyro timestamps must be strictly increasing, including pre-roll".into()
+                    } else {
+                        "gyro timestamps exceed the permitted sample gap".into()
+                    }));
+                }
+                finish(run_start, boundary);
+                run_start = boundary;
+            }
+        }
+        previous = Some(time);
+    }
+    if interval.is_none() {
+        return Ok(bytes);
+    }
+    finish(run_start, bytes.len());
+    if selected.is_some() && overlapping_runs > 1 {
+        return Err(Error::InvalidMedia(
+            "multiple gyro segments overlap the selected camera timestamps".into(),
+        ));
+    }
+    selected.ok_or_else(|| {
+        Error::InvalidMedia(
+            "no continuous gyro coverage for the selected frame exposure interval".into(),
+        )
+    })
+}
+
 fn unique_record(records: &[RecordInfo], id: u8) -> Result<Option<&RecordInfo>> {
     let mut records = records.iter().filter(|record| record.id == id);
     let first = records.next();
@@ -681,33 +928,6 @@ fn unique_record(records: &[RecordInfo], id: u8) -> Result<Option<&RecordInfo>> 
         )));
     }
     Ok(first)
-}
-
-fn gyro_adjustment_micros(metadata: &InsvMetadata) -> Result<f64> {
-    let value = match metadata.has_gyro_timestamp_adjust {
-        Some(true) => metadata.gyro_timestamp_adjust_ms.ok_or_else(|| {
-            Error::MissingCalibration("recorded gyro timestamp adjustment is missing".into())
-        })?,
-        Some(false) => 0.0,
-        None if metadata
-            .gyro_timestamp_adjust_ms
-            .is_none_or(|value| value == 0.0) =>
-        {
-            0.0
-        }
-        None => {
-            return Err(Error::MissingCalibration(
-                "gyro timestamp adjustment lacks its validity flag".into(),
-            ))
-        }
-    };
-    let micros = value * 1_000.0;
-    if !micros.is_finite() || micros.abs() > i64::MAX as f64 {
-        return Err(Error::InvalidMedia(
-            "gyro timestamp adjustment is outside the supported range".into(),
-        ));
-    }
-    Ok(micros)
 }
 
 fn validate_timing_metadata(metadata: &InsvMetadata) -> Result<()> {
@@ -829,6 +1049,334 @@ mod tests {
 
     fn yaw_rate() -> f64 {
         f64::from(YAW_COUNTS) * 2_000.0_f64.to_radians() / 32_768.0
+    }
+
+    #[test]
+    fn real_x4_motion_preserves_discontinuities_and_matches_image_rotations() {
+        let Some(path) = std::env::var_os("INSTA360_RS_X4_SAMPLE") else {
+            return;
+        };
+        let mut reader = InsvReader::new(std::fs::File::open(path).unwrap()).unwrap();
+        let inspection = reader.inspect().unwrap();
+        let times = reader.video_presentation_timestamps().unwrap();
+        let mut config = StitchConfig {
+            stabilization: Stabilization::DirectionLock,
+            rolling_shutter: RollingShutterCorrection::Off,
+            ..StitchConfig::default()
+        };
+        let error = FileStabilizer::from_reader(&mut reader, &inspection, &config)
+            .err()
+            .expect("whole gyro is corrupt");
+        assert!(error.to_string().contains("timestamp"), "{error}");
+        let frame = |index: usize| Duration::from_micros(times[0][index] as u64);
+        // No interpolation across a bad run, even when both ends have valid IMU.
+        let gap = FileStabilizer::from_reader_in_range(
+            &mut reader,
+            &inspection,
+            &config,
+            None,
+            Some((frame(20), frame(100))),
+        )
+        .err()
+        .unwrap();
+        assert!(gap.to_string().contains("continuous gyro coverage"));
+        for (first, last) in [(0, 10), (300, 339)] {
+            let motion = FileStabilizer::from_reader_in_range(
+                &mut reader,
+                &inspection,
+                &config,
+                None,
+                Some((frame(first), frame(last))),
+            )
+            .unwrap()
+            .unwrap();
+            assert!(motion.frame_motion(times[0][first]).is_ok());
+            assert!(motion.frame_motion(times[0][last]).is_ok());
+            assert!(motion
+                .warnings()
+                .iter()
+                .any(|warning| warning.contains("discontinuity")));
+        }
+
+        #[derive(Deserialize)]
+        struct Observation {
+            frames: [usize; 2],
+            optical_rotation_rad: [f64; 3],
+        }
+        #[derive(Deserialize)]
+        struct Reference {
+            observations: Vec<Observation>,
+        }
+        let reference: Reference =
+            serde_json::from_str(include_str!("../../tests/fixtures/x4_optical_motion.json"))
+                .unwrap();
+        let motion = FileStabilizer::from_reader_in_range(
+            &mut reader,
+            &inspection,
+            &config,
+            None,
+            Some((frame(85), frame(399))),
+        )
+        .unwrap()
+        .unwrap();
+        for observation in reference.observations {
+            let pose = |index: usize| {
+                let center = motion.frame_center_micros(0, times[0][index]).unwrap();
+                motion
+                    .attitude
+                    .pose_at(motion.relative_time(center).unwrap())
+                    .unwrap()
+            };
+            let measured = pose(observation.frames[0]).inverse() * pose(observation.frames[1]);
+            let axis = observation.optical_rotation_rad;
+            let angle = axis.iter().map(|x| x * x).sum::<f64>().sqrt();
+            let optical = crate::motion::Orientation::from_axis_angle(axis, angle).unwrap();
+            let disagreement = 2.0
+                * (measured.inverse() * optical)
+                    .w
+                    .abs()
+                    .clamp(0.0, 1.0)
+                    .acos();
+            assert!(
+                disagreement < 1.0_f64.to_radians(),
+                "frames {:?} optical motion disagreement {} degrees",
+                observation.frames,
+                disagreement.to_degrees()
+            );
+        }
+
+        // Seeking to an in-between timestamp selects the next decoded frame and
+        // preserves the same heading as a reader initialized elsewhere in this run.
+        let seek = frame(320) - Duration::from_micros(10);
+        let point = FileStabilizer::from_reader_in_range(
+            &mut reader,
+            &inspection,
+            &config,
+            None,
+            Some((seek, seek)),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            point.frame_motion(times[0][320]).unwrap().correction(),
+            motion.frame_motion(times[0][320]).unwrap().correction()
+        );
+        assert!(point.frame_motion(times[0][0]).is_err());
+
+        config.rolling_shutter = RollingShutterCorrection::Required;
+        let mut unqualified = inspection.clone();
+        unqualified.metadata.firmware = Some("unqualified".into());
+        let error = FileStabilizer::from_reader_in_range(
+            &mut reader,
+            &unqualified,
+            &config,
+            None,
+            Some((frame(300), frame(339))),
+        )
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("X4 rolling-shutter"));
+    }
+
+    #[test]
+    fn x4_altered_track_matrix_omits_auto_and_rejects_required_readout() {
+        use std::io::{SeekFrom, Write};
+
+        let Some(path) = std::env::var_os("INSTA360_RS_X4_SAMPLE") else {
+            return;
+        };
+        // Keep the real box layout, sample tables and trailer. Motion reads no
+        // compressed packets, so the large mdat payload can remain a sparse hole.
+        let mut source = std::fs::File::open(path).unwrap();
+        let mut copy = tempfile::tempfile().unwrap();
+        let mut headers = [0; 44];
+        source.read_exact(&mut headers).unwrap();
+        copy.write_all(&headers).unwrap();
+        let movie = 36 + u64::from(u32::from_be_bytes(headers[36..40].try_into().unwrap()));
+        source.seek(SeekFrom::Start(movie)).unwrap();
+        copy.seek(SeekFrom::Start(movie)).unwrap();
+        std::io::copy(&mut source, &mut copy).unwrap();
+        // Second video track, first column of the native tkhd display matrix.
+        copy.seek(SeekFrom::Start(171_728_237)).unwrap();
+        let mut word = [0; 4];
+        copy.read_exact(&mut word).unwrap();
+        assert_eq!(i32::from_be_bytes(word), 1 << 16);
+        copy.seek(SeekFrom::Current(-4)).unwrap();
+        copy.write_all(&(-65_536i32).to_be_bytes()).unwrap();
+        copy.rewind().unwrap();
+        let mut reader = InsvReader::new(copy).unwrap();
+        let inspection = reader.inspect().unwrap();
+        let start = Duration::from_millis(10_110);
+        for policy in [
+            RollingShutterCorrection::Auto,
+            RollingShutterCorrection::Off,
+            RollingShutterCorrection::Required,
+        ] {
+            let config = StitchConfig {
+                stabilization: Stabilization::DirectionLock,
+                rolling_shutter: policy,
+                ..Default::default()
+            };
+            let result = FileStabilizer::from_reader_in_range(
+                &mut reader,
+                &inspection,
+                &config,
+                None,
+                Some((start, start)),
+            );
+            if policy == RollingShutterCorrection::Required {
+                let error = result
+                    .err()
+                    .expect("required readout needs identity transforms");
+                assert!(
+                    error.to_string().contains("identity track transforms"),
+                    "{error}"
+                );
+            } else {
+                let motion = result.unwrap().unwrap();
+                assert!(motion.readout.is_none());
+                assert_eq!(
+                    motion
+                        .warnings()
+                        .iter()
+                        .any(|w| w.contains("identity track transforms")),
+                    policy == RollingShutterCorrection::Auto
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn selected_gyro_rejects_a_partially_overlapping_alternate_run() {
+        let mut bytes = Vec::new();
+        for time in [0i64, 5, 10, 5, 7, 2_000_000, 2_001_000] {
+            bytes.extend_from_slice(&time.to_le_bytes());
+            bytes.extend_from_slice(&[0, 128].repeat(6));
+        }
+        assert!(gyro_segment(&bytes, Some((2, 8))).is_err());
+        assert!(gyro_segment(&bytes, Some((5, 7))).is_err());
+        assert_eq!(
+            gyro_segment(&bytes, Some((2_000_050, 2_000_150)))
+                .unwrap()
+                .len(),
+            40
+        );
+    }
+
+    #[test]
+    fn x4_readout_matches_held_out_image_rays_in_both_native_tracks() {
+        let Some(path) = std::env::var_os("INSTA360_RS_X4_SAMPLE") else {
+            return;
+        };
+        let mut reader = InsvReader::new(std::fs::File::open(path).unwrap()).unwrap();
+        let inspection = reader.inspect().unwrap();
+        let pts = reader.video_presentation_timestamps().unwrap();
+        let config = StitchConfig {
+            stabilization: Stabilization::DirectionLock,
+            rolling_shutter: RollingShutterCorrection::Required,
+            ..Default::default()
+        };
+        let range = Some((
+            Duration::from_micros(pts[0][84] as u64),
+            Duration::from_micros(pts[0][399] as u64),
+        ));
+        let mut motion =
+            FileStabilizer::from_reader_in_range(&mut reader, &inspection, &config, None, range)
+                .unwrap()
+                .unwrap();
+        // Hold the gravity feedback constant at zero for the row-time comparison.
+        // Short-term rotation comes from measured angular velocity; changes in
+        // linear acceleration are accounted for by independent epipolar fits.
+        motion.attitude = AttitudeTrack::new_with_initialization_fallback(
+            &motion.samples,
+            FusionOptions {
+                gravity_gain: 0.0,
+                ..FusionOptions::default()
+            },
+            Some(Duration::from_secs(4)),
+        )
+        .unwrap();
+        let mut data: &[u8] = include_bytes!("../../tests/fixtures/x4-readout-vectors.bin");
+        fn triple(data: &mut &[u8]) -> [f64; 3] {
+            std::array::from_fn(|_| number(data))
+        }
+        fn number(data: &mut &[u8]) -> f64 {
+            let (word, rest) = data.split_at(4);
+            *data = rest;
+            f64::from(f32::from_le_bytes(word.try_into().unwrap()))
+        }
+        fn cross([a, b, c]: [f64; 3], [x, y, z]: [f64; 3]) -> [f64; 3] {
+            [b * z - c * y, c * x - a * z, a * y - b * x]
+        }
+        fn median(vals: &mut [f64]) -> f64 {
+            vals.sort_by(f64::total_cmp);
+            (vals[(vals.len() - 1) / 2] + vals[vals.len() / 2]) * 0.5
+        }
+        let mut ratios: [[Vec<f64>; 5]; 2] =
+            std::array::from_fn(|_| std::array::from_fn(|_| Vec::new()));
+        for _ in 0..12 {
+            let ordinal = usize::from(u16::from_le_bytes(data[..2].try_into().unwrap()));
+            data = &data[2..];
+            let timestamps = [pts[0][ordinal], pts[0][ordinal + 3]];
+            let frames = timestamps.map(|pts| motion.frame_motion(pts).unwrap());
+            for (lens, scores) in ratios.iter_mut().enumerate() {
+                let baseline: [[f64; 3]; 5] = std::array::from_fn(|_| triple(&mut data));
+                let mut residuals: [Vec<f64>; 5] = std::array::from_fn(|_| Vec::new());
+                let centers = timestamps.map(|pts| motion.frame_center_micros(lens, pts).unwrap());
+                let pose = |time: f64| {
+                    motion
+                        .attitude
+                        .pose_at(motion.relative_time(time).unwrap())
+                        .unwrap()
+                };
+                let sweep = motion.readout.unwrap().seconds * 1_000_000.0;
+                for _ in 0..96 {
+                    let first = triple(&mut data);
+                    let second = triple(&mut data);
+                    let rows = [number(&mut data), number(&mut data)];
+                    for (hypothesis, values) in residuals.iter_mut().enumerate() {
+                        let camera = |i: usize| match hypothesis {
+                            0 => pose(centers[i]),
+                            1 => {
+                                let table = frames[i].readout()[lens].as_ref().unwrap();
+                                pose(centers[i])
+                                    * table
+                                        .rotation_at_source(
+                                            [0.0, rows[i] * 2880.0 - 0.5],
+                                            [2880, 2880],
+                                        )
+                                        .inverse()
+                            }
+                            2 => pose(centers[i] - (rows[i] - 0.5) * sweep),
+                            3 => pose(centers[i] + (rows[i] - 1.0) * sweep),
+                            _ => pose(centers[i] + rows[i] * sweep),
+                        };
+                        let rotated = (camera(0).inverse() * camera(1)).rotate_vector(second);
+                        let n = cross(rotated, first);
+                        let b = baseline[hypothesis];
+                        let denom = cross(first, b)
+                            .into_iter()
+                            .map(|x| x * x)
+                            .sum::<f64>()
+                            .sqrt()
+                            .max(0.05);
+                        values.push(n.iter().zip(b).map(|(v, w)| v * w).sum::<f64>().abs() / denom);
+                    }
+                }
+                let error = residuals.each_mut().map(|v| median(v));
+                for (group, value) in scores.iter_mut().zip(error) {
+                    group.push(value / error[0]);
+                }
+            }
+        }
+        assert!(data.is_empty());
+        for lens in &mut ratios {
+            let score = lens.each_mut().map(|v| median(v));
+            assert!(
+                score[1] < 0.97 && score[2] > 1.11 && score[3] > 1.20 && score[4] > 1.20,
+                "relative row-time residuals {score:?}"
+            );
+        }
     }
 
     #[test]

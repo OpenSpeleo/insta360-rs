@@ -25,7 +25,7 @@ pub use pipeline_impl::{
     FrameRenderInfo, FrameStitchPlan, NativeColorProcessor, RecordingFrameRenderer, RenderedFrame,
 };
 
-pub use stabilization::{inspect_motion_support, MotionSupport};
+pub use stabilization::{inspect_motion_support, inspect_motion_support_in_range, MotionSupport};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]

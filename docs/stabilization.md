@@ -1,4 +1,4 @@
-# X5 attitude and sensor readout
+# Camera attitude and sensor readout
 
 The file-backed stabilization path combines camera-clock exposure mapping,
 camera-specific IMU axes, gravity-referenced attitude, and independent readout
@@ -8,10 +8,10 @@ for callers that already have calibrated, correctly timed motion data.
 
 ## Coordinates and units
 
-`MotionSample` angular velocity is radians/second. The supported X5 compact raw
-record stores unsigned 16-bit axes centered at 32768. Acceleration is specific
-force in multiples of standard gravity, and the recorded full-scale ranges must
-be present and positive:
+`MotionSample` angular velocity is radians/second. The supported X4 and X5
+compact raw record stores unsigned 16-bit axes centered at 32768. Acceleration
+is specific force in multiples of standard gravity, and the recorded full-scale
+ranges must be present and positive:
 
 ```text
 a_raw[g]     = (encoded_accel - 32768) * accelerometer_range_g / 32768
@@ -50,6 +50,102 @@ normalization with optical projection. No unit-specific transform from the
 comparison script is embedded here. X5 optical setup conversion preserves these
 extrinsics, and track reversal assigns decoded streams to calibrated lens slots;
 neither operation changes the projector body basis.
+
+## X4 motion qualification
+
+X4 compact-raw recordings use the same body axes as X5. Eight optical camera
+rotations in [the X4 motion reference](../tests/fixtures/x4_optical_motion.json)
+come from the two physical HEVC tracks of the LFS recording. The measurements
+track central scene features forward and backward across three frames, unproject
+the measured coordinates through the recorded V6 lens and centered crop, and fit
+a rigid rotation to the paired rays. The reference includes positive and
+negative rotation about each axis. Tests compare the prepared pose change
+against each optical estimate within one degree. They read the actual gyro and
+the exposure timestamps aligned to the source frame tables.
+
+Whole-recording preparation checks every IMU observation. A single-chapter X4
+still or video interval can use a continuous run whose camera timestamps cover
+every requested exposure. Preparation keeps each original 20-byte observation in
+order, splits at saturated samples, invalid timestamps and gaps exceeding the
+fusion limit, and requires one covering run. A second multi-sample run that
+overlaps any part of the request makes the result ambiguous. A run following
+damage establishes its own heading and reports that fact. Seeking elsewhere in
+the same run preserves the heading. An interval across a break fails. Correction
+never extrapolates a pose beyond the retained run. Large reads and attitude
+storage retain the existing per-chapter limits.
+
+X4 first tries its pre-roll, or the ordinary initial window after a break. Only
+when it has no coherent gravity interval does the search extend into up to four
+seconds of that same run. The direction and acceleration gates and minimum
+contiguous duration apply in both windows.
+
+### Native X4 sensor readout
+
+Both lenses of the measured X4 mode scan from the top of the decoded image to
+the bottom. Tag 25 gives an 8.956889 ms active-image sweep. Exposure end time
+minus half the shutter duration plus the recorded gyro adjustment gives the
+center-row time. The first and last rows lie half a sweep on either side. In
+this file tag 130 is absent, and both native video track display matrices are
+identity.
+
+File preparation qualifies this mode against the recorded firmware
+(`v1.8.30_build1`), reversed pair of 2880×2880 hvc1 tracks, sample-table cadence
+of 30000/1001 fps, exposure-file timing map, centered 8000×6000 to 5760×5760
+crop and native track matrices. Health of the requested telemetry interval is a
+separate requirement. Automatic and Required apply the same correction when the
+mode and interval qualify. For a different mode or a transformed track,
+Automatic reports the omission and Required returns the reason. Off renders the
+global stabilization correction. Use `media::inspect_motion_support_in_range`
+for a file-backed result.
+`CameraMotionProfile::from_metadata().readout_profile()` cannot establish the
+two native track matrices on its own.
+
+The [independent generator](../scripts/ci/generate-x4-readout.py) authenticates
+the source against its LFS SHA-256, extracts the intact HEVC windows at native
+ordinals 40–99, 300–339 and 360–399, and decodes each physical stream to 720×720
+grayscale. It considers pairs three frames apart within the continuous
+post-damage IMU run. Before measuring any image error, it selects twelve
+non-overlapping intervals with the largest change in angular velocity between
+their endpoints. It tracks matched corners forward and backward and unprojects
+them using an independent inversion of the recorded V6 camera model. The unit
+rays are in projector body coordinates and rows are native decoded texture
+coordinates. Calibrated lenses 0 and 1 correspond to video streams 1 and 0.
+
+Motion of the camera through the scene produces parallax. For each interval,
+lens and timing hypothesis, the generator fits the camera translation direction
+to the even-indexed correspondences. It withholds 96 odd-indexed matches for
+scoring. Each score measures the angular distance of the second observation,
+rotated into the first frame, from the plane defined by the first ray and the
+fitted translation. The table gives median relative residuals across the
+intervals. Smaller values fit the observed image motion better.
+
+| Row timing hypothesis                     | Lens 0 | Lens 1 |
+| ----------------------------------------- | -----: | -----: |
+| No sweep                                  |  1.000 |  1.000 |
+| Top to bottom, centered                   |  0.904 |  0.852 |
+| Bottom to top, centered                   |  1.231 |  1.373 |
+| Top to bottom, sweep ends at the anchor   |  1.920 |  1.576 |
+| Top to bottom, sweep begins at the anchor |  2.588 |  2.728 |
+
+The [75,192-byte reference](../tests/fixtures/x4-readout-vectors.bin) contains
+12 consecutive blocks without a file header. Each begins with a little-endian
+`u16` start ordinal, followed by lens 0 then lens 1. Each lens block stores five
+translation directions as `[5][3]` little-endian `f32` in table order, then 96
+`[8]` little-endian `f32` records. Each record holds the first and last XYZ unit
+rays and the corresponding two row fractions. The end ordinal is the start plus
+three. The Rust regression evaluates the shipping per-lens pose tables against
+these withheld rays, the actual exposure clocks and the raw IMU. The
+differential readout test excludes gravity feedback during these short
+comparisons. The separate absolute orientation and still export tests include
+the normal gravity correction.
+
+With the LFS recording hydrated, the following command reproduces the reference
+using FFmpeg 8.1.2 and the Python packages pinned in the script.
+
+```sh
+uv run scripts/ci/generate-x4-readout.py --output /tmp/x4-readout-vectors.bin
+cmp /tmp/x4-readout-vectors.bin tests/fixtures/x4-readout-vectors.bin
+```
 
 ## Attitude and targets
 

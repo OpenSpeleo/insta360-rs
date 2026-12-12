@@ -809,7 +809,9 @@ impl LensReader {
         unsafe {
             (*context.as_mut_ptr()).max_pixels = crate::stream::MAX_FRAME_PIXELS as i64;
         }
-        let decoder = context.decoder().video().map_err(media)?;
+        let decoder = crate::stream::checked_video_decoder(context)
+            .video()
+            .map_err(media)?;
         Ok(Self {
             input,
             decoder,

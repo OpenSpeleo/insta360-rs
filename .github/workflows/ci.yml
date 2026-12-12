@@ -109,6 +109,17 @@ jobs:
       - uses: actions/checkout@v5.1.0
         with:
           lfs: false
+      - &cache-lfs
+        name: Cache recording LFS objects
+        uses: actions/cache@v6
+        with:
+          path: .git/lfs/objects
+          key: sdk-lfs-${{ runner.os }}-${{ hashFiles('tests/fixtures/recordings/*.insv') }}
+      - &hydrate-lfs
+        name: Fetch and verify the X4 recording
+        run: >-
+          python scripts/ci/hydrate-lfs.py
+          INSTA360_RS_X4_SAMPLE=tests/fixtures/recordings/insta360-x4.insv
       - uses: ./.github/actions/setup-rust
       - if: runner.os == 'Windows'
         uses: ./.github/actions/setup-msvc
@@ -124,6 +135,7 @@ jobs:
         run: |
           cargo test --locked --all-targets --no-default-features
           cargo test --locked --doc --no-default-features
+          bash scripts/ci/test-x4.sh --no-default-features
       - *compiler-cache-stats
 
   shipping:
@@ -140,6 +152,8 @@ jobs:
       - uses: actions/checkout@v5.1.0
         with:
           lfs: false
+      - *cache-lfs
+      - *hydrate-lfs
       - uses: ./.github/actions/setup-sdk-tests
         with:
           target: ${{ matrix.target }}
@@ -149,7 +163,9 @@ jobs:
           cargo clippy --locked --all-targets --features "$SDK_LIBRARY_FEATURES" -- -D warnings
       - name: Library tests with shipping features
         shell: bash
-        run: cargo test --locked --all-targets --features "$SDK_LIBRARY_FEATURES"
+        run: |
+          cargo test --locked --all-targets --features "$SDK_LIBRARY_FEATURES"
+          bash scripts/ci/test-x4.sh --features "$SDK_LIBRARY_FEATURES"
       - *compiler-cache-stats
 
   cli-release:
@@ -166,6 +182,8 @@ jobs:
       - uses: actions/checkout@v5.1.0
         with:
           lfs: false
+      - *cache-lfs
+      - *hydrate-lfs
       - uses: ./.github/actions/setup-sdk-tests
         with:
           target: ${{ matrix.target }}
@@ -174,6 +192,7 @@ jobs:
         run: |
           cargo test --locked --all-features --lib media::cli::tests::
           cargo test --locked --all-features --bins
+          bash scripts/ci/test-x4.sh --all-features
           cargo test --locked --all-features --test extraction cli_extract_returns_a_completed_manifest -- --exact
       - name: Rust documentation tests
         run: cargo test --locked --doc --all-features
@@ -261,6 +280,8 @@ jobs:
       - uses: actions/checkout@v5.1.0
         with:
           lfs: false
+      - *cache-lfs
+      - *hydrate-lfs
       - uses: ./.github/actions/setup-sdk-tests
         with:
           target: ${{ matrix.target }}

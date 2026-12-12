@@ -1,0 +1,101 @@
+{
+  "method": "Independent three-frame rotations in the camera projector basis from Kabsch fits to forward/backward-tracked image features in the central regions of the two original fisheyes. Invert each decoded pixel through the recorded V6 lens geometry and measured crop. Select extrema of optical rotation using both signs of each axis among observations with at least 400 inliers, plus fixed interior intervals. The gyro does not select features or fit the mounting matrix.",
+  "observations": [
+    {
+      "frames": [
+        85,
+        88
+      ],
+      "optical_rotation_rad": [
+        0.0626182,
+        -0.0358418,
+        0.0731116
+      ],
+      "inliers": 500
+    },
+    {
+      "frames": [
+        88,
+        91
+      ],
+      "optical_rotation_rad": [
+        0.0549431,
+        -0.0481673,
+        -0.13658
+      ],
+      "inliers": 428
+    },
+    {
+      "frames": [
+        90,
+        93
+      ],
+      "optical_rotation_rad": [
+        0.072849,
+        -0.0134946,
+        -0.1506729
+      ],
+      "inliers": 420
+    },
+    {
+      "frames": [
+        305,
+        308
+      ],
+      "optical_rotation_rad": [
+        -0.0146761,
+        -0.0185747,
+        -0.0770063
+      ],
+      "inliers": 513
+    },
+    {
+      "frames": [
+        321,
+        324
+      ],
+      "optical_rotation_rad": [
+        0.0190732,
+        -0.0120175,
+        -0.1224879
+      ],
+      "inliers": 719
+    },
+    {
+      "frames": [
+        336,
+        339
+      ],
+      "optical_rotation_rad": [
+        0.034201,
+        0.0383306,
+        -0.0153394
+      ],
+      "inliers": 879
+    },
+    {
+      "frames": [
+        375,
+        378
+      ],
+      "optical_rotation_rad": [
+        0.0096558,
+        -0.0227218,
+        -0.1273382
+      ],
+      "inliers": 786
+    },
+    {
+      "frames": [
+        392,
+        395
+      ],
+      "optical_rotation_rad": [
+        0.0155596,
+        -0.0258922,
+        -0.2927111
+      ],
+      "inliers": 691
+    }
+  ]
+}

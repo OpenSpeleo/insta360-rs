@@ -992,17 +992,23 @@ fn stitch(@builtin(global_invocation_id) id: vec3<u32>) {
         let second_gain = gain(1u, position);
         let first_color = first.color * first_gain;
         let second_color = second.color * second_gain;
-        let first_low = low_frequency(0u, first.source) * first_gain;
-        let second_low = low_frequency(1u, second.source) * second_gain;
         let detail_total = first.detail_weight + second.detail_weight;
         let illumination_total = first.illumination_weight + second.illumination_weight;
-        if detail_total <= 0.0 || illumination_total <= 0.0 {
+        if frame.feather_dead_zone.w > 0.5 {
+            if detail_total > 0.0 {
+                color = (first_color * first.detail_weight + second_color * second.detail_weight) / detail_total;
+            } else {
+                color = select(second_color, first_color, first.illumination_weight >= second.illumination_weight);
+            }
+        } else if detail_total <= 0.0 || illumination_total <= 0.0 {
             if first.detail_weight >= second.detail_weight {
                 color = first_color;
             } else {
                 color = second_color;
             }
         } else {
+            let first_low = low_frequency(0u, first.source) * first_gain;
+            let second_low = low_frequency(1u, second.source) * second_gain;
             let high = ((first_color - first_low) * first.detail_weight
                 + (second_color - second_low) * second.detail_weight) / detail_total;
             let illumination = (first_low * first.illumination_weight

@@ -18,6 +18,11 @@ pub(super) fn apply(
     let target = match (&camera.camera, requested) {
         (CameraModel::X4, OpticalProfile::InvisibleDiveCaseUnderwater) => 86,
         (CameraModel::X4, OpticalProfile::InvisibleDiveCaseAir) => 87,
+        // The X4 can record the plastic guard state with its bare factory
+        // calibration. apply_registered_setup already verified both lens IDs.
+        (CameraModel::X4, OpticalProfile::ProtectorA) if calibration.lenses[0].lens_type == 71 => {
+            107
+        }
         (CameraModel::X6, OpticalProfile::InvisibleDiveCaseUnderwater) => 198,
         (CameraModel::X6, OpticalProfile::InvisibleDiveCaseAir) => 199,
         (CameraModel::X4Air, OpticalProfile::InvisibleDiveCaseUnderwater)

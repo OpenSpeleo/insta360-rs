@@ -212,6 +212,25 @@ Independent QR fit goldens, the analytic X6 water equation, serialized-offset
 idempotence, repeated preparation and CPU/GPU mask parity cover these routes.
 They do not establish physical-camera qualification for X4 or X6 housing media.
 
+### X4 plastic lens guard
+
+The X4 recording in Git LFS declares the plastic guard in offset state 4. Both
+current and original V6 offsets contain the bare factory lens ID 71. Automatic
+selection resolves the recorded state to ProtectorA and converts both lenses to
+profile 107 using the sixth-order target curve above. The source-to-pixel scale
+is measured separately for each lens. Sensor-window normalization precedes
+conversion. The per-unit centers, rotations, translations, `xi` and distortion
+slots 5–12 survive the conversion. An explicit bare selection retains lens 71.
+Matching encoded guards use their own calibration directly.
+
+The regression compares both lenses' projected radii at 15°, 45°, 75°, 90° and
+94° to an independent rectangular QR fit using the recorded offsets. Agreement
+within one millionth of a calibration pixel checks the numerical fit. Glass,
+mixed and dive-case accessories require separate real-recording evidence. The
+plastic guard also has a measured overlap-brightness correction on CPU and GPU.
+See
+[stitching qualification](stitching-qualification.md#x4-plastic-guard-overlap).
+
 ## X4 Air supplier housing profiles
 
 The original **Insta360 Android SDK 2.1.5** demo APK contains the complete B2
@@ -384,5 +403,5 @@ Other registered cameras now pass camera/lens/setup validation and share the
 same V1/V2/V3/V6 projection implementation when their recording carries those
 formats. This is an implementation boundary, not a blanket qualification claim:
 V1 sensor-crop conversion remains unsupported, and real-camera regression
-corpora are still required for ONE X, X2, X3, X4, and X6 (including X6 10-bit
-media).
+corpora are still required for ONE X, X2, X3, and X6 (including X6 10-bit
+media). The real X4 optical regression covers the V6 plastic-guard recording.

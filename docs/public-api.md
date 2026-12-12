@@ -485,3 +485,20 @@ reset/policy behavior, skipped-frame smoothing and AI update cadence. Existing
 reference-image and file-export tests remain required. These checks establish
 temporal ownership and timing contracts; they do not establish 4K60 throughput,
 physical-GPU performance or real-camera visual qualification.
+
+## X4 recording access
+
+`InsvMetadata::capture_details()` exposes supplemental protobuf declarations;
+component and sequence archives include the same structured capture details. See
+[capture field definitions](x4-metadata.md). Frame selections by index retain
+their original ordinal in output names. Matching native presentation tables
+enable random access to later intact groups of pictures. An unavailable sample
+produces an error and rolls back that operation's output.
+`media::inspect_motion_support_in_range` reports support for a bounded
+selection.
+
+`RecordingSequence::supports_scoped_motion()` identifies a candidate sequence;
+`RecordingFrameRenderer::set_motion_range` applies the requested interval for
+interactive rendering. Preparation verifies its timing and available IMU
+coverage. `motion::profile::CameraMotionProfile` identifies the applicable IMU
+profile. See [stabilization](stabilization.md) for the sensor-mode constraints.

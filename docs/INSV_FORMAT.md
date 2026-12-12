@@ -468,16 +468,16 @@ and broad purpose are defined.
 | ------ | -------------------- | ----------------------------------------------------------------------- |
 | `0x00` | Directory            | Ten-byte entries; control record, not media data                        |
 | `0x01` | Metadata             | Typed protobuf subset for format 1; legacy JSON is a separate encoding  |
-| `0x02` | Thumbnail            | Opaque embedded preview image                                           |
+| `0x02` | Thumbnail            | X4 NV12 thumbnail in the qualified layout; otherwise raw                |
 | `0x03` | Primary gyro         | Typed common or packed raw inertial samples                             |
 | `0x04` | Primary exposure     | Typed timestamp/shutter pairs                                           |
 | `0x05` | Extended thumbnail   | Opaque additional preview, including legacy 5.7K recordings             |
 | `0x06` | Frame PTS            | Typed timestamp sequence for frame-time mapping                         |
 | `0x07` | GPS                  | Opaque positioning data                                                 |
 | `0x08` | GPS reception        | Opaque satellite/signal-quality samples                                 |
-| `0x09` | AAA                  | Opaque automatic exposure/ISO analysis                                  |
-| `0x0A` | Anchors              | Opaque highlights or capture markers                                    |
-| `0x0B` | AAA simulation       | Opaque processing data                                                  |
+| `0x09` | AAA                  | X4 48-byte automatic exposure/ISO analysis rows                         |
+| `0x0A` | Anchors              | X4 counted lists of capture markers                                     |
+| `0x0B` | AAA simulation       | X4 timestamped rows and preserved ISP payload                           |
 | `0x0C` | Secondary exposure   | Same flat sample shape as primary exposure; second image stream         |
 | `0x0D` | Magnetic             | Opaque magnetometer samples                                             |
 | `0x0E` | Euler                | Opaque orientation samples                                              |
@@ -488,7 +488,7 @@ and broad purpose are defined.
 | `0x13` | Heart rate           | Opaque heart-rate samples                                               |
 | `0x14` | Forward direction    | Opaque chosen forward-view direction                                    |
 | `0x15` | Up view              | Opaque chosen up direction                                              |
-| `0x16` | Shell recognition    | Opaque detected housing/accessory state                                 |
+| `0x16` | Shell recognition    | X4 shell-recognition input images; preserve original bytes              |
 | `0x17` | Position             | Opaque positional samples                                               |
 | `0x18` | Timelapse quaternion | Opaque timelapse orientation                                            |
 | `0x19` | Quaternion           | Opaque orientation samples                                              |
@@ -504,6 +504,30 @@ bytes without decoding them. A preserving writer SHOULD retain unknown records
 and MUST NOT replace them with an empty or guessed interpretation. Historical
 variants can assign different semantics to IDs `0x11` and `0x12`; these records
 remain opaque without an identified encoding profile.
+
+### X4 auxiliary records
+
+Offsets below are byte offsets relative to the record. Extraction writes
+descriptors alongside the original bytes. The following layouts are recognized
+on the X4 recording's binary records.
+
+| ID     | Layout and evidence                                                                                                                                                                                                                                                                                                                                             |
+| ------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0x02` | 40-byte v1 header with total length and little-endian width/height at 16/20, followed by NV12 luma and interleaved UV planes, stride equal to width. This recording has a 1280×640 thumbnail.                                                                                                                                                                   |
+| `0x09` | 518 little-endian 48-byte AAA samples. Each includes a timestamp, two float32 exposure fields, a status word, packed luma and ISO measurements, and seven additional words. JSON Lines indexes the samples.                                                                                                                                                     |
+| `0x0a` | Each group starts with a byte type and a u32 count. Types 2 and 18 carry pairs of u64 timestamps; other observed types have one timestamp per entry. The seven group headers in this recording all declare zero entries.                                                                                                                                        |
+| `0x0b` | 518 rows of 258 bytes. All 518 leading u32 timestamps match the corresponding AAA rows. The remaining 254 bytes per sample are preserved as vendor simulation data.                                                                                                                                                                                             |
+| `0x16` | 36-byte v1 shell-recognition header. Studio's `ExtraShellRecDataParser` reads the declared count (three here). Four complete 1664×832 NV12 images are physically present. Each has a 28-byte header, width, height and stride at 0/4/8, and a u32 payload length at 13. The fourth image is preserved. These images alone do not identify a detected accessory. |
+
+The public
+[telemetry-parser record reader](https://github.com/AdrianEddy/telemetry-parser/blob/master/src/insta360/record.rs)
+provides an independent layout for AAA and anchors. Studio's
+`AssetUtil::ReadRaw3ASimulationData` returns the simulation record through its
+raw frame-data reader. The archive exposes the common timestamps and retains the
+simulation bytes. The X4 gate checks the recorded camera, headers, dimensions
+and actual bounds. Unknown forms retain their raw payloads. See
+[X4 capture metadata](x4-metadata.md) for the protobuf descriptor and
+[stabilization](stabilization.md) for gyro and exposure samples.
 
 ## Metadata record `0x01`
 
@@ -550,7 +574,7 @@ is not necessarily equivalent to the enum's `Unknown` value.
 |    19 | 2, vector   | File/image dimensions                                                                                                                                        |
 |    20 | 0, `int32`  | Nominal frame rate; actual track timing takes precedence                                                                                                     |
 |    24 | 0, `int64`  | First-frame camera timestamp; apply the recording's time unit                                                                                                |
-|    25 | 1, `f64`    | Rolling-shutter readout value; X5 stores milliseconds for the recorded resolution                                                                            |
+|    25 | 1, `f64`    | Rolling-shutter readout in milliseconds for qualified X4/X5 sensor modes                                                                                     |
 |    26 | 2, message  | Recording group information, defined below                                                                                                                   |
 |    27 | 2, message  | Crop window, defined below                                                                                                                                   |
 |    28 | 1, `f64`    | Gyro timestamp adjustment; interpreted as milliseconds by the project                                                                                        |
@@ -1128,7 +1152,7 @@ and end-to-end media export are separate support levels.
 | Exposure                                       | Flat V3 primary and secondary payload decoders                                                                                                                  |
 | Frame PTS, GPS, secondary IMU, other telemetry | Raw record access; no complete typed processing path                                                                                                            |
 | Calibrated panorama image/video export         | Registered V1/V2/V3/V6 calibration with validated dual-track, two-file or metadata-proven packed panoramas; see the housing catalog and decoded-layout contract |
-| Stabilization                                  | X5 compact-raw normalization, gravity fusion, exposure/PTS alignment, and supported sensor readout correction                                                   |
+| Stabilization                                  | X4/X5 compact-raw IMU, gravity fusion and exposure/PTS alignment; readout correction in qualified sensor modes                                                  |
 | Audio in video export                          | Optional AAC/ALAC packet copy preserving video-relative timing, with complete-packet cuts                                                                       |
 | Tail rewriting                                 | No complete preserving writer                                                                                                                                   |
 

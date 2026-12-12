@@ -154,9 +154,10 @@ runners.
 
 Synthetic chart error, tensor references, asset hashes and CPU/GPU parity do not
 establish Insta360 Studio pixel equivalence, underwater scene quality on every
-camera, or temporal stability across a complete recording. Real-media checks
-require their explicit out-of-tree sources; ordinary environment-gated test
-success is not evidence that those sources ran.
+camera, or temporal stability across a complete recording. X5 checks require
+their explicit out-of-tree sources. The X4 comparison below uses the versioned
+Git LFS recording. Both require a configured fixture path to produce real-media
+evidence.
 
 Native preview decoding can use hardware acceleration, while stitched exports
 still use software decoding and synchronous GPU output readback. MNN inference
@@ -164,3 +165,34 @@ remains CPU based. Existing performance figures predate the final seam safety
 repair; they must not be presented as measurements of its latency. A repeated
 still-frame diagnostic excludes decoding and presentation and is not playback
 FPS. See [performance](performance.md) for the remaining pipeline boundaries.
+
+## X4 plastic guard overlap
+
+The LFS recording exposes a thin dark arc where the wide illumination blend
+admits the darker rim of the guarded fisheye. The fixed-stitch comparison used
+the same corrected V6 geometry, radiometric gains and decoded source frames on
+both sides. Applying the calibrated narrow seam weights to RGB removes the arc.
+This one-band blend is selected by the resolved X4 calibration and lens ID 107
+on both renderers. It also avoids two low-pass source filters per overlap pixel.
+Optical projection, correspondence and seam placement are unchanged by the
+brightness correction.
+
+The test uses the independently decodable keyframes at 10.010 and 12.012 seconds
+with stabilization off and a 3200 × 1600 panorama. It averages 8-bit luma in a 5
+× 9 pixel sky patch at each seam and in two adjacent patches 20 pixels away. The
+statistic is the average of the side patches minus the center. The source lenses
+also show the source of the arc. Using the recorded reversed track order, the
+contributing lens has native left/center/right luma of 205.5/203.9/202.2 in the
+first patch and 221.9/221.5/219.7 in the second. The opposite lens darkens at
+its rim, down to 126.5 in the first patch's right flank.
+
+| Time     | Center column, first row | Previous two-band dip | Narrow-seam dip |
+| -------- | ------------------------ | --------------------- | --------------- |
+| 10.010 s | 2430, 1120               | 4.2                   | 0.1             |
+| 12.012 s | 766, 1120                | 4.3                   | −0.4            |
+
+These are CPU measurements in 8-bit luma levels. The test requires the absolute
+deviation below 2.5 levels in both patches and a center mean above 180. It
+exercises CPU output on every media host and GPU output when a compatible
+adapter is available. The Linux and Windows CI gates require an adapter. The
+same recording's damaged HEVC sections cannot serve as visual references.

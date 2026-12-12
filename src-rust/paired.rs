@@ -133,6 +133,87 @@ impl PairedReader {
         Ok(reader)
     }
 
+    /// Resolve original sample ordinals only when all source tables describe the
+    /// same pairs and each native tick survives the microsecond conversion.
+    pub(crate) fn ordinal_timestamps(&self) -> Result<Option<Vec<i64>>> {
+        let Some(current) = &self.current else {
+            return Ok(None);
+        };
+        let chapter = &self.sequence.chapters[self.chapter_index];
+        let decoder = &current.decoders[0];
+        if current.decoders.iter().any(|d| {
+            i64::from(d.time_base.numerator()) * 1_000_000 < i64::from(d.time_base.denominator())
+        }) {
+            return Ok(None);
+        }
+        let mut primary = None;
+        for path in chapter.inputs.paths() {
+            let file =
+                std::fs::File::open(path).map_err(|error| crate::error::io_error(path, error))?;
+            let mut reader = crate::InsvReader::new(file)?;
+            let tracks = match reader.video_presentation_timestamps() {
+                Ok(tracks) => tracks,
+                // Retain sequential ordinal selection for fragmented/edited
+                // layouts for which the container reader has no sample map.
+                Err(Error::MissingCapability(_)) => return Ok(None),
+                Err(error) => return Err(error),
+            };
+            for times in tracks {
+                if times.first() != Some(&current.origin_micros)
+                    || primary.as_ref().is_some_and(|first| *first != times)
+                {
+                    return Ok(None);
+                }
+                primary.get_or_insert(times);
+            }
+        }
+        if let Some(times) = &mut primary {
+            for time in times {
+                let native = (*time).rescale((1, 1_000_000), decoder.time_base);
+                if native.rescale(decoder.time_base, (1, 1_000_000)) != *time {
+                    return Ok(None);
+                }
+                *time = relative_timestamp_micros(native, decoder.start_pts, decoder.time_base)?;
+            }
+        }
+        Ok(primary)
+    }
+
+    /// Reposition an image selection when a later GOP can be decoded
+    /// independently. Within the same GOP keep queued frames and decoder state.
+    pub(crate) fn advance_to(&mut self, time: Duration, previous: Option<i64>) -> Result<()> {
+        let Some(current) = &mut self.current else {
+            return Ok(());
+        };
+        let target = current
+            .origin_micros
+            .checked_add(micros(time)?)
+            .ok_or_else(|| invalid("seek timestamp overflow"))?;
+        let anchors = current.seek_anchors(target)?;
+        if anchors
+            .iter()
+            .any(|anchor| *anchor <= previous.unwrap_or(current.origin_micros))
+        {
+            return Ok(());
+        }
+        for (input, anchor) in current.inputs.iter_mut().zip(anchors) {
+            input
+                .seek(anchor, ..anchor.saturating_add(1))
+                .map_err(media)?;
+        }
+        for decoder in &mut current.decoders {
+            decoder.decoder.flush();
+            decoder.last_pts = None;
+        }
+        current.queues.iter_mut().for_each(VecDeque::clear);
+        current.input_eof.fill(false);
+        current.queued_bytes = 0;
+        // The sample-table timestamp is rounded to microseconds. Preserve the
+        // native frame on either side of that rounding boundary for matching.
+        current.discard_before = time.saturating_sub(Duration::from_micros(1));
+        Ok(())
+    }
+
     /// Enables original audio packet forwarding before the first read.
     pub fn enable_audio(&mut self) {
         self.audio_enabled = true;
@@ -358,7 +439,9 @@ impl Decoder {
             input: source.input,
             index: stream.index(),
             time_base,
-            decoder: context.decoder().video().map_err(media)?,
+            decoder: crate::stream::checked_video_decoder(context)
+                .video()
+                .map_err(media)?,
             last_pts: None,
             start_pts: stream.start_time(),
         })
@@ -384,17 +467,15 @@ fn retain_audio(
     Ok(())
 }
 
-/// MP4 indexes use decode timestamps. A key packet before the requested DTS can
-/// have a later presentation time, with intervening B frames still depending on
-/// the previous GOP. Keep one earlier indexed keyframe for *each* lens, then
-/// choose their common earliest seek point. If either index cannot prove that
-/// preroll, retain the freshly opened demuxer at the beginning of the chapter.
-fn seek_with_pair_preroll<'a>(
-    input: &mut ffmpeg::format::context::Input,
+/// Seek both lenses from their earliest common keyframe. Reordered video may
+/// need references from the preceding GOP, so retain one additional keyframe
+/// for those decoders. If no anchor is indexed, start at the chapter origin.
+fn pair_seek_anchor<'a>(
+    input: &ffmpeg::format::context::Input,
     decoders: impl Iterator<Item = &'a Decoder>,
     target_micros: i64,
     origin_micros: i64,
-) -> Result<()> {
+) -> Result<i64> {
     let mut anchor = target_micros;
     for decoder in decoders {
         let stream = input
@@ -411,26 +492,25 @@ fn seek_with_pair_preroll<'a>(
                 ffmpeg::ffi::AVSEEK_FLAG_BACKWARD,
             );
             if entry.is_null() {
-                return Ok(());
+                return Ok(origin_micros);
             }
-            let earlier = ffmpeg::ffi::avformat_index_get_entry_from_timestamp(
-                stream_ptr,
-                (*entry).timestamp.saturating_sub(1),
-                ffmpeg::ffi::AVSEEK_FLAG_BACKWARD,
-            );
-            if earlier.is_null() {
-                return Ok(());
+            if decoder.decoder.has_b_frames() {
+                let earlier = ffmpeg::ffi::avformat_index_get_entry_from_timestamp(
+                    stream_ptr,
+                    (*entry).timestamp.saturating_sub(1),
+                    ffmpeg::ffi::AVSEEK_FLAG_BACKWARD,
+                );
+                if earlier.is_null() {
+                    return Ok(origin_micros);
+                }
+                (*earlier).timestamp
+            } else {
+                (*entry).timestamp
             }
-            (*earlier).timestamp
         };
         anchor = anchor.min(previous.rescale(decoder.time_base, (1, 1_000_000)));
     }
-    if anchor > origin_micros {
-        input
-            .seek(anchor, ..anchor.saturating_add(1))
-            .map_err(media)?;
-    }
-    Ok(())
+    Ok(anchor.max(origin_micros))
 }
 
 struct ChapterReader {
@@ -541,16 +621,31 @@ impl ChapterReader {
         &self.decoders[if self.packed.is_some() { 0 } else { camera }]
     }
 
+    fn seek_anchors(&self, target: i64) -> Result<Vec<i64>> {
+        self.inputs
+            .iter()
+            .enumerate()
+            .map(|(index, input)| {
+                pair_seek_anchor(
+                    input,
+                    self.decoders
+                        .iter()
+                        .filter(|decoder| decoder.input == index),
+                    target,
+                    self.origin_micros,
+                )
+            })
+            .collect()
+    }
+
     fn seek(&mut self, target: i64) -> Result<()> {
-        for (index, input) in self.inputs.iter_mut().enumerate() {
-            seek_with_pair_preroll(
-                input,
-                self.decoders
-                    .iter()
-                    .filter(|decoder| decoder.input == index),
-                target,
-                self.origin_micros,
-            )?;
+        let anchors = self.seek_anchors(target)?;
+        for (input, anchor) in self.inputs.iter_mut().zip(anchors) {
+            if anchor > self.origin_micros {
+                input
+                    .seek(anchor, ..anchor.saturating_add(1))
+                    .map_err(media)?;
+            }
         }
         Ok(())
     }

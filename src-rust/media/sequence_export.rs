@@ -12,6 +12,13 @@ pub(in crate::media) fn preflight_video(
 ) -> Result<VideoPreflight> {
     let mut report = inspect_video(sequence, config, options)?;
     let mut preparation = render::PreparedRecording::new(sequence.clone(), config.clone());
+    if options.start.is_some() || options.duration.is_some() {
+        let start = options.start.unwrap_or_default();
+        let end = start
+            .saturating_add(report.duration)
+            .saturating_sub(Duration::from_nanos(1));
+        preparation.set_motion_range(start, end);
+    }
     let cancel = std::sync::atomic::AtomicBool::new(false);
     for index in 0..sequence.chapters.len() {
         let current = preparation.prepare(index, &cancel)?;
@@ -210,6 +217,13 @@ fn export_attempt(
     }
     let mut writer: Option<HevcWriter> = None;
     let mut preparation = render::PreparedRecording::new(sequence.clone(), config.clone());
+    if options.start.is_some() || options.duration.is_some() {
+        let start = options.start.unwrap_or_default();
+        let end = start
+            .saturating_add(report.duration)
+            .saturating_sub(Duration::from_nanos(1));
+        preparation.set_motion_range(start, end);
+    }
     let mut prepared_index = None;
     let mut last_optics = None;
     let mut frames_written = 0_u64;

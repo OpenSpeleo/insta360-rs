@@ -1,5 +1,8 @@
 //! Bounded readers for the ISO-BMFF portion and proprietary trailer of INSV files.
 
+mod capture;
+pub use capture::{CaptureDetail, CaptureEnum, ContinueRecordInfo};
+
 use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -651,6 +654,13 @@ impl<R: Read + Seek> InsvReader<R> {
     /// Fragmented movies and other edit layouts require a separate time mapper.
     /// At most five million samples across all video tracks are expanded.
     pub fn video_presentation_timestamps(&mut self) -> Result<Vec<Vec<i64>>> {
+        self.video_timing(false).map(|(timestamps, _)| timestamps)
+    }
+
+    /// Reads presentation order and, only for readout qualification, checks the
+    /// native video-track matrices. A missing/unknown visual transform cannot
+    /// establish the row order of an X4 image.
+    pub(crate) fn video_timing(&mut self, check_display: bool) -> Result<(Vec<Vec<i64>>, bool)> {
         let boxes = self.scan_top_level_boxes()?;
         if boxes.iter().any(|item| item.kind == *b"moof") {
             return Err(Error::MissingCapability(
@@ -681,11 +691,15 @@ impl<R: Read + Seek> InsvReader<R> {
             .flatten()
             .map(|timing| timing.0);
         let mut result = Vec::new();
+        let mut unrotated = check_display;
         let mut remaining = MAX_TIMING_SAMPLES;
         for track in children.iter().filter(|item| item.kind == *b"trak") {
             if let Some((timestamps, sample_count)) =
                 self.read_track_presentation_timestamps(track, movie_timescale, remaining)?
             {
+                if unrotated {
+                    unrotated = self.identity_track_matrix(track)?;
+                }
                 remaining -= sample_count;
                 result.push(timestamps);
             }
@@ -695,7 +709,32 @@ impl<R: Read + Seek> InsvReader<R> {
                 "no video tracks for timestamp mapping".into(),
             ));
         }
-        Ok(result)
+        Ok((result, unrotated))
+    }
+
+    fn identity_track_matrix(&mut self, track: &BoxHeader) -> Result<bool> {
+        let children = self.child_boxes(track.payload_offset(), track.end())?;
+        let mut headers = children.iter().filter(|child| child.kind == *b"tkhd");
+        let Some(header) = headers.next() else {
+            return Ok(false);
+        };
+        if headers.next().is_some() || header.end() <= header.payload_offset() {
+            return Ok(false);
+        }
+        let start = header.payload_offset();
+        let offset = match self.read_exact_at(start, 1)?[0] {
+            0 => 40,
+            1 => 52,
+            _ => return Ok(false),
+        };
+        if header.end() - start < offset + 36 {
+            return Ok(false);
+        }
+        let words = self.read_exact_at(start + offset, 36)?;
+        Ok(words
+            .chunks_exact(4)
+            .map(|b| i32::from_be_bytes(b.try_into().unwrap()))
+            .eq([65536, 0, 0, 0, 65536, 0, 0, 0, 1 << 30]))
     }
 
     fn read_track_presentation_timestamps(

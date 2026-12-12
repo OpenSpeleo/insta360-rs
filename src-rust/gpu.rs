@@ -743,7 +743,7 @@ impl GpuStitcher {
                 0.08,
                 projection.height as f32 * 0.25,
                 if radiometry_enabled { 1.0 } else { 0.0 },
-                0.0,
+                f32::from(crate::stitch::uses_guard_seam_blend(calibration)),
             ],
             lut_domain_min_size,
             lut_domain_scale,

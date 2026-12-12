@@ -10,11 +10,14 @@ on the FFmpeg producer. The shipping library, CLI and release build, and
 numerical references can run in parallel after core tests and FFmpeg preparation
 finish. Full prek runs independently once its SDK is available.
 
-CI and release jobs keep Git LFS recordings as pointer files. Both workflows set
-`GIT_LFS_SKIP_SMUDGE=1`, and every checkout explicitly sets `lfs: false`. Do not
-add LFS pull/fetch commands to workflows, shared actions, or build scripts. Real
-recordings in `tests/fixtures/recordings/` are for explicitly configured local
-tests and are excluded from published packages.
+Checkouts leave Git LFS smudging disabled. Core, shipping, CLI and
+installed-wheel jobs reuse a pointer-keyed Git LFS object cache, selectively
+fetch the X4 recording and verify its size and SHA-256 against the committed
+pointer. The hydration step exports its absolute path to the tests. Each Rust
+lane explicitly runs the real-recording test binary and requires a nonzero pass
+count. Other jobs, including release packaging, use a source-only checkout. The
+camera recording is excluded from distributions.
+[Real recording and local commands](testing.md#licensed-integration-corpus).
 
 After every check passes, CI fetches tags and looks for the workspace's exact
 `vMAJOR.MINOR.PATCH` version tag on the tested commit. If present, it dispatches

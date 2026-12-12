@@ -328,6 +328,7 @@ impl CpuStitcher {
         rgb.resize(output_len, 0);
         let output_to_camera = motion.correction().inverse();
         let lens_geometry = resolved_render_geometry(calibration)?;
+        let single_band = uses_guard_seam_blend(calibration);
         let prepared_masks = self.masks.prepare(
             lenses
                 .each_ref()
@@ -374,6 +375,7 @@ impl CpuStitcher {
                         lenses,
                         color_adjustment.gains_for_direction(direction),
                         fisheye_masks,
+                        single_band,
                     ) {
                         for channel in 0..RGB_CHANNELS {
                             output[channel] = color[channel].round().clamp(0.0, 255.0) as u8;
@@ -759,11 +761,19 @@ fn smooth_color_means(
         .collect()
 }
 
+/// The X4 plastic guard darkens the outer rim. Sampling the wide illumination
+/// band there introduces a dark arc in otherwise smooth overlap.
+pub(crate) fn uses_guard_seam_blend(calibration: &ResolvedCalibration) -> bool {
+    calibration.camera_model == Some(crate::CameraModel::X4)
+        && calibration.lenses.iter().all(|lens| lens.lens_type == 107)
+}
+
 fn blend_projected_samples(
     samples: [Option<ProjectedSample>; 2],
     frames: &[LensFrame; 2],
     gains: [[f64; RGB_CHANNELS]; 2],
     fisheye_masks: [Option<&FisheyeMask>; 2],
+    single_band: bool,
 ) -> Option<[f64; RGB_CHANNELS]> {
     match samples {
         [None, None] => None,
@@ -774,6 +784,20 @@ fn blend_projected_samples(
                 apply_rgb_gain(first.color, gains[0]),
                 apply_rgb_gain(second.color, gains[1]),
             ];
+            let detail_total = first.detail_weight + second.detail_weight;
+            if single_band {
+                if detail_total <= f64::EPSILON {
+                    return Some(if first.illumination_weight >= second.illumination_weight {
+                        color[0]
+                    } else {
+                        color[1]
+                    });
+                }
+                return Some(std::array::from_fn(|c| {
+                    (color[0][c] * first.detail_weight + color[1][c] * second.detail_weight)
+                        / detail_total
+                }));
+            }
             let mut low = [
                 low_frequency_rgb(
                     frames.first()?,
@@ -790,7 +814,6 @@ fn blend_projected_samples(
             ];
             low[0] = apply_rgb_gain(low[0], gains[0]);
             low[1] = apply_rgb_gain(low[1], gains[1]);
-            let detail_total = first.detail_weight + second.detail_weight;
             let illumination_total = first.illumination_weight + second.illumination_weight;
             if detail_total <= f64::EPSILON || illumination_total <= f64::EPSILON {
                 return Some(if first.detail_weight >= second.detail_weight {

@@ -1,10 +1,14 @@
 # Build, FFI, and API tests
 
 Tests exercise the installed native extension using small generated recordings.
-They require no private camera media or vendor executables. Python's `unittest`
-runner is sufficient; wrapper mocks are limited to verifying argument
-normalization and forwarding. All media, configuration, capability, error, job,
-and output tests call Rust through the real PyO3 extension.
+When `INSTA360_RS_X4_SAMPLE` points to the
+[shared X4 clip](../../tests/fixtures/recordings/README.md), the suite also
+stitches a frame, verifies a bounded HEVC/AAC export, and reads every exported
+frame through AVFoundation on macOS. They require no private camera media or
+vendor executables. Python's `unittest` runner is sufficient; wrapper mocks are
+limited to verifying argument normalization and forwarding. All media,
+configuration, capability, error, job, and output tests call Rust through the
+real PyO3 extension.
 
 ## Complete build verification
 

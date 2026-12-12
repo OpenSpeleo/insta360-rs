@@ -20,42 +20,89 @@ pub struct RecordedImuCalibration {
     pub timestamp: u64,
 }
 
-/// Verified X5 compact-raw IMU conventions.
-///
-/// Inputs use the units produced by [`super::decode_motion_record`]: specific
-/// force in g and angular velocity in radians per second. Outputs use the
-/// stitcher's right-handed body coordinates: forward X, left Y, up Z.
+/// Compact-raw camera IMU conventions used by file stabilization.
 #[derive(Clone, Debug)]
-pub struct X5MotionProfile {
+pub struct CameraMotionProfile {
+    pub(crate) model: CameraModel,
     factory_calibration: Option<RecordedImuCalibration>,
     rolling_readout_ms: Option<f64>,
+    pub(crate) x4_native_readout: bool,
 }
 
+/// X5-specific entry point retained for applications requiring that camera.
+#[derive(Clone, Debug)]
+pub struct X5MotionProfile(CameraMotionProfile);
+
 impl X5MotionProfile {
-    /// Resolves the supported camera and raw-sample layout without substituting
-    /// a different camera's axis mapping or an absent IMU full-scale range.
+    /// Validates and resolves the X5 compact-raw profile.
+    pub fn from_metadata(metadata: &InsvMetadata) -> Result<Self> {
+        let profile = CameraMotionProfile::from_metadata(metadata)?;
+        if profile.model != CameraModel::X5 {
+            return Err(Error::UnsupportedCamera(
+                "the X5 motion profile requires an X5 recording".into(),
+            ));
+        }
+        Ok(Self(profile))
+    }
+
+    /// Converts one X5 observation into the projector body coordinates.
+    pub fn normalize_sample(&self, sample: MotionSample) -> Result<MotionSample> {
+        self.0.normalize_sample(sample)
+    }
+
+    /// Converts an X5 sequence in place after validating its observations.
+    pub fn normalize_samples(&self, samples: &mut [MotionSample]) -> Result<()> {
+        self.0.normalize_samples(samples)
+    }
+
+    /// Returns the recorded IMU calibration payload, if present.
+    pub fn factory_calibration(&self) -> Option<&RecordedImuCalibration> {
+        self.0.factory_calibration()
+    }
+
+    /// Returns the recorded-resolution readout duration in seconds.
+    pub fn rolling_readout_seconds(&self) -> Result<f64> {
+        self.0.rolling_readout_seconds()
+    }
+
+    /// Resolves X5 scan direction, interval and duration.
+    pub fn readout_profile(
+        &self,
+        metadata: &InsvMetadata,
+    ) -> Result<(ReadoutDirection, [f64; 2], f64)> {
+        self.0.readout_profile(metadata)
+    }
+}
+
+impl CameraMotionProfile {
+    /// Resolves a camera with a measured raw-to-projector basis and known IMU layout.
     pub fn from_metadata(metadata: &InsvMetadata) -> Result<Self> {
         let name = metadata
             .camera_name
             .as_deref()
             .unwrap_or("missing camera name");
-        if camera_profile_for_name(name).map(|profile| &profile.camera) != Some(&CameraModel::X5) {
-            return Err(Error::UnsupportedCamera(format!(
-                "automatic IMU normalization requires X5 metadata, found {name}"
-            )));
-        }
+        let model = match camera_profile_for_name(name).map(|profile| &profile.camera) {
+            Some(model @ (CameraModel::X4 | CameraModel::X5)) => model.clone(),
+            _ => {
+                return Err(Error::UnsupportedCamera(format!(
+                    "automatic IMU normalization requires X4 or X5 metadata, found {name}"
+                )))
+            }
+        };
         if metadata.is_raw_gyro != Some(true) {
             return Err(Error::MissingCapability(
-                "X5 IMU normalization requires the compact raw gyro layout".into(),
+                "IMU normalization requires the compact raw gyro layout".into(),
             ));
         }
         let range = metadata.imu_range.ok_or_else(|| {
-            Error::MissingCalibration("X5 raw IMU full-scale ranges are missing".into())
+            Error::MissingCalibration("raw IMU full-scale ranges are missing".into())
         })?;
         super::validate_imu_range(range)?;
         Ok(Self {
+            model,
             factory_calibration: parse_factory_calibration(metadata)?,
             rolling_readout_ms: metadata.rolling_shutter_time,
+            x4_native_readout: false,
         })
     }
 
@@ -95,22 +142,22 @@ impl X5MotionProfile {
 
     /// Recorded-resolution rolling-shutter duration in seconds.
     ///
-    /// X5 tag 25 is milliseconds. This value alone does not specify scan
+    /// Tag 25 is milliseconds in the qualified camera modes. This value alone does not specify scan
     /// direction or the anchor of the frame's exposure timestamp.
     pub fn rolling_readout_seconds(&self) -> Result<f64> {
         let value = self.rolling_readout_ms.ok_or_else(|| {
-            Error::MissingCalibration("X5 rolling-shutter duration is missing".into())
+            Error::MissingCalibration("rolling-shutter duration is missing".into())
         })?;
         if !value.is_finite() || value < 0.0 {
             return Err(Error::InvalidMedia(
-                "X5 rolling-shutter duration must be finite and nonnegative".into(),
+                "rolling-shutter duration must be finite and nonnegative".into(),
             ));
         }
         Ok(value / 1_000.0)
     }
 
     /// Resolves native decoded-image scan direction, readout interval,
-    /// and duration in seconds for both X5 lenses.
+    /// and duration in seconds for the calibrated lenses.
     ///
     /// This path supports an explicitly unrotated image and a valid recorded
     /// crop. Crop offsets move the crop relative to the sensor center; they
@@ -120,35 +167,45 @@ impl X5MotionProfile {
     ///
     /// Tag 25 spans the recorded active image, so the interval is `[0, 1]`.
     /// Applying the firmware destination/source ratio again would shorten the
-    /// recorded sweep. This interpretation is corroborated by the vendor implementation's
-    /// resolution-specific sweep and the primary X5 telemetry-parser path;
-    /// physical readout timing has not been independently measured.
+    /// recorded sweep. The qualified X4 mode requires identity native track
+    /// matrices, which a metadata-only profile cannot establish. Use the media
+    /// motion support inspection API for file-level qualification. X5 uses the
+    /// resolution-specific sweep reported by the camera.
     pub fn readout_profile(
         &self,
         metadata: &InsvMetadata,
     ) -> Result<(ReadoutDirection, [f64; 2], f64)> {
-        if metadata.file_rotation != Some(FileRotation::Degrees0)
+        let verified_unrotated = if self.model == CameraModel::X4 {
+            if !self.x4_native_readout {
+                return Err(Error::MissingCapability("X4 rolling-shutter correction requires the qualified native capture mode and identity track transforms".into()));
+            }
+            matches!(metadata.file_rotation, None | Some(FileRotation::Degrees0))
+        } else {
+            metadata.file_rotation == Some(FileRotation::Degrees0)
+        };
+        if !verified_unrotated
             || metadata
                 .unknown_fields
                 .iter()
                 .any(|field| matches!(field.number, 27 | 130))
         {
             return Err(Error::MissingCapability(
-                "X5 rolling shutter requires unambiguous unrotated source and crop metadata".into(),
+                "rolling shutter requires unambiguous unrotated source and crop metadata".into(),
             ));
         }
-        let crop = metadata.crop_window.as_ref().ok_or_else(|| {
-            Error::MissingCalibration("X5 sensor crop metadata is missing".into())
-        })?;
+        let crop = metadata
+            .crop_window
+            .as_ref()
+            .ok_or_else(|| Error::MissingCalibration("sensor crop metadata is missing".into()))?;
         if !crop.unknown_fields.is_empty() {
             return Err(Error::MissingCapability(
-                "X5 sensor crop contains unsupported fields".into(),
+                "sensor crop contains unsupported fields".into(),
             ));
         }
         let validate_crop = |source: u32, destination: u32, offset: i32| -> Result<()> {
             if source == 0 || destination == 0 || destination > source {
                 return Err(Error::InvalidMedia(
-                    "X5 sensor crop dimensions are invalid".into(),
+                    "sensor crop dimensions are invalid".into(),
                 ));
             }
             // INSOffsetCalculator::cropOffset (0x3cce1c) negates the recorded
@@ -160,7 +217,7 @@ impl X5MotionProfile {
             let end = start + destination;
             if start < 0.0 || end > source {
                 return Err(Error::InvalidMedia(
-                    "X5 sensor crop lies outside the sensor".into(),
+                    "sensor crop lies outside the sensor".into(),
                 ));
             }
             Ok(())
@@ -182,6 +239,7 @@ impl X5MotionProfile {
 }
 
 fn raw_to_body([x, y, z]: [f64; 3]) -> [f64; 3] {
+    // X4 optical observations independently select the same projector basis.
     // INSCoreMedia iOS 1.10.4 static evidence:
     // dataTypeToStabilizerGyroType(A3=33) -> 145 (table at 0x50720ec).
     // AlignAxes, type 145, 0x19fc288: omega=(-y,z,-x), gravity=(y,-z,x).
@@ -205,12 +263,12 @@ fn parse_factory_calibration(metadata: &InsvMetadata) -> Result<Option<RecordedI
     {
         let UnknownMetadataValue::LengthDelimited(bytes) = &field.value else {
             return Err(Error::InvalidMedia(
-                "X5 gyro calibration has the wrong wire type".into(),
+                "recorded gyro calibration has the wrong wire type".into(),
             ));
         };
         if bytes.len() != 56 {
             return Err(Error::MissingCapability(format!(
-                "X5 gyro calibration layout has unsupported length {}",
+                "recorded gyro calibration layout has unsupported length {}",
                 bytes.len()
             )));
         }
@@ -222,7 +280,7 @@ fn parse_factory_calibration(metadata: &InsvMetadata) -> Result<Option<RecordedI
         };
         if !calibration.values.iter().all(|value| value.is_finite()) {
             return Err(Error::InvalidMedia(
-                "X5 gyro calibration contains a non-finite value".into(),
+                "recorded gyro calibration contains a non-finite value".into(),
             ));
         }
         if parsed
@@ -230,7 +288,7 @@ fn parse_factory_calibration(metadata: &InsvMetadata) -> Result<Option<RecordedI
             .is_some_and(|previous| previous != &calibration)
         {
             return Err(Error::InvalidMedia(
-                "X5 gyro calibration declarations conflict".into(),
+                "recorded gyro calibration declarations conflict".into(),
             ));
         }
         parsed = Some(calibration);

@@ -157,6 +157,20 @@ fn export_frames_attempt(
             height: width / 2,
         })
     };
+    let mut selection = SelectionPlan::new(selection)?;
+    let start = Duration::from_micros(selection.first_seek_timestamp().unwrap_or(0) as u64);
+    let mut reader = crate::PairedReader::open(&sequence, start)?;
+    let x4 = sequence.supports_scoped_motion();
+    let motion_range = if x4
+        && (selection.kind == SelectionKind::Indices
+            || config.stabilization != crate::Stabilization::Off)
+    {
+        reader
+            .ordinal_timestamps()?
+            .map_or(Ok(None), |times| selection.resolve_times(&times))
+    } else {
+        Ok(None)
+    };
     let mut renderer = RecordingFrameRenderer::for_attempt(
         sequence.clone(),
         config,
@@ -164,16 +178,22 @@ fn export_frames_attempt(
         fallback,
         &context,
     )?;
+    if let Ok(Some((first, last))) = &motion_range {
+        renderer.set_motion_range(*first, *last);
+    }
     let prepared = renderer.prepare(0, projection, &context.cancel)?;
     renderer.emit_preparation(&context);
     context.emit(ExportEvent::BackendSelected(Box::new(
         renderer.report().clone(),
     )));
-    let mut selection = SelectionPlan::new(selection)?;
     let total = selection.len() as u64;
 
     std::fs::create_dir_all(&output_dir)
         .map_err(|error| crate::error::io_error(&output_dir, error))?;
+
+    // Selection errors historically leave an empty output directory after
+    // successful media preparation, including for asynchronous callers.
+    motion_range?;
 
     let extension = match options.format {
         ImageFormat::Png => "png",
@@ -182,13 +202,20 @@ fn export_frames_attempt(
     let mut outputs = Vec::with_capacity(selection.len());
     let mut created_outputs = CreatedOutputs::default();
     let mut last_progress_frame = 0_u64;
-    let start = selection
-        .first_seek_timestamp()
-        .map(|time| Duration::from_micros(time as u64))
-        .unwrap_or_default();
-    let mut reader = crate::PairedReader::open(&sequence, start)?;
     let mut synchronized_index = 0_u64;
-    while let Some(pair) = reader.next_pair(&context.cancel)? {
+    let mut previous_source_time = None;
+    let mut seek_next = true;
+    loop {
+        if seek_next && x4 && selection.kind != SelectionKind::Indices {
+            // A later independently decodable GOP can follow damaged pictures.
+            // Preserve cached decoder state for selections within the same GOP.
+            let seek = Duration::from_micros(selection.targets[selection.next].value);
+            reader.advance_to(seek, previous_source_time)?;
+        }
+        let Some(pair) = reader.next_pair(&context.cancel)? else {
+            break;
+        };
+        previous_source_time = Some(pair.source_timestamp_micros);
         let timestamp = FrameTimestamp::Pts(pair.timestamp_micros);
         let media_time = duration_from_timestamp(timestamp);
         if synchronized_index.saturating_sub(last_progress_frame) >= PROGRESS_FRAME_INTERVAL {
@@ -207,6 +234,7 @@ fn export_frames_attempt(
         synchronized_index = synchronized_index
             .checked_add(1)
             .ok_or_else(|| Error::InvalidMedia("decoded frame index overflow".into()))?;
+        seek_next = !requested.is_empty();
         if requested.is_empty() {
             continue;
         }
@@ -1701,6 +1729,12 @@ impl HevcWriter {
             stream.set_rate(rate);
             stream.set_avg_frame_rate(rate);
             stream.set_parameters(&encoder);
+            // The MP4 encoder uses global parameter sets. Declare this sample
+            // entry for AVFoundation; keep copied source streams untouched.
+            // SAFETY: output owns this new stream and its live codec parameters.
+            unsafe {
+                (*(*stream.as_mut_ptr()).codecpar).codec_tag = u32::from_le_bytes(*b"hvc1");
+            }
             stream_index
         };
         let audio_indices = audio_layout
@@ -2247,6 +2281,7 @@ impl Drop for CreatedOutputs {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum SelectionKind {
     Indices,
+    IndexedTimestamps,
     Timestamps,
 }
 
@@ -2349,6 +2384,50 @@ impl SelectionPlan {
         self.next == self.targets.len()
     }
 
+    fn resolve_times(&mut self, times: &[i64]) -> Result<Option<(Duration, Duration)>> {
+        let range = match self.kind {
+            SelectionKind::Indices => {
+                for target in &mut self.targets {
+                    let time = usize::try_from(target.output_key)
+                        .ok()
+                        .and_then(|i| times.get(i))
+                        .ok_or_else(|| {
+                            Error::InvalidMedia(format!(
+                                "frame index {} is outside the recording",
+                                target.output_key
+                            ))
+                        })?;
+                    target.value = u64::try_from(*time)
+                        .map_err(|_| Error::InvalidMedia("negative relative frame time".into()))?;
+                }
+                self.kind = SelectionKind::IndexedTimestamps;
+                (
+                    self.targets[0].value,
+                    self.targets[self.targets.len() - 1].value,
+                )
+            }
+            SelectionKind::Timestamps => {
+                let at_or_after = |target: u64| {
+                    times
+                        .get(times.partition_point(|t| *t < target as i64))
+                        .copied()
+                };
+                let (Some(first), Some(last)) = (
+                    at_or_after(self.targets[0].value),
+                    at_or_after(self.targets[self.targets.len() - 1].value),
+                ) else {
+                    return Ok(None);
+                };
+                (first as u64, last as u64)
+            }
+            SelectionKind::IndexedTimestamps => unreachable!("selection is resolved only once"),
+        };
+        Ok(Some((
+            Duration::from_micros(range.0),
+            Duration::from_micros(range.1),
+        )))
+    }
+
     fn first_seek_timestamp(&self) -> Option<i64> {
         (self.kind == SelectionKind::Timestamps && self.targets[0].value > 0)
             .then(|| self.targets[0].value as i64)
@@ -2357,7 +2436,7 @@ impl SelectionPlan {
     fn matches(&mut self, frame_index: u64, timestamp: FrameTimestamp) -> Result<Vec<String>> {
         let current = match self.kind {
             SelectionKind::Indices => frame_index,
-            SelectionKind::Timestamps => match timestamp {
+            SelectionKind::Timestamps | SelectionKind::IndexedTimestamps => match timestamp {
                 FrameTimestamp::Pts(value) if value >= 0 => value as u64,
                 FrameTimestamp::Pts(_) => return Ok(Vec::new()),
                 FrameTimestamp::Sequence(_) => {
@@ -2374,14 +2453,16 @@ impl SelectionPlan {
             if current < target.value {
                 break;
             }
-            if self.kind == SelectionKind::Indices && current != target.value {
+            if self.kind != SelectionKind::Timestamps && current != target.value {
                 return Err(Error::InvalidMedia(format!(
                     "decoded video skipped requested frame index {}",
-                    target.value
+                    target.output_key
                 )));
             }
             matches.push(match self.kind {
-                SelectionKind::Indices => format!("{:08}", target.output_key),
+                SelectionKind::Indices | SelectionKind::IndexedTimestamps => {
+                    format!("{:08}", target.output_key)
+                }
                 SelectionKind::Timestamps => format!("{:016}", target.output_key),
             });
             self.next += 1;

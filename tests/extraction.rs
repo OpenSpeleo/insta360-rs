@@ -790,6 +790,41 @@ fn sequence_metadata_and_telemetry_share_the_continuous_video_timeline() {
 }
 
 #[test]
+fn configured_real_x4_archive_maps_healthy_sensor_rows_and_retains_damage() {
+    let Some(source) = std::env::var_os("INSTA360_RS_X4_SAMPLE") else {
+        return;
+    };
+    let temp = tempdir().unwrap();
+    let sequence = RecordingSequence::single(InputSet::discover(source).unwrap()).unwrap();
+    let output = temp.path().join("archive");
+    extract_sequence(&sequence, &output, &AtomicBool::new(false), |_| {}).unwrap();
+
+    let root = output.join("metadata/metadata");
+    let exposure = json_lines(&root.join("exposure.jsonl"));
+    assert_eq!(exposure.len(), 524);
+    assert!(exposure[4]["timeline_timestamp_ns"].is_null());
+    assert_eq!(exposure[5]["timeline_timestamp_ns"], "0");
+    assert_eq!(exposure[6]["timeline_timestamp_ns"], "33367000");
+    assert!(exposure[523]["timeline_timestamp_ns"].is_null());
+
+    let gyro = json_lines(&root.join("motion.jsonl"));
+    assert_eq!(gyro.len(), 17_456);
+    assert_eq!(gyro[1535]["source_timestamp"], "3722073");
+    assert!(gyro[1535]["timeline_timestamp_ns"].is_string());
+    assert_eq!(gyro[1536]["source_timestamp"], "35571424634");
+    assert!(gyro[1536]["timeline_timestamp_ns"].is_null());
+    // A lone believable tick amid damaged rows has no continuous neighbours.
+    assert_eq!(gyro[1540]["source_timestamp"], "3726066");
+    assert!(gyro[1540]["timeline_timestamp_ns"].is_null());
+    assert!(gyro[2600]["timeline_timestamp_ns"].is_string());
+    let metadata: Value =
+        serde_json::from_slice(&fs::read(root.join("recording.json")).unwrap()).unwrap();
+    assert!(metadata["common"]["capture_details"]
+        .as_array()
+        .is_some_and(|fields| !fields.is_empty()));
+}
+
+#[test]
 fn unsupported_metadata_clock_mapping_preserves_consolidated_original_records() {
     let temp = tempdir().expect("tempdir");
     let source = temp.path().join("source.insv");

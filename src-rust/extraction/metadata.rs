@@ -11,6 +11,7 @@ use super::archive::ArtifactReferences;
 use super::{ComponentExtraction, ProgressTracker};
 use crate::container::{InsvMetadata, VideoPtsMapType};
 use crate::error::io_error;
+use crate::timing::{gyro_adjustment_micros, ExposureTimeline};
 use crate::{Error, RecordingSequence, Result};
 
 struct Artifact {
@@ -80,6 +81,7 @@ impl SequenceMetadata {
         input_index: usize,
         timeline_start: Duration,
         duration: Duration,
+        input_path: &Path,
         source_root: &Path,
         references: &ArtifactReferences,
         container: &Value,
@@ -88,8 +90,9 @@ impl SequenceMetadata {
         progress: &mut ProgressTracker<'_>,
     ) -> Result<()> {
         progress.check()?;
-        let parsed = serde_json::to_value(metadata)
+        let mut parsed = serde_json::to_value(metadata)
             .map_err(|error| Error::Media(format!("serializing recording metadata: {error}")))?;
+        parsed["capture_details"] = json!(metadata.capture_details());
         if let Some(fields) = parsed.as_object() {
             match &mut self.common {
                 Some(common) => common.retain(|key, value| fields.get(key) == Some(value)),
@@ -102,6 +105,21 @@ impl SequenceMetadata {
         let explicit_time_map = records
             .iter()
             .any(|record| matches!(record["id"].as_u64(), Some(6 | 128)));
+        let uses_exposure_clock = metadata.video_pts_map_type
+            == Some(VideoPtsMapType::ReadingInExposureFile)
+            && !explicit_time_map
+            && !has_timelapse(metadata);
+        let exposure_clocks = if uses_exposure_clock {
+            match archive_exposure_clocks(input_path, metadata) {
+                Ok(clocks) => Some(clocks),
+                Err(error) => {
+                    self.warnings.push(format!("Chapter {chapter_index} input {input_index}: exposure-clock mapping is unavailable: {error}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
         for (record_index, record) in records.iter().enumerate() {
             progress.check()?;
             if let Some(value) = record.pointer("/decoded/metadata") {
@@ -141,6 +159,13 @@ impl SequenceMetadata {
                 timeline_start,
                 metadata,
                 explicit_time_map,
+                exposure_clocks.as_ref().and_then(|clocks| {
+                    if id == 12 {
+                        clocks.1.as_ref()
+                    } else {
+                        Some(&clocks.0)
+                    }
+                }),
                 progress,
             )?;
         }
@@ -167,6 +192,7 @@ impl SequenceMetadata {
         timeline_start: Duration,
         metadata: &InsvMetadata,
         explicit_time_map: bool,
+        exposure_clock: Option<&ExposureTimeline>,
         progress: &mut ProgressTracker<'_>,
     ) -> Result<()> {
         let Some(raw) = metadata.is_raw_gyro else {
@@ -190,13 +216,14 @@ impl SequenceMetadata {
         let mapping = !explicit_time_map
             && metadata.first_frame_timestamp.is_some()
             && metadata.video_pts_map_type == Some(VideoPtsMapType::DecoderWithFirstFrameTimestamp)
-            && !metadata.timelapse_interval.is_some_and(|value| value > 0.0)
-            && !metadata
-                .timelapse_interval_ms
-                .is_some_and(|value| value > 0);
+            && !has_timelapse(metadata);
         let adjustment = metadata.gyro_timestamp_adjust_ms.unwrap_or(0.0) * 1_000_000.0;
         let adjustment = if id != 3 {
             Some(0_i128)
+        } else if exposure_clock.is_some() {
+            gyro_adjustment_micros(metadata)
+                .ok()
+                .map(|micros| (micros * 1_000.0).round() as i128)
         } else if adjustment.is_finite()
             && adjustment >= i64::MIN as f64
             && adjustment < i64::MAX as f64
@@ -206,7 +233,7 @@ impl SequenceMetadata {
             None
         };
         let mapping = mapping && adjustment.is_some();
-        if !mapping {
+        if !mapping && (exposure_clock.is_none() || adjustment.is_none()) {
             self.warnings.push(format!("Chapter {chapter_index} input {input_index} record {record_index}: video-clock mapping is unavailable or unsupported; unified telemetry retains camera timestamps with null timeline_timestamp_ns."));
         }
         let mut normalized = metadata.clone();
@@ -217,11 +244,26 @@ impl SequenceMetadata {
         let mut decode_warning = false;
         let mut previous_timestamp = None;
         let mut ordering_warning = false;
-        for sample_index in 0..size / sample_size as u64 {
-            progress.check()?;
+        let count = size / sample_size as u64;
+        let mut next_sample = [0_u8; 56];
+        if count > 0 {
             reader
-                .read_exact(&mut sample[..sample_size])
+                .read_exact(&mut next_sample[..sample_size])
                 .map_err(|error| io_error(path, error))?;
+        }
+        for sample_index in 0..count {
+            progress.check()?;
+            std::mem::swap(&mut sample, &mut next_sample);
+            let next_timestamp = if sample_index + 1 < count {
+                reader
+                    .read_exact(&mut next_sample[..sample_size])
+                    .map_err(|error| io_error(path, error))?;
+                Some(i64::from_le_bytes(
+                    next_sample[..8].try_into().expect("eight-byte timestamp"),
+                ))
+            } else {
+                None
+            };
             let timestamp =
                 i64::from_le_bytes(sample[..8].try_into().expect("eight-byte timestamp"));
             let camera_ns = i128::from(timestamp) * multiplier;
@@ -230,6 +272,20 @@ impl SequenceMetadata {
                 self.warnings.push(format!("Chapter {chapter_index} input {input_index} record {record_index}: telemetry timestamps are not strictly increasing; original sample order is retained."));
                 ordering_warning = true;
             }
+            // A corrupt raw block can contain an isolated plausible timestamp.
+            // Require continuity on at least one side before interpolating it.
+            let nearby = |a: i64, b: i64| {
+                b > a
+                    && i128::from(b.abs_diff(a)) * multiplier
+                        <= crate::motion::FusionOptions::default()
+                            .max_sample_gap
+                            .as_nanos() as i128
+            };
+            let isolated = id == 3
+                && count > 1
+                && exposure_clock.is_some()
+                && !previous_timestamp.is_some_and(|t| nearby(t, timestamp))
+                && !next_timestamp.is_some_and(|t| nearby(timestamp, t));
             previous_timestamp = Some(timestamp);
             let timeline_ns = if mapping {
                 Some(
@@ -239,8 +295,14 @@ impl SequenceMetadata {
                         - adjustment.expect("validated adjustment"))
                     .to_string(),
                 )
-            } else {
+            } else if isolated {
                 None
+            } else {
+                adjustment
+                    .and_then(|offset| {
+                        exposure_clock?.presentation_ns_at_camera_ns(camera_ns - offset)
+                    })
+                    .map(|ns| (timeline_start.as_nanos() as i128 + ns).to_string())
             };
             let mut row = json!({
                 "chapter_index": chapter_index, "input_index": input_index,
@@ -341,5 +403,87 @@ impl SequenceMetadata {
             warnings: self.warnings,
             item_count: self.record_count,
         })
+    }
+}
+
+fn has_timelapse(metadata: &InsvMetadata) -> bool {
+    metadata.timelapse_interval.is_some_and(|value| value > 0.0)
+        || metadata
+            .timelapse_interval_ms
+            .is_some_and(|value| value > 0)
+}
+
+/// Resolve the primary and optional secondary clocks in original track order,
+/// the same association used by file stabilization before optical lens reversal.
+fn archive_exposure_clocks(
+    path: &Path,
+    metadata: &InsvMetadata,
+) -> Result<(ExposureTimeline, Option<ExposureTimeline>)> {
+    let mut reader =
+        crate::InsvReader::new(File::open(path).map_err(|error| io_error(path, error))?)?;
+    let records = reader.records()?;
+    let tracks = reader.video_presentation_timestamps()?;
+    let first_pts = tracks
+        .first()
+        .filter(|_| tracks.len() <= 2)
+        .ok_or_else(|| Error::InvalidMedia("expected one or two video clocks".into()))?;
+    let anchor = metadata
+        .first_frame_timestamp
+        .ok_or_else(|| Error::MissingCapability("no first-frame camera timestamp".into()))?;
+    // The exposure decoder normalizes common-layout milliseconds to microseconds.
+    let anchor = match metadata.is_raw_gyro {
+        Some(true) => anchor,
+        Some(false) => anchor.checked_mul(1_000).ok_or_else(|| {
+            Error::InvalidMedia("exposure clock anchor overflows microseconds".into())
+        })?,
+        None => return Err(Error::MissingCapability("unknown camera clock unit".into())),
+    };
+    let mut clock = |id, pts: &[i64]| -> Result<Option<ExposureTimeline>> {
+        let mut matched = records.iter().filter(|record| record.id == id);
+        let Some(record) = matched.next() else {
+            return Ok(None);
+        };
+        if matched.next().is_some() || record.format != 0 {
+            return Err(Error::MissingCapability(
+                "ambiguous exposure record or encoding".into(),
+            ));
+        }
+        let bytes = reader.read_record_payload(record, 10_000_000 * 16)?;
+        let samples = crate::telemetry::decode_camera_exposure_record(&bytes, metadata)?;
+        ExposureTimeline::new(&samples, anchor, pts).map(Some)
+    };
+    let primary = clock(4, first_pts)?
+        .ok_or_else(|| Error::MissingCapability("no primary exposure record".into()))?;
+    let secondary = clock(12, tracks.get(1).unwrap_or(first_pts))?;
+    Ok((primary, secondary))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn real_x4_exposure_archive_uses_sample_table_anchor_and_preserves_outside_rows() {
+        let Some(path) = std::env::var_os("INSTA360_RS_X4_SAMPLE") else {
+            return;
+        };
+        let path = Path::new(&path);
+        let meta = crate::InsvReader::new(File::open(path).unwrap())
+            .unwrap()
+            .metadata()
+            .unwrap();
+        let (clock, secondary) = archive_exposure_clocks(path, &meta).unwrap();
+        assert!(secondary.is_none());
+        assert_eq!(clock.presentation_ns_at_camera_ns(2_187_147_000), None);
+        assert_eq!(clock.presentation_ns_at_camera_ns(2_353_962_000), Some(0));
+        assert_eq!(
+            clock.presentation_ns_at_camera_ns(2_387_328_000),
+            Some(33_367_000)
+        );
+        assert_eq!(
+            clock.presentation_ns_at_camera_ns(2_370_645_000),
+            Some(16_683_500)
+        );
+        assert_eq!(clock.presentation_ns_at_camera_ns(19_636_287_000), None);
     }
 }

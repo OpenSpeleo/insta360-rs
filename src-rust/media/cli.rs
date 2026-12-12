@@ -74,7 +74,7 @@ enum Command {
         /// Interval length in seconds. Defaults to the rest of the recording.
         #[arg(long)]
         duration: Option<f64>,
-        /// Audio handling. Copy is reserved until synchronized remuxing is implemented.
+        /// Copy complete source audio packets in the selected interval, or drop audio.
         #[arg(long, value_enum, default_value_t = CliAudioPolicy::Drop)]
         audio: CliAudioPolicy,
         /// Hardware codec policy, independent of the stitch backend.

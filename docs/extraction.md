@@ -197,13 +197,16 @@ at chapter boundaries remain explicit rather than being discarded or
 deduplicated. Rows are in source traversal order; consumers must use timestamps
 and provenance rather than assume strict global timestamp ordering.
 
-Telemetry alignment requires a supported declared clock mapping. Unknown or
-unsupported mappings retain original records and available camera-clock samples,
-with null timeline timestamps and warnings rather than fabricated video
-alignment. This includes exposure-file and timelapse mappings until those
-transformations are qualified for this export. Metadata interpretation does not
-require camera calibration, supported stitching profiles, video decoding or
-re-encoding.
+For decoder-clock recordings the archive uses the first-frame anchor. For
+exposure-file mapping, it pairs the primary and optional secondary exposure
+records with the presentation timestamps in the actual video sample tables. The
+first frame uses the nearest exposure to the recorded anchor. Camera times
+between frame exposures interpolate on this mapping, including the valid gyro
+adjustment. Pre-roll or trailing measurements outside the aligned exposure
+interval retain a null timeline timestamp. Malformed clocks, ambiguous records,
+timelapse and edited frame maps preserve the raw payload and emit a warning.
+Each chapter and input has independent clocks. No video decode or optical
+calibration is required.
 
 All raw packet PTS/DTS values remain unchanged. Continuous files use one
 video-based time origin shared with audio per input, then add the chapter's

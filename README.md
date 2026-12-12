@@ -62,8 +62,8 @@ frame. Stitched exports use software decoding; native random-access previews can
 use hardware decoding with software fallback. The crate does **not** currently
 run AI seam inference or ColorPlus, or preserve 10-bit depth in stitched output.
 Explicit HDR/PQ/HLG/Dolby stitched input is rejected until tone mapping is
-supported. Supported X5 recordings have gravity-referenced stabilization and
-sensor readout correction on both CPU and GPU; see
+supported. Qualified X4 and X5 recordings have gravity-referenced stabilization
+and sensor readout correction on both CPU and GPU; see
 [stabilization](docs/stabilization.md).
 
 ## Camera support
@@ -76,12 +76,21 @@ conversion, and real-recording qualification are separate contracts.
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
 | Metadata and encoded extraction          | Camera-independent one/two-file inputs; all packet bytes and metadata retained                                     | Codec-copy convenience files depend on the muxer                                                  |
 | Calibration inspection                   | V1/V2/V3/V6, camera-scoped optical IDs                                                                             | V1 sensor-crop conversion remains unavailable                                                     |
-| CPU/GPU stitching and image/video export | Registered V1/V2/V3/V6 calibrations; validated dual-track, two-file, or metadata-proven horizontal packed panorama | Synthetic cross-camera/layout tests; supplied X5 recording is the real-camera reference           |
+| CPU/GPU stitching and image/video export | Registered V1/V2/V3/V6 calibrations; validated dual-track, two-file, or metadata-proven horizontal packed panorama | X4 dual-track and X5 dive-case recording tests; see the recording-specific qualification below    |
 | Housing and guards                       | Automatic recorded-state detection and independent explicit overrides                                              | Only registered profiles and evidence-backed conversions; see the complete catalog                |
 | X5 Pro correction                        | State 10/11 selects lens 119/120, native physical curves and distinct radial masks                                 | Corrected geometry supersedes earlier results using 117/118                                       |
-| Stabilization/readout                    | Supported X5 sensor and timing profiles                                                                            | Other cameras use stabilization Off unless their motion profile is established                    |
+| Stabilization/readout                    | X5 profiles and X4 native dual-2880-square mode with continuous motion coverage                                    | X4 readout requires the measured firmware, sensor crop, timing and track transforms               |
 | I-Log conversion                         | Identified X5 I-Log to Rec.709; explicit low-level LUT APIs                                                        | No HDR tone mapping or 10-bit stitched output                                                     |
 | Underwater restoration                   | Opt-in scalar Legacy; optional independent MNN AI engine                                                           | Formula/resource/inference tests, without Studio pixel-equivalence or scene-quality qualification |
+
+The
+[X4 LFS recording](tests/fixtures/recordings/README.md#insta360-x4-dual-lens-video)
+covers dual HEVC tracks, AAC, plastic guards, a bare V3 trailer and bounded
+stabilization with measured shutter-readout correction. Sparse indices address
+the original recording even when earlier GOPs are damaged. HEVC MP4 exports
+carry the `hvc1` sample entry for native macOS playback. See
+[X4 calibration and motion](docs/stabilization.md) for the evidence and readout
+limits.
 
 Input layout is validated from the actual streams and metadata, never inferred
 solely from the camera name. Extraction leaves packed fisheyes packed. Decoded

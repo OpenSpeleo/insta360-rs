@@ -331,6 +331,7 @@ fn extract_impl(
                     sequence
                         .map(|s| s.chapters[chapter_index].duration)
                         .unwrap_or_default(),
+                    &source,
                     &destination,
                     references,
                     &container.description,

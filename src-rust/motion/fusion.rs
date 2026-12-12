@@ -144,9 +144,35 @@ impl AttitudeTrack {
     /// Rejects nonfinite samples, nonmonotonic timestamps, telemetry gaps,
     /// possible gyro saturation, unqualified initial gravity, and size limits.
     pub fn new(samples: &[MotionSample], options: FusionOptions) -> Result<Self> {
+        Self::new_with_initialization_fallback(samples, options, None)
+    }
+
+    /// The file adapter may inspect an extended initial interval after a
+    /// startup shock. All structural and per-observation gates still apply.
+    pub(crate) fn new_with_initialization_fallback(
+        samples: &[MotionSample],
+        options: FusionOptions,
+        fallback: Option<Duration>,
+    ) -> Result<Self> {
         let options = options.validate()?;
         validate_samples(samples, options)?;
-        let (initial, initialization) = initialize(samples, options)?;
+        let mut initial = initialize(samples, options)?;
+        if initial.is_none() {
+            if let Some(window) = fallback.filter(|window| *window > options.initialization_window)
+            {
+                let extended = FusionOptions {
+                    initialization_window: window,
+                    ..options
+                }
+                .validate()?;
+                initial = initialize(samples, extended)?;
+            }
+        }
+        let (initial, initialization) = initial.ok_or_else(|| {
+            invalid(
+                "cannot initialize gravity from a sufficiently long, consistent initial interval",
+            )
+        })?;
         Self::integrate(samples, options, initial, 0.0, [0.0; 3], initialization)
     }
 
@@ -410,7 +436,7 @@ impl InitialGravityWindow {
 fn initialize(
     samples: &[MotionSample],
     options: FusionOptions,
-) -> Result<(Orientation, InitialGravityWindow)> {
+) -> Result<Option<(Orientation, InitialGravityWindow)>> {
     let mut relative = Orientation::IDENTITY;
     let mut candidate: Option<InitialGravityWindow> = None;
     let mut best = None;
@@ -459,9 +485,9 @@ fn initialize(
     // Select the longest coherent contiguous interval, so a startup shock does
     // not pin initialization to the first reading. Keep the magnitude, angular,
     // and minimum-duration gates, and never bridge a rejected observation.
-    let initialization = best.ok_or_else(|| {
-        invalid("cannot initialize gravity from a sufficiently long, consistent initial interval")
-    })?;
+    let Some(initialization) = best else {
+        return Ok(None);
+    };
     let direction = scale(initialization.sum, 1.0 / vector_length(initialization.sum));
     let tilt = if direction[2] < -1.0 + 1.0e-12 {
         // Cross products vanish for antiparallel vectors; choose a deterministic
@@ -475,10 +501,10 @@ fn initialize(
         let right = tilt.rotate_vector([0.0, 1.0, 0.0]);
         right[1].atan2(right[0]) - PI * 0.5
     });
-    Ok((
+    Ok(Some((
         Orientation::from_axis_angle(UP, -heading)? * tilt,
         initialization,
-    ))
+    )))
 }
 
 fn qualified_acceleration(acceleration: [f64; 3], options: FusionOptions) -> Option<[f64; 3]> {
@@ -649,6 +675,33 @@ mod tests {
         (0..=seconds * 100)
             .map(|i| sample(i as f64 * 0.01, accel, omega))
             .collect()
+    }
+
+    #[test]
+    fn extended_initialization_requires_a_qualified_window_and_preserves_clean_startup() {
+        let options = FusionOptions::default();
+        let fallback = Some(Duration::from_secs(4));
+        let mut samples = constant_samples(UP, [0.0; 3], 2);
+        let strict = AttitudeTrack::new(&samples, options).unwrap();
+        let extended =
+            AttitudeTrack::new_with_initialization_fallback(&samples, options, fallback).unwrap();
+        assert_eq!(strict.diagnostics(), extended.diagnostics());
+        for sample in &mut samples[..80] {
+            sample.acceleration = [2.0, 0.0, 0.0];
+        }
+        assert!(AttitudeTrack::new(&samples, options).is_err());
+        let recovered =
+            AttitudeTrack::new_with_initialization_fallback(&samples, options, fallback).unwrap();
+        assert_eq!(
+            recovered.diagnostics().initialization_start,
+            Duration::from_millis(800)
+        );
+        for sample in &mut samples {
+            sample.acceleration = [2.0, 0.0, 0.0];
+        }
+        assert!(
+            AttitudeTrack::new_with_initialization_fallback(&samples, options, fallback).is_err()
+        );
     }
 
     #[test]

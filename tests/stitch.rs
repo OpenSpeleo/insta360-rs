@@ -1,6 +1,9 @@
 mod common;
 #[path = "common/correspondence.rs"]
 mod correspondence;
+#[cfg(all(feature = "gpu", feature = "media"))]
+#[path = "common/gpu.rs"]
+mod gpu_policy;
 #[path = "common/rolling_shutter.rs"]
 mod rolling_shutter;
 
@@ -9,6 +12,79 @@ use insta360_rs::{
     CpuStitcher, EquirectangularProjection, Error, LensFrame, Orientation, PanoramaFrame,
     StitchEngine,
 };
+
+#[cfg(feature = "media")]
+#[test]
+fn x4_guard_preserves_smooth_sky_across_both_seams() {
+    use insta360_rs::{
+        media::Exporter, EffectiveBackend, FrameSelection, ImageExportOptions, ImageFormat,
+        InputSet, ProcessingBackend, Stabilization, StitchConfig,
+    };
+    use std::time::Duration;
+    let Some(path) = std::env::var_os("INSTA360_RS_X4_SAMPLE") else {
+        return;
+    };
+    let inputs = InputSet::new(vec![path.into()]).unwrap();
+    for (backend, expected_backend) in [
+        (ProcessingBackend::Cpu, EffectiveBackend::Cpu),
+        #[cfg(feature = "gpu")]
+        (ProcessingBackend::Gpu, EffectiveBackend::Gpu),
+    ] {
+        #[cfg(feature = "gpu")]
+        if backend == ProcessingBackend::Gpu && !gpu_policy::gpu_available_or_skip() {
+            continue;
+        }
+        let config = StitchConfig {
+            backend,
+            stabilization: Stabilization::Off,
+            projection: Some(EquirectangularProjection {
+                width: 3200,
+                height: 1600,
+            }),
+            ..StitchConfig::default()
+        };
+        let patches = [(10_010, 2430, 1120), (12_012, 766, 1120)];
+        let times = patches
+            .iter()
+            .map(|&(time, _, _)| Duration::from_millis(time))
+            .collect();
+        let directory = tempfile::tempdir().unwrap();
+        let result = Exporter::new(inputs.clone(), config)
+            .unwrap()
+            .export_frames(
+                directory.path(),
+                FrameSelection::Timestamps(times),
+                ImageExportOptions {
+                    format: ImageFormat::Png,
+                    ..ImageExportOptions::default()
+                },
+            )
+            .wait()
+            .unwrap();
+        assert_eq!(result.backend.selected, expected_backend);
+        assert_eq!(result.outputs.len(), patches.len());
+        for (path, (_, x, y)) in result.outputs.iter().zip(patches) {
+            let image = image::open(path).unwrap().to_rgb8();
+            let mean = |cx: u32| {
+                let mut total = 0.0;
+                for row in y..y + 9 {
+                    for column in cx - 2..=cx + 2 {
+                        let [r, g, b] = image.get_pixel(column, row).0.map(f64::from);
+                        total += 0.299 * r + 0.587 * g + 0.114 * b;
+                    }
+                }
+                total / 45.0
+            };
+            let [left, center, right] = [x - 20, x, x + 20].map(mean);
+            assert!(center > 180.0, "{backend:?} expected bright sky at {x},{y}");
+            let curvature = (left + right) * 0.5 - center;
+            assert!(
+                curvature.abs() < 2.5,
+                "{backend:?} at {x},{y}: {left}, {center}, {right}"
+            );
+        }
+    }
+}
 
 fn solid_lens(width: u32, height: u32, color: [u8; 3]) -> LensFrame {
     let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);

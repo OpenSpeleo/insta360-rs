@@ -238,7 +238,7 @@ impl MediaStream {
         unsafe {
             (*context.as_mut_ptr()).max_pixels = MAX_FRAME_PIXELS as i64;
         }
-        let mut decoder = context.decoder();
+        let mut decoder = checked_video_decoder(context);
         decoder.set_packet_time_base(self.info.time_base.as_ffmpeg());
         let decoder = decoder
             .video()
@@ -638,6 +638,20 @@ struct RgbScaler {
 // and is used only through &mut access. Moving ownership between worker threads
 // does not allow concurrent access to libswscale state. It is intentionally !Sync.
 unsafe impl Send for RgbScaler {}
+
+// HEVC can silently return a partly concealed picture even after reporting
+// an invalid slice. Ask the decoder to propagate this as an error before a
+// damaged picture can be selected, stitched or exported under a valid PTS.
+pub(crate) fn checked_video_decoder(
+    context: ffmpeg::codec::context::Context,
+) -> ffmpeg::codec::decoder::Decoder {
+    let is_hevc = context.id() == ffmpeg::codec::Id::HEVC;
+    let mut decoder = context.decoder();
+    if is_hevc {
+        decoder.check(ffmpeg::codec::decoder::Check::EXPLODE);
+    }
+    decoder
+}
 
 pub(crate) fn open_input(path: &Path) -> Result<ffmpeg::format::context::Input> {
     ffmpeg::init().map_err(|error| media_error("initializing stream reader", error))?;

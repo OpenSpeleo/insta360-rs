@@ -10,6 +10,9 @@ use super::{ComponentExtraction, ProgressTracker};
 use crate::error::io_error;
 use crate::{Error, InsvReader, Result};
 
+#[path = "x4_records.rs"]
+mod x4_records;
+
 const MAGIC: &[u8; 32] = b"8db42d694ccc418790edff439fe026bf";
 const GYRO_MAGIC: &[u8; 32] = b"9c792b1ac55c40418d36ffb0d1d16b58";
 const MAX_BOXES: usize = 65_536;
@@ -111,6 +114,31 @@ fn extract_container_impl(
         }
         for (index, record) in tail.records.iter().enumerate() {
             records.push(extractor.extract_record(index, record)?);
+        }
+        let x4 = tail.valid
+            && tail.version == 3
+            && records.iter().any(|record| {
+                record
+                    .pointer("/decoded/metadata/camera_name")
+                    .and_then(Value::as_str)
+                    .and_then(crate::profile::camera_profile_for_name)
+                    .is_some_and(|profile| profile.camera == crate::CameraModel::X4)
+            });
+        if x4 {
+            for (index, (record, description)) in tail.records.iter().zip(&mut records).enumerate()
+            {
+                match extractor.x4_details(index, record, &tail.records) {
+                    Ok(Some((encoding, details))) => {
+                        description["encoding"] = json!(encoding);
+                        description["decoded"] = details;
+                    }
+                    Err(Error::InvalidMedia(reason)) => extractor
+                        .warnings
+                        .push(format!("X4 record {index}: {reason}; raw payload retained")),
+                    Err(error) => return Err(error),
+                    Ok(None) => {}
+                }
+            }
         }
         if let Some((offset, size)) = tail.metadata {
             let path = PathBuf::from("extra-info/metadata-v2.bin");
@@ -542,8 +570,9 @@ impl Extractor<'_> {
                 match crate::container::parse_metadata(&bytes) {
                     Ok(metadata) => {
                         let path = PathBuf::from(format!("metadata/record-{index:04}.json"));
-                        let parsed = serde_json::to_value(&metadata)
+                        let mut parsed = serde_json::to_value(&metadata)
                             .map_err(|error| Error::Media(format!("could not serialize INSV metadata: {error}")))?;
+                        parsed["capture_details"] = json!(metadata.capture_details());
                         self.write_json(&path, &parsed)?;
                         description["encoding"] = json!("protobuf_metadata");
                         description["decoded"] = json!({"path": path, "metadata": parsed});

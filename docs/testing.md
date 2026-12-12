@@ -52,7 +52,26 @@ Shared, redistributable recordings live in `tests/fixtures/recordings/` as Git
 LFS objects, named by camera (for example, `x4.insv`, `x5.insv`, and `x6.insv`).
 See the [recordings guide](../tests/fixtures/recordings/README.md) for fetching,
 adding, and documenting samples. These files are excluded from published Rust
-and Python packages and are not automatically consumed by tests.
+and Python packages. CI exercises the checked-in X4 clip on each supported
+platform. From the SDK root with its normal FFmpeg environment, run:
+
+```sh
+python3 scripts/ci/hydrate-lfs.py INSTA360_RS_X4_SAMPLE=tests/fixtures/recordings/insta360-x4.insv
+export INSTA360_RS_X4_SAMPLE="$PWD/tests/fixtures/recordings/insta360-x4.insv"
+bash scripts/ci/test-x4.sh --all-features
+cargo test --locked --all-features
+python -I src-python/scripts/run-tests.py
+```
+
+The dedicated Rust tests verify original packet and record payload digests,
+track PTS and exact selected PNGs. The broader suites use the same path for
+metadata, guard conversion, seam radiometry, signed image motion and timing.
+Installed-wheel tests verify copied AAC packet contents, HEVC configuration and
+sample NAL units, strict decode, and macOS AVFoundation playback. The hardware
+path runs the same MP4 checks wherever the linked FFmpeg SDK and host expose a
+usable hardware HEVC encoder. For the source condition and the intervals these
+checks exercise, see the
+[recording inventory](../tests/fixtures/recordings/README.md#insta360-x4-dual-lens-video).
 
 Private or separately supplied large recordings remain out of tree through
 `INSTA360_RS_FIXTURE_DIR`. The initial corpus contains the supplied X5 dive-case

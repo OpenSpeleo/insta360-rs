@@ -1,6 +1,8 @@
 use insta360_rs::calibration::OffsetSource;
-use insta360_rs::container::{EmbeddedOffset, InsvMetadata};
-use insta360_rs::{CalibrationResolver, Environment, Housing, OpticalSelection};
+use insta360_rs::container::{EmbeddedOffset, InsvMetadata, OffsetState};
+use insta360_rs::{
+    CalibrationResolver, Environment, Housing, InsvReader, LensAccessory, OpticalSelection,
+};
 
 fn metadata(camera: &str, lens_id: u32, version: u8) -> InsvMetadata {
     let mut fields = vec!["2".to_owned()];
@@ -99,6 +101,103 @@ fn x4_v6_conversions_match_independent_qr_fit_and_preserve_per_unit_terms() {
             .unwrap();
         assert_eq!(repeated.lenses, converted.lenses);
         assert_eq!(repeated.raw_offset, converted.raw_offset);
+    }
+}
+
+#[test]
+fn x4_plastic_guard_requires_a_supported_factory_offset_or_an_encoded_match() {
+    let resolver = CalibrationResolver::default();
+    let select = |source, version| {
+        let mut input = metadata("Insta360 X4", source, version);
+        input.offset_state = Some(OffsetState::X4PlasticLensGuard);
+        resolver.resolve_metadata(&input, &OpticalSelection::default(), OffsetSource::Current)
+    };
+    assert!(select(87, 6).is_err());
+    assert!(select(71, 3).is_err());
+    let encoded = select(107, 3).unwrap();
+    assert_eq!(
+        encoded.raw_offset,
+        metadata("Insta360 X4", 107, 3).offsets[0].value
+    );
+    assert_eq!(select(71, 6).unwrap().lenses[0].lens_type, 107);
+}
+
+#[test]
+fn recorded_x4_plastic_guard_matches_an_independent_radial_fit() {
+    let Some(path) = std::env::var_os("INSTA360_RS_X4_SAMPLE") else {
+        return;
+    };
+    let file = std::fs::File::open(path).expect("configured X4 recording");
+    let metadata = InsvReader::new(file).unwrap().inspect().unwrap().metadata;
+    assert_eq!(metadata.offset_state, Some(OffsetState::X4PlasticLensGuard));
+    let resolver = CalibrationResolver::default();
+    for source in [OffsetSource::Current, OffsetSource::Original] {
+        let guarded = resolver
+            .resolve_metadata(&metadata, &OpticalSelection::default(), source)
+            .unwrap();
+        let explicit = resolver
+            .resolve_metadata(
+                &metadata,
+                &OpticalSelection::with_lens_accessory(LensAccessory::ProtectorA),
+                source,
+            )
+            .unwrap();
+        assert_eq!(guarded.lenses, explicit.lenses);
+        let bare = resolver
+            .resolve_metadata(
+                &metadata,
+                &OpticalSelection::with_lens_accessory(LensAccessory::None),
+                source,
+            )
+            .unwrap();
+        let report = guarded.optical_resolution.as_ref().unwrap();
+        assert_eq!((report.source_lens_id, report.target_lens_id), (71, 107));
+        assert!(report.sensor_crop_applied);
+        assert_eq!(report.effective.lens_accessory, LensAccessory::ProtectorA);
+        assert_eq!((guarded.canvas_width, guarded.canvas_height), (11520, 5760));
+        // Modified Gram-Schmidt QR on the sampled native 107 curve and the
+        // fixture's V6 records, independent of the production LDLT solver.
+        let radii = [
+            [
+                417.4681557802,
+                1299.3113277446,
+                2255.6176836692,
+                2704.3642090474,
+                2803.3977476638,
+            ],
+            [
+                417.0252041558,
+                1297.9327026801,
+                2253.2243765315,
+                2701.4947625933,
+                2800.4232223762,
+            ],
+        ];
+        for ((lens, original), expected) in guarded.lenses.iter().zip(&bare.lenses).zip(radii) {
+            assert_eq!(original.lens_type, 71);
+            assert_eq!(lens.lens_type, 107);
+            assert_eq!(lens.xi, original.xi);
+            assert_eq!((lens.cx, lens.cy), (original.cx, original.cy));
+            assert_eq!(lens.translation, original.translation);
+            assert_eq!(lens.orientation, original.orientation);
+            assert_eq!(
+                lens.distortion_coefficients[5..],
+                original.distortion_coefficients[5..]
+            );
+            assert_eq!(lens.fx, lens.fy);
+            for (angle, reference) in [15_f64, 45., 75., 90., 94.].into_iter().zip(expected) {
+                let theta = angle.to_radians();
+                let u = theta.sin() / (theta.cos() + lens.xi.unwrap());
+                let radial = lens.distortion_coefficients[..5]
+                    .iter()
+                    .zip([3, 5, 7, 9, 11])
+                    .fold(u, |sum, (k, power)| sum + k * u.powi(power));
+                assert!(
+                    (lens.fx * radial - reference).abs() < 1e-6,
+                    "projected radius at {angle} degrees"
+                );
+            }
+        }
     }
 }
 
