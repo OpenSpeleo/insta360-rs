@@ -55,6 +55,13 @@ Keep these support boundaries explicit.
   explicitly.
 - **Meaningful Tests**: Test behavior, failure paths, and public contracts with
   independent expectations and generated fixtures.
+- **Use real implementations in Rust and Python.** This rule applies across the
+  SDK, bindings, tests and build tooling. Do not use mocks, monkeypatches,
+  spies, scripted workers, or substitute executables to manufacture results.
+  Exercise the real parser, decoder, filesystem, subprocess, or hardware API.
+  Generated input files, malformed media, and numerical reference data are valid
+  fixtures. Run platform-specific behavior on its native CI runner and report
+  unavailable capabilities explicitly.
 
 ## Task Management
 
@@ -225,12 +232,12 @@ Do not add `--all-features` to that Python Rust test command or replace these
 commands with `cargo test --workspace --all-features`: `extension-module` is
 wheel-only and removes the libpython linkage needed by Rust test executables.
 
-Rebuild the native extension after Rust changes. In an activated Python virtual
-environment with Maturin and the native prerequisites installed:
+Test the editable extension from the SDK root. Rebuild after Rust changes:
 
 ```sh
-maturin develop --locked --manifest-path src-python/Cargo.toml
-python -I -X faulthandler src-python/scripts/run-tests.py
+uv sync --project src-python --locked --reinstall-package insta360-rs
+cd src-python
+uv run pytest
 ```
 
 For package and build-tool changes, use the applicable checks:
@@ -248,8 +255,10 @@ Media builds need FFmpeg headers and linkable libraries. Generated media tests
 also need `ffmpeg`, `ffprobe`, and suitable fixture encoders. The strict Python
 runner requires the installed native extension and linked software HEVC support.
 Use `INSTA360_RS_REQUIRE_GPU=1` when GPU coverage is required; CI uses Mesa's
-software Vulkan adapter. Set `INSTA360_RS_X5_SAMPLE` to the path of the real X5
-recording for tests that require it.
+software Vulkan adapter. Real-camera tests load the shared recording catalog and
+use `INSTA360_RS_RECORDINGS_DIR` for the hydrated directory. A per-recording
+override follows `INSTA360_RS_<ID>_SAMPLE`. Extend the catalog when adding
+recordings and keep CI and generic test suites model-independent.
 
 Synthetic fixtures and software GPU tests establish specific contracts, not
 real-camera or physical-GPU release qualification. Follow

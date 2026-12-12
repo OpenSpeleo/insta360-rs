@@ -1,0 +1,1084 @@
+{
+  "recordings": [
+    {
+      "id": "x4",
+      "camera": "X4",
+      "camera_name": "Insta360 X4",
+      "firmware": "v1.8.30_build1",
+      "size": 182373634,
+      "width": 2880,
+      "height": 2880,
+      "fps": [
+        30000,
+        1001
+      ],
+      "gyro_count": 17456,
+      "exposure_count": 524,
+      "trailer_offset": 171740027,
+      "source_lens": 71,
+      "target_lens": 107,
+      "motion": "scoped_readout",
+      "streams": [
+        {
+          "kind": "video",
+          "codec": "hevc",
+          "codec_tag": "hvc1",
+          "time_base": [
+            1,
+            30000
+          ],
+          "packets": 517,
+          "payload_sha256": "c1fe40da584797eb4b8e5ee5366a816aefba161bf09e81ad21a6658eb26e6967",
+          "timing_sha256": "90d1f633fa4c0fb341dcd49ef949fc94806ad997b3e9b741e861757ec2e814dc",
+          "extradata_sha256": "5aea67ef0583656d6ea30b5dcc547f9f92d5032ff745ed07f986460c68e7a641"
+        },
+        {
+          "kind": "video",
+          "codec": "hevc",
+          "codec_tag": "hvc1",
+          "time_base": [
+            1,
+            30000
+          ],
+          "packets": 517,
+          "payload_sha256": "15dc6d96af3dfa74865fcebe7d20e8bdc5f5c26efc4e49c61449d6b59f0f8212",
+          "timing_sha256": "927302217fb438c69b8ec4e5ef7370f994508f94222cdaf0027ed5041ea971b4",
+          "extradata_sha256": "5aea67ef0583656d6ea30b5dcc547f9f92d5032ff745ed07f986460c68e7a641"
+        },
+        {
+          "kind": "audio",
+          "codec": "aac",
+          "codec_tag": "mp4a",
+          "time_base": [
+            1,
+            48000
+          ],
+          "packets": 807,
+          "payload_sha256": "db5d354f634d0e5ad0a92630af87b57bc5e96d7eabded1afc8c7aded24da5ca8",
+          "timing_sha256": "327ca3a62791fa29162a9736da74af7b3e3515bb5b2b3e24a8dd52d9c78c7e96",
+          "extradata_sha256": "2b71f59afc88bcb2c5883b6f8085fd273a792b3b25d5167c9745ab874b057829"
+        }
+      ],
+      "sdk": {
+        "boxes": [
+          "ftyp",
+          "wide",
+          "mdat",
+          "moov"
+        ],
+        "first_frame_us": 2353962,
+        "offset_versions": [
+          1,
+          2,
+          3,
+          6
+        ],
+        "trailer_sha256": "9093552c91eceb5e06d56698c0f2093e6bf3ab9e549e21df0261bf03e4bfb9b4",
+        "directory_sha256": "f07e13643bbd29d3a921ac5b70ef186ab404a57843b4d969815cae0585669b34",
+        "exposures": [
+          {
+            "id": 4,
+            "count": 524,
+            "first_us": 2187147,
+            "last_us": 19636287
+          }
+        ],
+        "records": [
+          {
+            "id": 1,
+            "format": 1,
+            "size": 2950,
+            "sha256": "64044661de2571569d8f0ba0b7a4dd7c5d6d73f3c6fbb9c8e61d032ca80d11c6",
+            "encoding": "protobuf_metadata",
+            "directory_slot": 1,
+            "offset": 182370350
+          },
+          {
+            "id": 2,
+            "format": 0,
+            "size": 1228840,
+            "sha256": "08381beff84df49a6c832cf347086bc944983e96421003ea795d27ea99430ab5",
+            "encoding": "nv12_thumbnail",
+            "decoded": {
+              "width": 1280,
+              "height": 640,
+              "chroma_offset": 819240,
+              "data_offset": 40,
+              "pixel_format": "nv12",
+              "stride": 1280
+            },
+            "directory_slot": 2,
+            "offset": 181141504
+          },
+          {
+            "id": 3,
+            "format": 0,
+            "size": 349120,
+            "sha256": "4883750dcd1fc248f27889beaedfb8068474c0a874216a07bfef2ca25be2a602",
+            "encoding": "opaque",
+            "directory_slot": 3,
+            "offset": 180748288
+          },
+          {
+            "id": 4,
+            "format": 0,
+            "size": 8384,
+            "sha256": "6c304870f71e42cf1e3568d9fd3bcf7d4edf1ea17347edb1a01fa9e32b15149e",
+            "encoding": "opaque",
+            "directory_slot": 4,
+            "offset": 180617216
+          },
+          {
+            "id": 9,
+            "format": 0,
+            "size": 24864,
+            "sha256": "bf3bc5e6aea1ff5bd7254c24a74cfc016acc26ed97c5be70162f0184c195c2af",
+            "encoding": "aaa",
+            "decoded": {
+              "sample_count": 518,
+              "stride": 48
+            },
+            "jsonl": {
+              "count": 518,
+              "first": {
+                "timestamp": 2839,
+                "iso": 110
+              },
+              "last": {
+                "timestamp": 20046
+              }
+            },
+            "directory_slot": 9,
+            "offset": 180486144
+          },
+          {
+            "id": 10,
+            "format": 0,
+            "size": 35,
+            "sha256": "87fa83c26bf50c749246b4d70fec92a57789f8cda707432b8ee790b9ead861fa",
+            "encoding": "anchors",
+            "decoded": {
+              "groups": [
+                {
+                  "type": 1,
+                  "timestamps": []
+                },
+                {
+                  "type": 2,
+                  "timestamps": []
+                },
+                {
+                  "type": 3,
+                  "timestamps": []
+                },
+                {
+                  "type": 4,
+                  "timestamps": []
+                },
+                {
+                  "type": 16,
+                  "timestamps": []
+                },
+                {
+                  "type": 17,
+                  "timestamps": []
+                },
+                {
+                  "type": 18,
+                  "timestamps": []
+                }
+              ]
+            },
+            "directory_slot": 10,
+            "offset": 180357650
+          },
+          {
+            "id": 11,
+            "format": 0,
+            "size": 133644,
+            "sha256": "0dd2eec1ad2acc132a2471404fa20e877c959950e6df592302ca399ec7d1983f",
+            "encoding": "aaa_simulation",
+            "decoded": {
+              "sample_count": 518,
+              "stride": 258,
+              "opaque_bytes_per_sample": 254,
+              "timestamp_offset": 0,
+              "timestamp_encoding": "u32le"
+            },
+            "directory_slot": 11,
+            "offset": 180224000
+          },
+          {
+            "id": 22,
+            "format": 0,
+            "size": 8306836,
+            "sha256": "073777d1f9d23c0dbb54804b7989166a2c4b055928ce8d27466446765a287835",
+            "encoding": "shell_recognition_images",
+            "decoded": {
+              "declared_images": 3
+            },
+            "images": {
+              "count": 4,
+              "width": 1664,
+              "height": 832
+            },
+            "directory_slot": 22,
+            "offset": 171835392
+          }
+        ],
+        "native_frames": [
+          {
+            "ordinal": 303,
+            "lens_sha256": [
+              "7d2ccea985a9dbe71e152c7de6b097cbe7db80598d6e2a286a7b143ed5bc04b5",
+              "06e6db6ffde8ed1ce334f26cf1c26311629d716af399e877551a1dcd8343fc22"
+            ]
+          },
+          {
+            "ordinal": 307,
+            "lens_sha256": [
+              "ecbfc776325ea2eee47d0e326b101f2d2c3fca1cd00d261cc75e2702ca821544",
+              "16f8801e580c43fe888ba3fa5ed43974a2ed494b5387020817e5b99fe95c8d6a"
+            ]
+          }
+        ],
+        "pixel_format": "yuv420p",
+        "color_space": "bt709",
+        "color_primaries": "bt709",
+        "color_transfer": "bt709",
+        "color_range": "full",
+        "readout_ms": 8.956889152526855,
+        "capture_values": {
+          "dimension": [
+            2880,
+            2880
+          ],
+          "audio_mode": {
+            "code": 8,
+            "name": "AUDIO_MODE_ADAPTIVE_DENOISE"
+          },
+          "gyro_type": {
+            "code": 1,
+            "name": "INSDEV_IMU_TYPE_40609"
+          },
+          "is_cutting_thumbnail": true,
+          "total_time_ms": 17283,
+          "thumbnail_type": {
+            "code": 1,
+            "name": "THUMBNAIL_TYPE_YUV"
+          }
+        },
+        "movie": {
+          "start_us": 10110000,
+          "duration_us": 150000
+        },
+        "effective_optics": {
+          "housing": "None",
+          "environment": "Air",
+          "lens_accessory": "ProtectorA"
+        },
+        "canvas": [
+          11520,
+          5760
+        ],
+        "damage": {
+          "clean_ordinals": [
+            40,
+            99,
+            300,
+            303,
+            339,
+            360,
+            399
+          ],
+          "damaged_video_ordinal": 0,
+          "motion_gap_ordinals": [
+            0,
+            303
+          ]
+        }
+      },
+      "desktop": {
+        "first_frame": 300,
+        "lens_patch_means": [
+          [
+            216,
+            211,
+            145,
+            132
+          ],
+          [
+            246,
+            228,
+            128,
+            91
+          ]
+        ],
+        "trim_seconds": 0.52,
+        "copied_audio": [
+          {
+            "packets": 23,
+            "sha256": "a513db1bbbc16ea987471657791ec4d51899d3af786d58b1c706979aa0afba15"
+          }
+        ],
+        "housing": "none",
+        "lens_accessory": "protectorA",
+        "optical_evidence": "recordedState",
+        "invalid_motion_start": 1.0
+      },
+      "bindings": {
+        "frame_index": 303,
+        "start": 10.11
+      },
+      "reference_tests": {
+        "core": [
+          "lfs_x4_identifies_all_supplemental_capture_declarations",
+          "lfs_x4_plastic_guard_matches_an_independent_radial_fit"
+        ],
+        "media": [
+          "lfs_x4_guard_preserves_smooth_sky_across_both_seams",
+          "lfs_x4_archive_maps_healthy_sensor_rows_and_retains_damage",
+          "lfs_x4_exposure_archive_uses_sample_table_anchor_and_preserves_outside_rows",
+          "lfs_x4_motion_preserves_discontinuities_and_matches_image_rotations",
+          "lfs_x4_altered_track_matrix_omits_auto_and_rejects_required_readout",
+          "lfs_x4_readout_matches_held_out_image_rays_in_both_native_tracks"
+        ]
+      }
+    },
+    {
+      "id": "x5",
+      "camera": "X5",
+      "camera_name": "Insta360 X5",
+      "firmware": "v1.13.21_build1",
+      "size": 85381451,
+      "width": 3840,
+      "height": 3840,
+      "fps": [
+        30000,
+        1001
+      ],
+      "gyro_count": 3744,
+      "exposure_count": 112,
+      "trailer_offset": 74934492,
+      "source_lens": 113,
+      "target_lens": 119,
+      "motion": "global_readout",
+      "streams": [
+        {
+          "kind": "video",
+          "codec": "hevc",
+          "codec_tag": "hvc1",
+          "time_base": [
+            1,
+            30000
+          ],
+          "packets": 86,
+          "payload_sha256": "754e84ed299473ed2443e1d65d74ab275c8df6470f2ebd26f0d0591f30b1bb25",
+          "timing_sha256": "d0f8f81fb3cef7f78edc829e628c90f74e76558cce2c2d20b4805a1e431920b2",
+          "extradata_sha256": "f77e0e238a608abc74f9f843cb187b922adf8491e409576963e39e53c2005832"
+        },
+        {
+          "kind": "video",
+          "codec": "hevc",
+          "codec_tag": "hvc1",
+          "time_base": [
+            1,
+            30000
+          ],
+          "packets": 86,
+          "payload_sha256": "2369de180379509a848d73f83b88f90cd0dfe870449d6d6befee271256d2a6a0",
+          "timing_sha256": "e9a77d293a355a017b790ea5870345d3d726200a19b3961edcea489d1a9aecb8",
+          "extradata_sha256": "f77e0e238a608abc74f9f843cb187b922adf8491e409576963e39e53c2005832"
+        },
+        {
+          "kind": "audio",
+          "codec": "aac",
+          "codec_tag": "mp4a",
+          "time_base": [
+            1,
+            48000
+          ],
+          "packets": 131,
+          "payload_sha256": "deeb0cb017a28a03664401fa7f79e5b06fd96c705b90dad04d3003e49e2e0f5f",
+          "timing_sha256": "e3a929d61d251748139b62789582c771923e73ec60152e3a11a9cbec81dbe00d",
+          "extradata_sha256": "2b71f59afc88bcb2c5883b6f8085fd273a792b3b25d5167c9745ab874b057829"
+        },
+        {
+          "kind": "data",
+          "codec": "none",
+          "codec_tag": "tmcd",
+          "time_base": [
+            1,
+            30000
+          ],
+          "packets": 1,
+          "payload_sha256": "b835bda6e544363a81af2e4a6d8ea1c9bad1c000552ef4e25e59b6b3c2efba8d",
+          "timing_sha256": "81f5c8938e5128aa1c692a6de08d48df6432af6cbbefa690bb72e9f7e67551aa",
+          "extradata_sha256": "0db78c4b8de5985f06ee156799b67ebf8b461745726969f50bb2dabe72b719db"
+        }
+      ],
+      "sdk": {
+        "boxes": [
+          "ftyp",
+          "wide",
+          "mdat",
+          "moov",
+          "inst"
+        ],
+        "first_frame_us": 42848106,
+        "offset_versions": [
+          1,
+          2,
+          3,
+          6
+        ],
+        "trailer_sha256": "ab3195828375c10b1c79a3ede77d3bfe783b06d3f72b38f1c48af66e565fb751",
+        "directory_sha256": "cda700f02d8f0c31b9f1362a6fd5d4ee5e57b94d3fb8e4cc5d5ea5d3aec0329b",
+        "exposures": [
+          {
+            "id": 4,
+            "count": 112,
+            "first_us": 42080632,
+            "last_us": 45784523
+          }
+        ],
+        "records": [
+          {
+            "id": 1,
+            "format": 1,
+            "size": 3987,
+            "sha256": "a7695035f3388cd2f42fc0057db69e1647fa914ba1d15e8b7bbd46218789c543",
+            "encoding": "protobuf_metadata",
+            "directory_slot": 1,
+            "offset": 85377070
+          },
+          {
+            "id": 2,
+            "format": 0,
+            "size": 1228840,
+            "sha256": "e5804caa0a941c23e50312323a13ed1088eccf9d37b4f69b24d569c61ae633ca",
+            "encoding": "nv12_thumbnail",
+            "decoded": {
+              "width": 1280,
+              "height": 640,
+              "chroma_offset": 819240,
+              "data_offset": 40,
+              "pixel_format": "nv12",
+              "stride": 1280
+            },
+            "directory_slot": 2,
+            "offset": 84148224
+          },
+          {
+            "id": 3,
+            "format": 0,
+            "size": 74880,
+            "sha256": "171f85ef710ce9a4cb11821f64cdaa0a60624660c6e202b2365d35fd5bf64c45",
+            "encoding": "opaque",
+            "directory_slot": 3,
+            "offset": 84017152
+          },
+          {
+            "id": 4,
+            "format": 0,
+            "size": 1792,
+            "sha256": "4954e8e43efcf6c5393418c59391f4fce9a390a559c911ceeec44da4723a97fc",
+            "encoding": "opaque",
+            "directory_slot": 4,
+            "offset": 83886080
+          },
+          {
+            "id": 9,
+            "format": 0,
+            "size": 4128,
+            "sha256": "85f45c99d6ae8040493195efc563ad96dedaeea99e07733ba1f0dd4645ee0d62",
+            "encoding": "aaa",
+            "decoded": {
+              "sample_count": 86,
+              "stride": 48
+            },
+            "jsonl": {
+              "count": 86,
+              "first": {
+                "timestamp": 43044
+              },
+              "last": {
+                "timestamp": 45903
+              }
+            },
+            "directory_slot": 9,
+            "offset": 83755008
+          },
+          {
+            "id": 10,
+            "format": 0,
+            "size": 35,
+            "sha256": "87fa83c26bf50c749246b4d70fec92a57789f8cda707432b8ee790b9ead861fa",
+            "encoding": "anchors",
+            "decoded": {
+              "groups": [
+                {
+                  "type": 1,
+                  "timestamps": []
+                },
+                {
+                  "type": 2,
+                  "timestamps": []
+                },
+                {
+                  "type": 3,
+                  "timestamps": []
+                },
+                {
+                  "type": 4,
+                  "timestamps": []
+                },
+                {
+                  "type": 16,
+                  "timestamps": []
+                },
+                {
+                  "type": 17,
+                  "timestamps": []
+                },
+                {
+                  "type": 18,
+                  "timestamps": []
+                }
+              ]
+            },
+            "directory_slot": 10,
+            "offset": 83646904
+          },
+          {
+            "id": 11,
+            "format": 0,
+            "size": 22962,
+            "sha256": "dbc9fa6f5edba56377ca8e1e77407a06da4f34ecfd61f637a2db8c4aa72830e1",
+            "encoding": "aaa_simulation",
+            "decoded": {
+              "sample_count": 86,
+              "stride": 267,
+              "opaque_bytes_per_sample": 263,
+              "timestamp_offset": 0,
+              "timestamp_encoding": "u32le"
+            },
+            "directory_slot": 11,
+            "offset": 83623936
+          },
+          {
+            "id": 22,
+            "format": 0,
+            "size": 8306836,
+            "sha256": "042dd4994a1b67f42fb456384699465e3bb17ec393c62b9a56f3d65ab569f234",
+            "encoding": "shell_recognition_images",
+            "decoded": {
+              "declared_images": 3
+            },
+            "images": {
+              "count": 4,
+              "width": 1664,
+              "height": 832
+            },
+            "directory_slot": 22,
+            "offset": 75235328
+          },
+          {
+            "id": 28,
+            "format": 0,
+            "size": 12793,
+            "sha256": "06c40ce3e988e1516753e3f957345461e492f9fefcc0fdff302f8f20801a13cf",
+            "encoding": "static_isp",
+            "decoded": {
+              "kind": 1,
+              "block_count": 1,
+              "block_size": 12793,
+              "variant": 4,
+              "header_size": 11,
+              "opaque_bytes_per_block": 12782
+            },
+            "directory_slot": 28,
+            "offset": 75104256
+          },
+          {
+            "id": 29,
+            "format": 0,
+            "size": 189,
+            "sha256": "32ad0635c2091eeb80eb4501f43be9273bb3f3a195c7c78d3adc8d791cbe24a1",
+            "encoding": "ae_flicker",
+            "decoded": {
+              "sample_count": 21,
+              "stride": 9,
+              "first_timestamp": 42149154,
+              "last_timestamp": 46404842,
+              "nonzero_samples": 0
+            },
+            "directory_slot": 29,
+            "offset": 74973184
+          }
+        ],
+        "native_frames": [
+          {
+            "ordinal": 2,
+            "lens_sha256": [
+              "789387a162fce9f1b36fba7138c062aee47f7ff8ee3339d730ecc9a16ed227ff",
+              "e22f00c60c75de45d07302dce74c742545f1a80c0224b7cb92463a7a88d0085d"
+            ]
+          },
+          {
+            "ordinal": 8,
+            "lens_sha256": [
+              "ee392b364f6ac13980c5c5a084fe5f353d9564e6ccc9e4d8f1ba7f382689e6c2",
+              "abc81daa629f979354ee3fc1edfabc87c5e72ce2187faa48db1964ed2368e31d"
+            ]
+          }
+        ],
+        "pixel_format": "yuv420p",
+        "color_space": "bt709",
+        "color_primaries": "bt709",
+        "color_transfer": "bt709",
+        "color_range": "full",
+        "readout_ms": 21.244001388549805,
+        "capture_values": {
+          "dimension": [
+            3840,
+            3840
+          ],
+          "gyro_type": {
+            "code": 1,
+            "name": "INSDEV_IMU_TYPE_40609"
+          },
+          "audio_mode": {
+            "code": 4,
+            "name": "AUDIO_MODE_STEREO"
+          },
+          "thumbnail_type": {
+            "code": 1,
+            "name": "THUMBNAIL_TYPE_YUV"
+          },
+          "is_cutting_thumbnail": true,
+          "total_time_ms": 2869
+        },
+        "movie": {
+          "start_us": 200000,
+          "duration_us": 200000
+        },
+        "effective_optics": {
+          "housing": "DiveCasePro",
+          "environment": "Underwater",
+          "lens_accessory": "None"
+        },
+        "canvas": [
+          10624,
+          5312
+        ]
+      },
+      "desktop": {
+        "first_frame": 15,
+        "lens_patch_means": [
+          [
+            166,
+            54,
+            131,
+            150
+          ],
+          [
+            102,
+            103,
+            101,
+            27
+          ]
+        ],
+        "trim_seconds": 0.52,
+        "copied_audio": [
+          {
+            "packets": 23,
+            "sha256": "326a15ce5babfdf947a3e7bef5585bd394fe49d573930964a2078628a2c32efa"
+          }
+        ],
+        "housing": "diveCasePro",
+        "lens_accessory": "none",
+        "optical_evidence": "recordedState"
+      },
+      "bindings": {
+        "frame_index": 15,
+        "start": 0.5
+      },
+      "reference_tests": {
+        "media": [
+          "lfs_x5_stabilization_uses_independent_native_frame_times"
+        ]
+      }
+    },
+    {
+      "id": "x6",
+      "camera": "X6",
+      "camera_name": "Insta360 X6",
+      "firmware": "v1.2.36",
+      "size": 136210670,
+      "width": 1920,
+      "height": 1920,
+      "fps": [
+        30000,
+        1001
+      ],
+      "gyro_count": 11881,
+      "exposure_count": 648,
+      "trailer_offset": 123241227,
+      "source_lens": 193,
+      "target_lens": 193,
+      "motion": "global_only",
+      "streams": [
+        {
+          "kind": "video",
+          "codec": "hevc",
+          "codec_tag": "hvc1",
+          "time_base": [
+            1,
+            30000
+          ],
+          "packets": 324,
+          "payload_sha256": "dc57232b92d0d078f6f938ad16ac2061724023b3c1f3d90cd211c2645ba9a887",
+          "timing_sha256": "8a3af68e50b7111b3e5b71fe7dff1f878f725be0e2d7495cf05ca67ad5436f06",
+          "extradata_sha256": "f2871722433b535a609689e046ed101ac31192cfb3b3e80d9baaed45bb14e50f"
+        },
+        {
+          "kind": "video",
+          "codec": "hevc",
+          "codec_tag": "hvc1",
+          "time_base": [
+            1,
+            30000
+          ],
+          "packets": 324,
+          "payload_sha256": "3577cff2024241a6c1eeb12db9a46986cfd3a299cfa57e44032568776bcb70d9",
+          "timing_sha256": "99cb749833f234ecdcb04d83f68ae674c7f5fcc6cdfd388861ed9837506d858e",
+          "extradata_sha256": "f2871722433b535a609689e046ed101ac31192cfb3b3e80d9baaed45bb14e50f"
+        },
+        {
+          "kind": "audio",
+          "codec": "aac",
+          "codec_tag": "mp4a",
+          "time_base": [
+            1,
+            48000
+          ],
+          "packets": 506,
+          "payload_sha256": "fbb0cb733c20209466d4cd4fe380520e401cee0d3d8aff210c3dcda87665cdfc",
+          "timing_sha256": "606616febc8a0e882d7aacc23448875285b102aaed8fa58307cfd572cab82b08",
+          "extradata_sha256": "b65f22439176f7827a0d82a66b34477888f0287450985d8e3dc836d7e32ce79b"
+        }
+      ],
+      "sdk": {
+        "boxes": [
+          "ftyp",
+          "free",
+          "free",
+          "free",
+          "free",
+          "mdat",
+          "moov",
+          "inst"
+        ],
+        "first_frame_us": 10314370,
+        "offset_versions": [
+          6
+        ],
+        "trailer_sha256": "8c8b98bd976cff61d3c2bcee82145320795e0ab7ad026454f4d55ae05b8565b2",
+        "directory_sha256": "00f4db9c494dfbf2c1e26caa159b472ce6fb541b8bcb399f20c93d2e950903ab",
+        "exposures": [
+          {
+            "id": 4,
+            "count": 324,
+            "first_us": 10314370,
+            "last_us": 21091943
+          },
+          {
+            "id": 12,
+            "count": 324,
+            "first_us": 10314421,
+            "last_us": 21091972
+          }
+        ],
+        "records": [
+          {
+            "id": 1,
+            "format": 1,
+            "size": 1508,
+            "sha256": "182b3dd35f15bb2ba63826a4207bda1e3614d77481c53761c35bab3d1124116f",
+            "encoding": "protobuf_metadata",
+            "directory_slot": 1,
+            "offset": 136208488
+          },
+          {
+            "id": 2,
+            "format": 0,
+            "size": 1228840,
+            "sha256": "1c11510b7eff1ae8ac60f9e6e853373c4576f272c70c2cee84c6aef9de052cd4",
+            "encoding": "nv12_thumbnail",
+            "decoded": {
+              "width": 1280,
+              "height": 640,
+              "chroma_offset": 819240,
+              "data_offset": 40,
+              "pixel_format": "nv12",
+              "stride": 1280
+            },
+            "directory_slot": 2,
+            "offset": 134979642
+          },
+          {
+            "id": 3,
+            "format": 0,
+            "size": 237620,
+            "sha256": "f47387f7fbee004e5b2ec22077f886a9fdf6e52295e566721e28df1c1bc4f39b",
+            "encoding": "opaque",
+            "directory_slot": 3,
+            "offset": 134742016
+          },
+          {
+            "id": 4,
+            "format": 0,
+            "size": 5184,
+            "sha256": "8149318ffd6f66393db8b95a6fc703b271cfb61cf9c2724c336d689418fd153a",
+            "encoding": "opaque",
+            "directory_slot": 4,
+            "offset": 134610944
+          },
+          {
+            "id": 9,
+            "format": 0,
+            "size": 16656,
+            "sha256": "5199142ecf646082bd3cb988b160f70e928f106005eaaf2fadc0c5314e18a8ca",
+            "encoding": "aaa",
+            "decoded": {
+              "sample_count": 347,
+              "stride": 48
+            },
+            "jsonl": {
+              "count": 347,
+              "first": {
+                "timestamp": 10166
+              },
+              "last": {
+                "timestamp": 21711
+              }
+            },
+            "directory_slot": 9,
+            "offset": 134479872
+          },
+          {
+            "id": 10,
+            "format": 0,
+            "size": 0,
+            "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "encoding": "anchors",
+            "decoded": {
+              "groups": []
+            },
+            "directory_slot": 10,
+            "offset": 134404102
+          },
+          {
+            "id": 11,
+            "format": 0,
+            "size": 710656,
+            "sha256": "8083559548ee92c79c86735352608978f2d9988335ce774d8048b4e7c1b41100",
+            "encoding": "aaa_simulation",
+            "decoded": {
+              "sample_count": 347,
+              "stride": 2048,
+              "opaque_bytes_per_sample": 2044,
+              "counter_offset": 45,
+              "first_counter": 3
+            },
+            "directory_slot": 11,
+            "offset": 133693440
+          },
+          {
+            "id": 12,
+            "format": 0,
+            "size": 5184,
+            "sha256": "7a19f0632d89f82a8d5c4bfc03a101d63b7dc4e8ae99b83ebb04ca6ad0a6e270",
+            "encoding": "opaque",
+            "directory_slot": 12,
+            "offset": 133562368
+          },
+          {
+            "id": 22,
+            "format": 0,
+            "size": 9437304,
+            "sha256": "f0135881a301769f3b40b97dfe81aaccd5521ca704a8c636d69454ed4b29986c",
+            "encoding": "shell_recognition_images",
+            "decoded": {
+              "declared_images": 3
+            },
+            "images": {
+              "count": 3,
+              "width": 2048,
+              "height": 1024
+            },
+            "directory_slot": 22,
+            "offset": 124067270
+          },
+          {
+            "id": 27,
+            "format": 0,
+            "size": 466368,
+            "sha256": "e0d317931055e93c46b9af741f716f712142de734e6b97f661965661d1fb9ce2",
+            "encoding": "dynamic_isp",
+            "decoded": {
+              "kind": 2,
+              "block_count": 347,
+              "block_size": 1344,
+              "variant": 5,
+              "header_size": 11,
+              "opaque_bytes_per_block": 1333
+            },
+            "directory_slot": 27,
+            "offset": 123600896
+          },
+          {
+            "id": 28,
+            "format": 0,
+            "size": 1000,
+            "sha256": "e837573573b91b82c954bd7d764420ba2517ee21f518a5e3246db86dca03aafa",
+            "encoding": "static_isp",
+            "decoded": {
+              "kind": 1,
+              "block_count": 1,
+              "block_size": 1000,
+              "variant": 5,
+              "header_size": 11,
+              "opaque_bytes_per_block": 989
+            },
+            "directory_slot": 28,
+            "offset": 123469824
+          },
+          {
+            "id": 29,
+            "format": 0,
+            "size": 3123,
+            "sha256": "51393e0d1979a4e780c5598a64da3200dce99a03bbcee5ba7d8e1a47a63a99ec",
+            "encoding": "ae_flicker",
+            "decoded": {
+              "sample_count": 347,
+              "stride": 9,
+              "first_timestamp": 10166666,
+              "last_timestamp": 21711570,
+              "nonzero_samples": 340
+            },
+            "directory_slot": 29,
+            "offset": 123338752
+          }
+        ],
+        "native_frames": [
+          {
+            "ordinal": 2,
+            "lens_sha256": [
+              "07ddcb049843c0612bfbc6c82d913998b3b5506cd718c4563a981e10896f59e5",
+              "94b3427c47f50f97f5687523efab3e4be24814aad6200a57cf3f98e9e00ba51b"
+            ]
+          },
+          {
+            "ordinal": 8,
+            "lens_sha256": [
+              "164eada501613567563554cd1139305457c81a33ab874949bde212d054d21f09",
+              "b29c1ccded76bb570cf3f86b67f82a6808576a27b1f9bf161121498c51c52715"
+            ]
+          }
+        ],
+        "pixel_format": "yuv420p10le",
+        "color_space": "bt709",
+        "color_primaries": "bt709",
+        "color_transfer": "bt709",
+        "color_range": "limited",
+        "readout_ms": 19.52,
+        "capture_values": {
+          "dimension": [
+            1920,
+            1920
+          ],
+          "gyro_type": {
+            "code": 1,
+            "name": "INSDEV_IMU_TYPE_40609"
+          },
+          "audio_mode": {
+            "code": 20,
+            "name": "AUDIO_MODE_AI_WINDREDUCTION_INNER"
+          },
+          "thumbnail_type": {
+            "code": 1,
+            "name": "THUMBNAIL_TYPE_YUV"
+          },
+          "is_cutting_thumbnail": false,
+          "total_time_ms": 10810
+        },
+        "movie": {
+          "start_us": 200000,
+          "duration_us": 200000
+        },
+        "effective_optics": {
+          "housing": "None",
+          "environment": "Air",
+          "lens_accessory": "None"
+        },
+        "canvas": [
+          15360,
+          7680
+        ],
+        "intrinsics": [
+          [
+            7220.78,
+            3839.41,
+            3854.06,
+            2.45543
+          ],
+          [
+            7183.7,
+            11499.8,
+            3844.8,
+            2.45543
+          ]
+        ]
+      },
+      "desktop": {
+        "first_frame": 15,
+        "lens_patch_means": [
+          [
+            99,
+            81,
+            59,
+            64
+          ],
+          [
+            95,
+            96,
+            37,
+            72
+          ]
+        ],
+        "trim_seconds": 0.52,
+        "copied_audio": [
+          {
+            "packets": 23,
+            "sha256": "9ad46f9f944cfe913eb91c6afd0ad0e991193c44819e073fa2bda8e72aeefd4e"
+          }
+        ],
+        "housing": "none",
+        "lens_accessory": "none",
+        "optical_evidence": "recordedState",
+        "required_readout_error": "X6 rolling-shutter timing"
+      },
+      "bindings": {
+        "frame_index": 15,
+        "start": 0.5
+      },
+      "reference_tests": {
+        "media": [
+          "lfs_x6_gravity_axes_and_capture_times_match_both_native_fisheyes"
+        ]
+      }
+    }
+  ]
+}

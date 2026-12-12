@@ -1,0 +1,308 @@
+//! Run each real-camera contract for every entry in the Git LFS recording catalog.
+#[cfg(feature = "media")]
+#[path = "camera_recordings/media.rs"]
+mod media;
+#[cfg(feature = "media")]
+#[path = "common/preview.rs"]
+mod preview;
+#[path = "common/recording_corpus.rs"]
+mod recording_corpus;
+
+use insta360_rs::{
+    assets::sha256, calibration::OffsetSource, telemetry::decode_camera_exposure_record,
+    CalibrationResolver, InputSet, InsvReader, OpticalSelection,
+};
+use recording_corpus::{for_each_recording, Recording};
+use serde::Deserialize;
+use serde_json::Value;
+use std::fs::File;
+
+#[derive(Deserialize)]
+struct Sdk {
+    boxes: Vec<String>,
+    first_frame_us: i64,
+    offset_versions: Vec<u8>,
+    exposures: Vec<Exposure>,
+    records: Vec<Record>,
+    effective_optics: Value,
+    canvas: [u32; 2],
+    readout_ms: f64,
+    capture_values: Value,
+    #[serde(default)]
+    intrinsics: Vec<[f64; 4]>,
+    #[cfg(feature = "media")]
+    trailer_sha256: String,
+    #[cfg(feature = "media")]
+    directory_sha256: String,
+    #[cfg(feature = "media")]
+    native_frames: Vec<NativeFrame>,
+    #[cfg(feature = "media")]
+    pixel_format: String,
+    #[cfg(feature = "media")]
+    color_range: String,
+    #[cfg(feature = "media")]
+    color_space: String,
+    #[cfg(feature = "media")]
+    color_primaries: String,
+    #[cfg(feature = "media")]
+    color_transfer: String,
+    #[cfg(feature = "cli")]
+    movie: Movie,
+    #[cfg(feature = "cli")]
+    damage: Option<Damage>,
+}
+
+#[derive(Deserialize)]
+struct Exposure {
+    id: u8,
+    count: usize,
+    first_us: i64,
+    last_us: i64,
+}
+#[derive(Deserialize)]
+struct Record {
+    id: u8,
+    #[cfg(feature = "media")]
+    directory_slot: usize,
+    offset: u64,
+    format: u8,
+    size: u64,
+    sha256: String,
+    #[cfg(feature = "media")]
+    encoding: String,
+    #[cfg(feature = "media")]
+    decoded: Option<Value>,
+    #[cfg(feature = "media")]
+    jsonl: Option<Rows>,
+    #[cfg(feature = "media")]
+    images: Option<Images>,
+}
+#[cfg(feature = "media")]
+#[derive(Deserialize)]
+struct Rows {
+    count: usize,
+    first: Value,
+    last: Value,
+}
+#[cfg(feature = "media")]
+#[derive(Deserialize)]
+struct Images {
+    count: usize,
+    width: usize,
+    height: usize,
+}
+#[cfg(feature = "media")]
+#[derive(Deserialize)]
+struct NativeFrame {
+    ordinal: u64,
+    lens_sha256: [String; 2],
+}
+#[cfg(feature = "cli")]
+#[derive(Deserialize)]
+struct Movie {
+    start_us: i64,
+    duration_us: i64,
+}
+#[cfg(feature = "cli")]
+#[derive(Deserialize)]
+struct Damage {
+    clean_ordinals: Vec<u64>,
+    damaged_video_ordinal: u64,
+    motion_gap_ordinals: Vec<u64>,
+}
+
+fn sdk(recording: &Recording) -> Sdk {
+    serde_json::from_value(recording.sdk.clone()).expect("SDK fixture expectations")
+}
+fn assert_fields(actual: &Value, expected: &Value) {
+    for (name, value) in expected.as_object().expect("expected named fields") {
+        assert_eq!(actual.get(name), Some(value), "field {name}");
+    }
+}
+fn videos(recording: &Recording) -> impl Iterator<Item = &recording_corpus::CorpusStream> {
+    recording
+        .streams
+        .iter()
+        .filter(|stream| stream.kind == "video")
+}
+#[cfg(feature = "media")]
+fn micros(ordinal: u64, fps: [u32; 2]) -> u64 {
+    ordinal * u64::from(fps[1]) * 1_000_000 / u64::from(fps[0])
+}
+
+#[test]
+#[ignore = "requires hydrated recording corpus"]
+fn lfs_recording_inventory() {
+    for_each_recording(|recording| {
+        let expectations = sdk(recording);
+        let path = recording.path();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), recording.size);
+        let info = insta360_rs::probe(&InputSet::discover(&path).unwrap()).unwrap();
+        assert_eq!(
+            info.camera_name.as_deref(),
+            Some(recording.camera_name.as_str())
+        );
+        assert_eq!(
+            serde_json::to_value(&info.camera).unwrap(),
+            recording.camera
+        );
+        assert_eq!(info.firmware.as_deref(), Some(recording.firmware.as_str()));
+        assert_eq!(info.video_tracks.len(), videos(recording).count());
+        for (track, expected) in info.video_tracks.iter().zip(videos(recording)) {
+            assert_eq!(
+                (track.width, track.height, track.codec.as_str()),
+                (
+                    recording.width,
+                    recording.height,
+                    expected.codec_tag.as_str()
+                )
+            );
+        }
+        assert!(
+            (info.fps.unwrap() - f64::from(recording.fps[0]) / f64::from(recording.fps[1])).abs()
+                < 1e-9
+        );
+        assert_eq!(
+            (info.gyro_sample_count, info.exposure_sample_count),
+            (recording.gyro_count, recording.exposure_count)
+        );
+        let mut reader = InsvReader::new(File::open(path).unwrap()).unwrap();
+        let inspection = reader.inspect().unwrap();
+        assert_eq!(
+            inspection
+                .boxes
+                .iter()
+                .map(|b| std::str::from_utf8(&b.kind).unwrap())
+                .collect::<Vec<_>>(),
+            expectations.boxes
+        );
+        assert_eq!(
+            (
+                inspection.trailer.offset,
+                inspection.trailer.size,
+                inspection.trailer.version
+            ),
+            (
+                recording.trailer_offset,
+                recording.size - recording.trailer_offset,
+                3
+            )
+        );
+        let records = &inspection.records;
+        assert_eq!(records.len(), expectations.records.len());
+        let metadata = &inspection.metadata;
+        assert_eq!(
+            metadata.first_frame_timestamp,
+            Some(expectations.first_frame_us)
+        );
+        assert!(metadata.is_raw_gyro.unwrap());
+        assert_eq!(metadata.rolling_shutter_time, Some(expectations.readout_ms));
+        for expected in &expectations.records {
+            let actual = records
+                .iter()
+                .find(|rec| rec.offset == expected.offset)
+                .expect("expected record offset");
+            assert_eq!(
+                (actual.id, actual.format, actual.size),
+                (expected.id, expected.format, expected.size)
+            );
+            let payload = reader.read_record_payload(actual, actual.size).unwrap();
+            assert_eq!(
+                sha256(&payload).to_hex(),
+                expected.sha256,
+                "record {}",
+                actual.id
+            );
+        }
+        for exposure in &expectations.exposures {
+            let record = records
+                .iter()
+                .find(|entry| entry.id == exposure.id)
+                .unwrap();
+            let rows = decode_camera_exposure_record(
+                &reader.read_record_payload(record, record.size).unwrap(),
+                metadata,
+            )
+            .unwrap();
+            assert_eq!(rows.len(), exposure.count);
+            assert_eq!(rows.first().unwrap().timestamp_micros, exposure.first_us);
+            assert_eq!(rows.last().unwrap().timestamp_micros, exposure.last_us);
+        }
+        let track_times = reader.video_presentation_timestamps().unwrap();
+        assert_eq!(track_times.len(), videos(recording).count());
+        for (track, expected) in track_times.iter().zip(videos(recording)) {
+            assert_eq!(track.len() as u64, expected.packets);
+            for (i, &pts) in track.iter().enumerate() {
+                let numerator = i as i64 * i64::from(recording.fps[1]) * 1_000_000;
+                assert_eq!(
+                    pts,
+                    (numerator + i64::from(recording.fps[0]) / 2) / i64::from(recording.fps[0])
+                );
+            }
+        }
+        assert_eq!(info.offset_versions, expectations.offset_versions);
+        let detected = serde_json::to_value(info.optics.detected.unwrap()).unwrap();
+        assert_fields(&detected, &expectations.effective_optics);
+        assert_eq!(info.optics.encoded_lens_id, Some(recording.source_lens));
+        let calibration = CalibrationResolver::default()
+            .resolve_metadata(
+                metadata,
+                &OpticalSelection::default(),
+                OffsetSource::Current,
+            )
+            .unwrap();
+        assert_eq!(
+            calibration.offset_version,
+            *expectations.offset_versions.last().unwrap()
+        );
+        assert_eq!(
+            calibration.lenses.each_ref().map(|lens| lens.lens_type),
+            [recording.target_lens; 2]
+        );
+        assert_eq!(
+            [calibration.canvas_width, calibration.canvas_height],
+            expectations.canvas
+        );
+        if !expectations.intrinsics.is_empty() {
+            assert_eq!(expectations.intrinsics.len(), calibration.lenses.len());
+            for (lens, &[f, cx, cy, xi]) in calibration.lenses.iter().zip(&expectations.intrinsics)
+            {
+                for (actual, want) in [
+                    (lens.fx, f),
+                    (lens.fy, f),
+                    (lens.cx, cx),
+                    (lens.cy, cy),
+                    (lens.xi.unwrap(), xi),
+                ] {
+                    assert!((actual - want).abs() < 1e-6, "{actual} vs {want}");
+                }
+            }
+        }
+        let mut capture = serde_json::Map::new();
+        for entry in metadata.capture_details() {
+            capture.extend(
+                serde_json::to_value(entry)
+                    .unwrap()
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
+        }
+        assert_fields(&Value::Object(capture), &expectations.capture_values);
+    });
+}
+
+#[cfg(feature = "media")]
+#[test]
+#[ignore = "requires hydrated recording corpus"]
+fn lfs_packet_archive_and_native_lens_pairs() {
+    for_each_recording(|recording| {
+        let expectations = sdk(recording);
+        media::archive(recording, &expectations);
+        media::native_pairs(recording, &expectations);
+    });
+}
+
+#[cfg(feature = "cli")]
+#[path = "camera_recordings/cli.rs"]
+mod cli;

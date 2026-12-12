@@ -1,3 +1,6 @@
+#[path = "common/recording_corpus.rs"]
+mod recording_corpus;
+
 use insta360_rs::calibration::OffsetSource;
 use insta360_rs::container::{EmbeddedOffset, InsvMetadata, OffsetState};
 use insta360_rs::{
@@ -123,10 +126,9 @@ fn x4_plastic_guard_requires_a_supported_factory_offset_or_an_encoded_match() {
 }
 
 #[test]
-fn recorded_x4_plastic_guard_matches_an_independent_radial_fit() {
-    let Some(path) = std::env::var_os("INSTA360_RS_X4_SAMPLE") else {
-        return;
-    };
+#[ignore = "real camera qualification"]
+fn lfs_x4_plastic_guard_matches_an_independent_radial_fit() {
+    let path = recording_corpus::recording_path("x4");
     let file = std::fs::File::open(path).expect("configured X4 recording");
     let metadata = InsvReader::new(file).unwrap().inspect().unwrap().metadata;
     assert_eq!(metadata.offset_state, Some(OffsetState::X4PlasticLensGuard));

@@ -1,19 +1,40 @@
 # Build, FFI, and API tests
 
-Tests exercise the installed native extension using small generated recordings.
-When `INSTA360_RS_X4_SAMPLE` points to the
-[shared X4 clip](../../tests/fixtures/recordings/README.md), the suite also
-stitches a frame, verifies a bounded HEVC/AAC export, and reads every exported
-frame through AVFoundation on macOS. They require no private camera media or
-vendor executables. Python's `unittest` runner is sufficient; wrapper mocks are
-limited to verifying argument normalization and forwarding. All media,
-configuration, capability, error, job, and output tests call Rust through the
-real PyO3 extension.
+The installed extension exercises generated recordings and the three shared
+camera recordings. Each real-camera case reads every original stream, compares
+packet bytes and timing, seeks both lenses and exports a five-frame HEVC/AAC
+movie. The suite checks codec configuration, copied audio and strict decoding.
+macOS also decodes all five frames through AVFoundation. Pass
+`--require-recordings` to make a missing or skipped camera qualification fail
+the run. Hardware encoding runs when the linked SDK and host expose a usable
+encoder.
+[Fixture setup and qualification commands](../../docs/testing.md#licensed-integration-corpus).
+
+## Run the tests from a checkout
+
+From `src-python`, run `uv run pytest`. To run a single recording's cases, use
+`uv run pytest tests/test_recordings.py -k TestRecording_x5`. Pytest and the
+installed-wheel runner discover the same tests from the shared recording
+catalog. A checkout with hydrated Git LFS files exercises those recordings
+automatically. Missing files and LFS pointers appear as skips in ordinary local
+runs. An explicit recording path is required to contain the original.
+
+Use `uv run pytest -rs` to see why individual tests skipped. The hardware HEVC
+cases check the encoders in the SDK linked to the extension. A separate `ffmpeg`
+executable can expose a different set of encoders.
+
+On Apple Silicon, MNN prints CPU capabilities and tests an optional Metal tensor
+kernel when it creates a Metal backend. Its native stdout can flush after pytest
+prints the summary. On an M5 Pro with a Python executable linked against the
+macOS 15 SDK, the default Metal shading language was 3.2. The tensor probe
+failed to compile, and MNN used its other Metal kernels. The same probe compiled
+and created a pipeline when explicitly given Metal 4.0.
 
 ## Complete build verification
 
-After installing the [development prerequisites](installation.md), activate the
-development environment and run from the repository root:
+The distribution check verifies the stable ABI tag on both wheels. Use a
+GIL-enabled CPython with the [native build prerequisites](installation.md) and
+configured FFmpeg libraries. Run from the repository root:
 
 ```sh
 python src-python/scripts/test.py
@@ -55,9 +76,9 @@ wheel's operating system and architecture.
 ## Fast iteration against an installed extension
 
 ```sh
-maturin develop --locked --manifest-path src-python/Cargo.toml
-python -I -X faulthandler src-python/scripts/run-tests.py
-python -m unittest discover -s src-python/tests -p test_stream.py -v
+uv sync --project src-python --locked --reinstall-package insta360-rs
+uv run --project src-python python -I -X faulthandler src-python/scripts/run-tests.py
+uv run --project src-python pytest src-python/tests/test_stream.py
 ruff check src-python/python src-python/tests src-python/scripts
 ruff format --check src-python/python src-python/tests src-python/scripts
 cargo fmt --manifest-path src-python/Cargo.toml -- --check

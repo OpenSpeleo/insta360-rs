@@ -7,7 +7,8 @@ import tarfile
 import tempfile
 import tomllib
 import unittest
-from unittest import mock
+import json
+import subprocess
 
 spec = importlib.util.spec_from_file_location(
     "check_packages", Path(__file__).with_name("check-packages.py")
@@ -75,59 +76,29 @@ class PackageChecksTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "missing packaged Cargo.toml"):
             packages.extract_package(archive, self.root / "extracted", "example", "0.1.0")
 
-    def test_all_feature_archives_run_isolated_references_with_extracted_dependencies(self):
-        (self.root / "Cargo.toml").write_text(
-            '[workspace.package]\nversion = "0.1.0"\n[package]\nname = "example"\n'
+    def test_cargo_resolves_dependency_from_the_extracted_archive(self):
+        archive = self.archive([
+            ("example-0.1.0/Cargo.toml", b'[package]\nname="example"\nversion="0.1.0"\nedition="2021"'),
+            ("example-0.1.0/src/lib.rs", b'pub const RESOURCE: u8 = 7;'),
+        ])
+        # Spaces and Unicode must survive the TOML override and Cargo's CLI.
+        data = packages.extract_package(archive, self.root / "extracted é", "example", "0.1.0")
+        consumer = self.root / "consumer"
+        (consumer / "src").mkdir(parents=True)
+        (consumer / "src/lib.rs").write_text("pub use example::RESOURCE;")
+        (consumer / "Cargo.toml").write_text(
+            '[package]\nname="consumer"\nversion="0.1.0"\nedition="2021"\n'
+            '[dependencies]\nexample="=0.1.0"\n'
         )
-        (self.root / "rust-toolchain.toml").write_text('[toolchain]\nchannel = "stable"\n')
-        (self.root / "data").mkdir()
-        (self.root / "data/Cargo.toml").write_text('[package]\nname = "example-data"\n')
-        target = self.root / "target"
-        (target / "package").mkdir(parents=True)
-        for name in ("example-data", "example"):
-            archive = target / "package" / f"{name}-0.1.0.crate"
-            with tarfile.open(archive, "w:gz") as package:
-                content = f'[package]\nname = "{name}"\n'.encode()
-                member = tarfile.TarInfo(f"{name}-0.1.0/Cargo.toml")
-                member.size = len(content)
-                package.addfile(member, io.BytesIO(content))
-
-        extraction_directory = tempfile.TemporaryDirectory(prefix="packaged \u00e9 ")
-        self.addCleanup(extraction_directory.cleanup)
-        for all_features in (False, True):
-            with (
-                self.subTest(all_features=all_features),
-                mock.patch.object(packages, "PACKAGE_PATHS", ("data", ".")),
-                mock.patch.object(packages.tempfile, "tempdir", extraction_directory.name),
-                mock.patch.object(packages, "run") as run,
-                mock.patch.dict(packages.os.environ, {"CARGO_TARGET_DIR": str(target)}),
-            ):
-                packages.verify(self.root, self.root / "dist", False, all_features)
-                references = [
-                    call.args for call in run.call_args_list if "--ignored" in call.args[0]
-                ]
-                self.assertEqual(
-                    len(references), len(packages.MODEL_REFERENCE_TESTS) if all_features else 0
-                )
-                for (command, cwd, environment), reference in zip(
-                    references, packages.MODEL_REFERENCE_TESTS
-                ):
-                    self.assertEqual(command[:4], ["cargo", "test", "--lib", reference])
-                    self.assertEqual(
-                        command[-5:],
-                        ["--", "--ignored", "--exact", "--nocapture", "--test-threads=1"],
-                    )
-                    self.assertIn("--locked", command)
-                    self.assertIn("--all-features", command)
-                    self.assertEqual(cwd.name, "example-0.1.0")
-                    self.assertNotEqual(cwd.parent, self.root)
-                    self.assertEqual(
-                        command[command.index("--manifest-path") + 1], str(cwd / "Cargo.toml")
-                    )
-                    patch = command[command.index("--config") + 1]
-                    dependency_path = tomllib.loads(patch)["patch"]["crates-io"]["example-data"]["path"]
-                    self.assertEqual(dependency_path, str(cwd.parent / "example-data-0.1.0"))
-                    self.assertEqual(environment["CARGO_TARGET_DIR"], str(target.resolve()))
+        path_override = packages.patch_arguments({"example": data})
+        subprocess.run(["cargo", "generate-lockfile", "--offline", *path_override],
+                       cwd=consumer, capture_output=True, check=True)
+        metadata = subprocess.check_output(
+            ["cargo", "metadata", "--locked", "--offline", "--format-version", "1", *path_override],
+            cwd=consumer,
+        )
+        resolved = next(item for item in json.loads(metadata)["packages"] if item["name"] == "example")
+        self.assertEqual(Path(resolved["manifest_path"]).resolve(), (data / "Cargo.toml").resolve())
 
 
 if __name__ == "__main__":

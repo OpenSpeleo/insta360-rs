@@ -463,10 +463,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn real_x4_exposure_archive_uses_sample_table_anchor_and_preserves_outside_rows() {
-        let Some(path) = std::env::var_os("INSTA360_RS_X4_SAMPLE") else {
-            return;
-        };
+    #[ignore = "real camera qualification"]
+    fn lfs_x4_exposure_archive_uses_sample_table_anchor_and_preserves_outside_rows() {
+        let path = crate::recording_corpus::recording_path("x4");
         let path = Path::new(&path);
         let meta = crate::InsvReader::new(File::open(path).unwrap())
             .unwrap()

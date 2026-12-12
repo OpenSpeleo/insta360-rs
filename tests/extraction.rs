@@ -1,5 +1,8 @@
 #![cfg(feature = "media")]
 
+#[path = "common/recording_corpus.rs"]
+mod recording_corpus;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
@@ -790,10 +793,9 @@ fn sequence_metadata_and_telemetry_share_the_continuous_video_timeline() {
 }
 
 #[test]
-fn configured_real_x4_archive_maps_healthy_sensor_rows_and_retains_damage() {
-    let Some(source) = std::env::var_os("INSTA360_RS_X4_SAMPLE") else {
-        return;
-    };
+#[ignore = "real camera qualification"]
+fn lfs_x4_archive_maps_healthy_sensor_rows_and_retains_damage() {
+    let source = recording_corpus::recording_path("x4");
     let temp = tempdir().unwrap();
     let sequence = RecordingSequence::single(InputSet::discover(source).unwrap()).unwrap();
     let output = temp.path().join("archive");

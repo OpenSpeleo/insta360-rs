@@ -8,7 +8,7 @@ for callers that already have calibrated, correctly timed motion data.
 
 ## Coordinates and units
 
-`MotionSample` angular velocity is radians/second. The supported X4 and X5
+`MotionSample` angular velocity is radians/second. The supported X4, X5 and X6
 compact raw record stores unsigned 16-bit axes centered at 32768. Acceleration
 is specific force in multiples of standard gravity, and the recorded full-scale
 ranges must be present and positive:
@@ -38,7 +38,7 @@ gravity vector points in the opposite direction.
 
 The intermediate conversion comes from static analysis of the vendor
 implementation. The additional projector mounting is independently established
-by image motion in the supplied X5 recording. Neither a free fitted mounting
+by the independent X5 optical motion reference. Neither a free fitted mounting
 matrix nor a timing adjustment is used. The measured vectors and their source
 timestamps are retained in `tests/fixtures/x5_optical_motion.json` so future
 axis changes must agree with physical image observations as well as synthetic
@@ -50,6 +50,35 @@ normalization with optical projection. No unit-specific transform from the
 comparison script is embedded here. X5 optical setup conversion preserves these
 extrinsics, and track reversal assigns decoded streams to calibrated lens slots;
 neither operation changes the projector body basis.
+
+## X6 motion qualification
+
+The X6 LFS recording qualifies global Direction Lock and Horizon stabilization
+for its dual 1920×1920 HEVC mode at 30000/1001 fps. Its firmware is v1.2.36,
+with identity track transforms, reverse lens order, a centered 7680×7680 sensor
+crop and compact raw IMU data. The two exposure records supply independent
+shutters and camera clocks. Frame preparation checks their coverage against both
+lens presentation tables.
+
+Forward/backward feature tracking in the two fisheyes provided 63 nonoverlapping
+three-frame rotation measurements. Image rays were recovered with the recorded
+lens calibration. Of 48 signed raw-axis permutations, the mapping (Y, Z, X) won
+on both alternating sets of windows. Its median angular error on 31 held-out
+windows was 0.09 degrees, compared with 0.38 degrees for the next candidate.
+Door and window edges established the vertical in the first frame independently
+of the IMU. This direction agreed with the recorded specific force within 1.1
+degrees. The real-motion regression checks the prepared attitude against these
+image measurements.
+[Image measurements](../tests/fixtures/x6_optical_motion.json) and
+[reproduction steps](../tests/reference/README.md#x6-image-derived-motion).
+
+The recorded 19.52 ms sweep produced different results across the two lenses. On
+15 held-out high-motion windows, the centered top-to-bottom model reduced the
+median per-window, translation-compensated feature error to 0.80 times the
+uncorrected error on physical lens 1. Physical lens 0 gave 1.03 across the same
+windows. Its result was sensitive to the foreground mask and exposure
+assignment. Automatic mode therefore prepares global stabilization and reports
+that readout was omitted. Required readout reports a capability error.
 
 ## X4 motion qualification
 
@@ -285,8 +314,8 @@ followed by a little-endian `u64` timestamp, totaling 56 bytes.
 conflicting declarations. It does not assign an undocumented bias order, unit,
 or subtraction sign. Unsupported layouts fail explicitly.
 
-For the supplied X5 recording the six values are approximately
-`[-0.003438465, 0.002705575, 0.013432439, -0.002162954, -0.013254938, 0.001173755]`,
+For the shared X5 recording the six values are approximately
+`[-0.004882813, -0.000976563, 0.015625, -0.004261058, -0.013848438, 0.002130529]`,
 and the final timestamp is zero. Neither the public vendor header nor the
 inspected primary telemetry parser establishes enough semantics to subtract
 these values. Optional stationary residual estimation remains separate.
@@ -325,12 +354,14 @@ does not emit; it does not apply the X5 firmware crop ratio again. Its
 normalized IMU API changes units and coordinate conventions; its output must not
 be mixed directly with this crate's raw decoded samples.
 
-The supplied recording reports 32 g and 2000 degrees/second IMU ranges,
-11.836874961853027 milliseconds of readout, zero file rotation, and a centered
-5376-square to 5312-square crop. That crop has physical origin 32 pixels, while
-the recorded readout duration spans the decoded active image with interval
-`[0,1]`. Its earliest gyro sample precedes the first video timestamp by about
-0.779 seconds, demonstrating why pre-roll matters.
+The shared X5 recording reports 32 g and 2000 degrees/second IMU ranges, 21.244
+milliseconds of readout, zero file rotation, and a centered 5376-square to
+5312-square crop. That crop has physical origin 32 pixels, while the recorded
+readout duration spans the decoded active image with interval `[0,1]`. Its
+earliest gyro sample precedes the first video timestamp by about 0.764 seconds.
+Both lenses share primary exposure row 23 for frame zero. Tests compare the
+first, middle and final frame centers against independently read exposure
+timestamps, then seek backwards and recheck the last correction.
 
 Focused tests cover all three axis basis vectors, angular integration
 covariance, specific-force sign, unit preservation, malformed and opaque factory

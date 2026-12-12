@@ -1,6 +1,7 @@
 [build-system]
 requires = ["maturin>=1.9,<2"]
-build-backend = "maturin"
+build-backend = "editable_backend"
+backend-path = ["scripts"]
 
 [project]
 name = "insta360-rs"
@@ -27,6 +28,7 @@ Issues = "https://github.com/OpenSpeleo/insta360-rs/issues"
 test = ["build>=1.2,<2", "ruff>=0.12"]
 
 [dependency-groups]
+dev = ["pytest>=8"]
 # manylinux supplies CMake and auditwheel. x265 requires policies removed in CMake 4.
 native-cmake = ["cmake==3.31.10; sys_platform != 'linux'"]
 wheel-test = ["installer>=0.7,<2"]
@@ -55,8 +57,12 @@ exclude = [
 include = [
   { path = "docs/**", format = "sdist" },
   { path = "tests/**", format = "sdist" },
-  { path = "scripts/**", format = "sdist" },
+  # The archive's root pyproject needs the backend at its declared backend-path.
+  { path = "scripts/editable*.py", format = "sdist" },
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests", "src-python/tests"]
 
 [tool.ruff]
 target-version = "py310"

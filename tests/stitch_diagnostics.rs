@@ -41,10 +41,8 @@ struct SourceAnnotations {
 
 impl RecordingFixture {
     fn load() -> Self {
-        serde_json::from_str(include_str!(
-            "fixtures/x5-standard-underwater-20260823.json"
-        ))
-        .expect("exact standard X5 optical metadata fixture")
+        serde_json::from_str(include_str!("fixtures/x5-standard-underwater.json"))
+            .expect("exact standard X5 optical metadata fixture")
     }
 
     fn metadata(&self) -> InsvMetadata {

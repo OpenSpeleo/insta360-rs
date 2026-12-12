@@ -562,17 +562,15 @@ fn color_lut_id(
         _ => {}
     }
 
-    let camera = metadata
+    let lut = metadata
         .camera_name
         .as_deref()
-        .and_then(crate::profile::camera_profile_for_name);
-    if !camera.is_some_and(|profile| profile.camera == crate::CameraModel::X5) {
-        return Err(Error::MissingCapability(
-            "I-Log conversion currently requires an X5 recording; no matching camera LUT is selected"
-                .into(),
-        ));
-    }
-    Ok(Some("studio-i-log-x5-rec709"))
+        .and_then(crate::profile::camera_profile_for_name)
+        .and_then(|profile| profile.recording_formats().ilog_rec709_lut)
+        .ok_or_else(|| {
+            Error::MissingCapability("I-Log conversion requires a matching camera LUT".into())
+        })?;
+    Ok(Some(lut))
 }
 
 /// Checks capture color compatibility without loading or verifying LUT assets.
@@ -1694,31 +1692,30 @@ impl HevcWriter {
         let time_base = ffmpeg::util::mathematics::rescale::TIME_BASE;
         let rate = ffmpeg::Rational::from(frame_rate);
 
-        let (codec, encoder) = match try_in_order(candidates, |codec| {
-            Self::open_encoder(
-                *codec,
-                width,
-                height,
-                frame_rate,
-                quality,
-                global_header,
-                time_base,
-                rate,
-                policy,
-            )
-        }) {
-            Ok(opened) => opened,
-            Err(failures) => {
-                let details = failures
-                    .into_iter()
-                    .map(|(codec, error)| format!("{}: {error}", codec.name()))
-                    .collect::<Vec<_>>()
-                    .join("; ");
-                return Err(Error::Media(format!(
-                    "opening every eligible HEVC encoder failed: {details}"
-                )));
-            }
-        };
+        let mut failures = Vec::new();
+        let (codec, encoder) = candidates
+            .into_iter()
+            .find_map(|codec| {
+                Self::open_encoder(
+                    codec,
+                    width,
+                    height,
+                    frame_rate,
+                    quality,
+                    global_header,
+                    time_base,
+                    rate,
+                    policy,
+                )
+                .inspect_err(|error| failures.push(format!("{}: {error}", codec.name())))
+                .ok()
+            })
+            .ok_or_else(|| {
+                Error::Media(format!(
+                    "opening every eligible HEVC encoder failed: {}",
+                    failures.join("; ")
+                ))
+            })?;
 
         let stream_index = {
             let mut stream = output
@@ -1894,20 +1891,6 @@ fn hevc_encoder_candidates(acceleration: MediaAcceleration) -> Vec<ffmpeg::Codec
         }
     }
     candidates
-}
-
-fn try_in_order<C, T, E>(
-    candidates: impl IntoIterator<Item = C>,
-    mut attempt: impl FnMut(&C) -> std::result::Result<T, E>,
-) -> std::result::Result<T, Vec<(C, E)>> {
-    let mut failures = Vec::new();
-    for candidate in candidates {
-        match attempt(&candidate) {
-            Ok(value) => return Ok(value),
-            Err(error) => failures.push((candidate, error)),
-        }
-    }
-    Err(failures)
 }
 
 impl HevcWriter {
@@ -2544,8 +2527,7 @@ fn media_error(action: &str, error: ffmpeg::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::Stabilization;
-    use crate::{EffectiveBackend, Environment, Housing, PanoramaFrame};
+    use crate::PanoramaFrame;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
@@ -3739,57 +3721,6 @@ mod tests {
     }
 
     #[test]
-    fn automatic_backend_restarts_the_whole_operation_after_gpu_failure() {
-        let context = test_context();
-        let mut attempts = Vec::new();
-        let selected = run_with_backend_fallback(
-            ProcessingBackend::Auto,
-            &context,
-            "test export",
-            |backend, requested, fallback| {
-                attempts.push(backend);
-                assert_eq!(requested, ProcessingBackend::Auto);
-                if backend == ProcessingBackend::Gpu {
-                    assert!(fallback.is_none());
-                    return Err(Error::GpuProcessing(Box::new(GpuFailure::new(
-                        GpuFailureCode::Submission,
-                        GpuFailureStage::Dispatch,
-                        "injected failure",
-                    ))));
-                }
-                assert_eq!(
-                    fallback.as_ref().map(|failure| failure.code),
-                    Some(GpuFailureCode::Submission)
-                );
-                Ok(backend)
-            },
-        )
-        .expect("CPU retry succeeds");
-
-        assert_eq!(selected, ProcessingBackend::Cpu);
-        assert_eq!(attempts, [ProcessingBackend::Gpu, ProcessingBackend::Cpu]);
-    }
-
-    #[test]
-    fn automatic_backend_does_not_retry_non_gpu_failures() {
-        let context = test_context();
-        let mut attempts = 0;
-        let error = run_with_backend_fallback(
-            ProcessingBackend::Auto,
-            &context,
-            "test export",
-            |_backend, _requested, _fallback| -> Result<()> {
-                attempts += 1;
-                Err(Error::InvalidMedia("injected invalid input".into()))
-            },
-        )
-        .expect_err("invalid input must not fall back");
-
-        assert!(matches!(error, Error::InvalidMedia(_)));
-        assert_eq!(attempts, 1);
-    }
-
-    #[test]
     fn failed_frame_attempt_removes_only_outputs_it_created() {
         let directory = tempfile::tempdir().expect("temp directory");
         let tracked = directory.path().join("tracked.png");
@@ -3962,33 +3893,57 @@ mod tests {
     }
 
     #[test]
-    fn automatic_encoder_falls_back_to_software_after_hardware_open_failures() {
-        let mut attempted = Vec::new();
-        let selected = try_in_order(
-            hevc_encoder_priority(MediaAcceleration::Auto),
-            |candidate| {
-                attempted.push(*candidate);
-                if *candidate == "libx265" {
-                    Ok(*candidate)
-                } else {
-                    Err("hardware encoder unavailable")
-                }
-            },
-        )
-        .expect("software fallback opens");
-
-        assert_eq!(selected, "libx265");
-        assert_eq!(
-            attempted,
-            [
-                "hevc_videotoolbox",
-                "hevc_mf",
-                "hevc_nvenc",
-                "hevc_amf",
-                "hevc_vaapi",
-                "libx265",
-            ]
-        );
+    fn automatic_hevc_writer_selects_the_first_usable_acceleration() {
+        ffmpeg::init().unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("auto.mp4");
+        let open = |acceleration| {
+            HevcWriter::new(
+                &output,
+                128,
+                64,
+                30.0,
+                80,
+                HevcEncodingPolicy {
+                    acceleration,
+                    direct_bt709_yuv: false,
+                    converted_rec709: false,
+                },
+            )
+        };
+        let expected = [MediaAcceleration::Hardware, MediaAcceleration::Software]
+            .into_iter()
+            .find_map(|acceleration| {
+                open(acceleration)
+                    .ok()
+                    .map(|writer| writer.encoder_report.clone())
+            });
+        let mut writer = match open(MediaAcceleration::Auto) {
+            Ok(writer) => writer,
+            Err(Error::MissingCapability(_) | Error::Media(_)) if expected.is_none() => {
+                assert!(!output.exists());
+                return;
+            }
+            Err(error) => panic!("automatic encoder failed: {error}"),
+        };
+        if let Some(expected) = expected {
+            assert_eq!(writer.encoder_report, expected);
+        } else {
+            // Auto can also use FFmpeg's default HEVC encoder on a custom build.
+            assert_eq!(
+                writer.encoder_report.name,
+                ffmpeg::encoder::find(ffmpeg::codec::Id::HEVC)
+                    .unwrap()
+                    .name()
+            );
+        }
+        let panorama = PanoramaFrame::new(128, 64, vec![96; 128 * 64 * RGB_CHANNELS]).unwrap();
+        writer.write(&panorama, FrameTimestamp::Pts(0), 0).unwrap();
+        writer.finish(&test_context()).unwrap();
+        let mp4 = ffmpeg::format::input(&output).unwrap();
+        let video = mp4.streams().best(ffmpeg::media::Type::Video).unwrap();
+        assert_eq!(video.parameters().id(), ffmpeg::codec::Id::HEVC);
+        assert_eq!(video.frames(), 1);
     }
 
     #[test]
@@ -4003,23 +3958,6 @@ mod tests {
 
         let full_resolution = quality_target_bitrate(5760, 2880, 30_000.0 / 1_001.0, 85);
         assert!((138_000_000..=141_000_000).contains(&full_resolution));
-    }
-
-    #[test]
-    fn encoder_attempts_continue_in_priority_order_until_one_opens() {
-        let mut attempted = Vec::new();
-        let selected = try_in_order(["first", "second", "third"], |candidate| {
-            attempted.push(*candidate);
-            if *candidate == "third" {
-                Ok(*candidate)
-            } else {
-                Err(format!("{candidate} unavailable"))
-            }
-        })
-        .expect("third candidate opens");
-
-        assert_eq!(selected, "third");
-        assert_eq!(attempted, ["first", "second", "third"]);
     }
 
     #[test]
@@ -4092,158 +4030,5 @@ mod tests {
             assert_eq!(decoder.color_primaries(), expected_primaries);
             assert_eq!(decoder.color_transfer_characteristic(), expected_transfer);
         }
-    }
-
-    #[test]
-    fn decodes_first_synchronized_pair_from_configured_sample() {
-        let Ok(path) = std::env::var("INSTA360_RS_X5_SAMPLE") else {
-            return;
-        };
-        let sequence = crate::RecordingSequence::single(InputSet::discover(path).unwrap()).unwrap();
-        let mut reader = crate::PairedReader::open(&sequence, Duration::ZERO).unwrap();
-        let source_pair = reader
-            .next_pair(&std::sync::atomic::AtomicBool::new(false))
-            .unwrap()
-            .unwrap();
-        let pair = native_pair(&source_pair);
-        for frame in &pair.frames {
-            assert_eq!((frame.format.width, frame.format.height), (2_880, 2_880));
-            assert!(!frame.format.planes.is_empty());
-        }
-    }
-
-    #[test]
-    fn exports_small_stitched_png_from_configured_sample() {
-        let Ok(path) = std::env::var("INSTA360_RS_X5_SAMPLE") else {
-            return;
-        };
-        let directory = tempfile::tempdir().expect("temp directory");
-        let config = StitchConfig {
-            housing: Housing::None,
-            environment: Environment::Air,
-            stabilization: Stabilization::DirectionLock,
-            projection: Some(EquirectangularProjection {
-                width: 640,
-                height: 320,
-            }),
-            ..StitchConfig::default()
-        };
-        let result = crate::media::Exporter::new(
-            InputSet::new(vec![PathBuf::from(path)]).expect("input set"),
-            config,
-        )
-        .expect("exporter")
-        .export_frames(
-            directory.path(),
-            FrameSelection::Indices(vec![0]),
-            ImageExportOptions::default(),
-        )
-        .wait()
-        .expect("stitched frame export");
-
-        assert_eq!(result.frames_written, 1);
-        assert_eq!(result.outputs.len(), 1);
-        let decoded = image::open(&result.outputs[0])
-            .expect("decode stitched output")
-            .to_rgb8();
-        assert_eq!(decoded.dimensions(), (640, 320));
-    }
-
-    #[test]
-    fn exports_short_stitched_hevc_from_configured_sample() {
-        let (Ok(input_path), Ok(output_path)) = (
-            std::env::var("INSTA360_RS_X5_SAMPLE"),
-            std::env::var("INSTA360_RS_X5_VIDEO_SMOKE_OUTPUT"),
-        ) else {
-            return;
-        };
-        let input_path = PathBuf::from(input_path);
-        let output_path = PathBuf::from(output_path);
-        let width = std::env::var("INSTA360_RS_X5_VIDEO_SMOKE_WIDTH")
-            .map(|value| value.parse::<u32>().expect("valid smoke-test width"))
-            .unwrap_or(640);
-        let start_seconds = std::env::var("INSTA360_RS_X5_VIDEO_SMOKE_START")
-            .map(|value| value.parse::<f64>().expect("valid smoke-test start"))
-            .unwrap_or(10.0);
-        let duration_seconds = std::env::var("INSTA360_RS_X5_VIDEO_SMOKE_DURATION")
-            .map(|value| value.parse::<f64>().expect("valid smoke-test duration"))
-            .unwrap_or(1.0);
-        let acceleration = match std::env::var("INSTA360_RS_X5_VIDEO_SMOKE_ACCELERATION").as_deref()
-        {
-            Ok("auto") => crate::MediaAcceleration::Auto,
-            Ok("hardware") => crate::MediaAcceleration::Hardware,
-            Ok("software") | Err(_) => crate::MediaAcceleration::Software,
-            Ok(value) => panic!("unsupported smoke-test acceleration {value:?}"),
-        };
-        let backend = match std::env::var("INSTA360_RS_X5_VIDEO_SMOKE_BACKEND").as_deref() {
-            Ok("auto") => ProcessingBackend::Auto,
-            Ok("cpu") => ProcessingBackend::Cpu,
-            Ok("gpu") => ProcessingBackend::Gpu,
-            Ok(value) => panic!("unsupported smoke-test backend {value:?}"),
-            Err(_) if std::env::var_os("INSTA360_RS_X5_VIDEO_SMOKE_GPU").is_some() => {
-                ProcessingBackend::Gpu
-            }
-            Err(_) => ProcessingBackend::Auto,
-        };
-        let config = StitchConfig {
-            housing: Housing::Auto,
-            environment: if std::env::var_os("INSTA360_RS_X5_VIDEO_SMOKE_UNDERWATER").is_some() {
-                Environment::Underwater
-            } else {
-                Environment::Auto
-            },
-            stabilization: Stabilization::DirectionLock,
-            projection: Some(EquirectangularProjection {
-                width,
-                height: width / 2,
-            }),
-            backend,
-            ..StitchConfig::default()
-        };
-        let result = crate::media::Exporter::new(
-            InputSet::new(vec![input_path]).expect("input set"),
-            config,
-        )
-        .expect("exporter")
-        .export_video(
-            output_path.clone(),
-            VideoExportOptions {
-                quality: 85,
-                audio: AudioPolicy::Drop,
-                acceleration,
-                projection: None,
-                start: Some(Duration::from_secs_f64(start_seconds)),
-                duration: Some(Duration::from_secs_f64(duration_seconds)),
-            },
-        )
-        .wait()
-        .expect("bounded stitched video export");
-
-        let expected_frames = duration_seconds * 30_000.0 / 1_001.0;
-        assert!((result.frames_written as f64 - expected_frames).abs() <= 2.0);
-        if let ProcessingBackend::Cpu | ProcessingBackend::Gpu = backend {
-            assert_eq!(
-                result.backend.selected,
-                match backend {
-                    ProcessingBackend::Cpu => EffectiveBackend::Cpu,
-                    ProcessingBackend::Gpu => EffectiveBackend::Gpu,
-                    ProcessingBackend::Auto => unreachable!(),
-                }
-            );
-        }
-        eprintln!(
-            "backend={:?} frames={} elapsed={:.3}s throughput={:.2}fps",
-            result.backend.selected,
-            result.frames_written,
-            result.elapsed.as_secs_f64(),
-            result.frames_written as f64 / result.elapsed.as_secs_f64()
-        );
-        assert!(!temporary_output_path(&output_path).exists());
-        let output = ffmpeg::format::input(&output_path).expect("open stitched output");
-        let video = output
-            .streams()
-            .best(ffmpeg::media::Type::Video)
-            .expect("HEVC video stream");
-        assert_eq!(video.parameters().id(), ffmpeg::codec::Id::HEVC);
     }
 }

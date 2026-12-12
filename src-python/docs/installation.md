@@ -2,9 +2,9 @@
 
 ## Requirements
 
-- Standard, GIL-enabled CPython 3.10 or a later Python 3.x version; the
-  extension targets the `cp310-abi3` stable ABI. See
-  [wheel compatibility](#wheel-compatibility).
+- Release wheels target the `cp310-abi3` stable ABI for standard, GIL-enabled
+  CPython 3.10 and later. Free-threaded Python builds a version-specific
+  extension in the checkout. See [wheel compatibility](#wheel-compatibility).
 - A Rust toolchain satisfying `rust-version` in the Cargo manifests, a C/C++
   toolchain, and libclang for FFmpeg bindgen.
 - FFmpeg development headers/libraries for `avcodec`, `avformat`, `avutil`, and
@@ -24,19 +24,27 @@ for platform-specific FFmpeg prerequisites.
 
 ## Local development
 
-From the repository root on macOS/Linux:
+From the SDK checkout:
 
 ```sh
-uv sync --project src-python --locked --no-install-project --group wheel --extra test
-. src-python/.venv/bin/activate
-maturin develop --locked --manifest-path src-python/Cargo.toml
-python -I -X faulthandler src-python/scripts/run-tests.py
+cd src-python
+uv run pytest
 ```
 
-On Windows, activate `src-python\.venv\Scripts\Activate.ps1` in PowerShell; the
-remaining commands use the same paths with forward slashes. A virtual
-environment must be active for `maturin develop`. Rebuild after editing Rust;
-Python changes are immediately visible with a development install.
+uv installs pytest and builds the native extension in the project environment.
+The editable build honors an existing FFmpeg SDK selection, including
+`FFMPEG_DIR`, integrated Windows vcpkg ports and Cargo’s target-specific
+`pkg-config` settings. When system discovery finds no FFmpeg, it reuses the SDK
+built by the wheel recipe or prepares it once. That recipe uses Xcode on Apple
+Silicon, Docker on Linux x86_64, and an MSVC developer shell with MSYS2 tools on
+Windows x64. A cold Windows build needs `INSTA360_MSYS_BIN` pointing to the
+MSYS2 `usr/bin` directory. The editable installation records where to load the
+selected shared libraries when Python starts in a fresh shell. Keep the selected
+SDK installed for the lifetime of the editable environment.
+
+Python edits are immediately visible. After changing Rust sources or selecting a
+different FFmpeg SDK, rebuild the native extension with
+`uv sync --reinstall-package insta360-rs`.
 
 The binding Cargo manifest depends on the Rust crate at `..` and enables its
 `media` and `gpu` features. Maturin also enables `underwater-ai` and

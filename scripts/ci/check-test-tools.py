@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 
-ENCODERS = ("mpeg4", "aac", "alac", "ac3", "libx265")
+ENCODERS = ("mpeg4", "mjpeg", "aac", "alac", "ac3", "libx265")
 
 
 def run(*command):
@@ -15,6 +15,14 @@ def run(*command):
         list(map(str, command)), check=True, capture_output=True, text=True, timeout=60
     )
     return result.stdout + result.stderr
+
+
+def validate_encoder(encoder, description):
+    # FFmpeg can return success even when the requested encoder is absent.
+    if f"Encoder {encoder} " not in description:
+        raise RuntimeError(f"Fixture FFmpeg is missing the {encoder} encoder")
+    if encoder == "libx265" and "yuv420p10le" not in description:
+        raise RuntimeError("Fixture libx265 must support 10-bit YUV420 input")
 
 
 def verify():
@@ -25,11 +33,7 @@ def verify():
         print(run(name, "-version").splitlines()[0], flush=True)
     for encoder in ENCODERS:
         description = run("ffmpeg", "-hide_banner", "-h", f"encoder={encoder}")
-        # FFmpeg can return success even when the requested encoder is absent.
-        if f"Encoder {encoder} " not in description:
-            raise RuntimeError(f"Fixture FFmpeg is missing the {encoder} encoder")
-        if encoder == "libx265" and "yuv420p10le" not in description:
-            raise RuntimeError("Fixture libx265 must support 10-bit YUV420 input")
+        validate_encoder(encoder, description)
 
     with tempfile.TemporaryDirectory(prefix="insta360-test-tools-") as temporary:
         fixture = Path(temporary) / "fixture.mp4"

@@ -657,9 +657,8 @@ impl<R: Read + Seek> InsvReader<R> {
         self.video_timing(false).map(|(timestamps, _)| timestamps)
     }
 
-    /// Reads presentation order and, only for readout qualification, checks the
-    /// native video-track matrices. A missing/unknown visual transform cannot
-    /// establish the row order of an X4 image.
+    /// Reads presentation order and optionally checks the native video-track
+    /// matrices for capture modes qualified in unrotated sensor coordinates.
     pub(crate) fn video_timing(&mut self, check_display: bool) -> Result<(Vec<Vec<i64>>, bool)> {
         let boxes = self.scan_top_level_boxes()?;
         if boxes.iter().any(|item| item.kind == *b"moof") {
@@ -1056,32 +1055,48 @@ impl<R: Read + Seek> InsvReader<R> {
             // seemingly valid boundary in the middle of its payload.
             let header = self.read_box_header(position, self.file_size)?;
             if let Some(payload_offset) = payload_offset {
-                if header.kind == *b"inst" && header.offset + 8 == payload_offset {
-                    if header.header_size != 8 || header.size != self.file_size - position {
-                        return Err(Error::InvalidMedia(
-                            "INSV trailer length does not match its ordinary-size `inst` box"
-                                .into(),
-                        ));
-                    }
-                    // A zero-size wrapper is not the ordinary-size V3 profile.
-                    if be_u32(&self.read_exact_at(position, 4)?) == 0 {
-                        return Err(Error::InvalidMedia(
-                            "INSV `inst` box requires an explicit size".into(),
-                        ));
-                    }
-                    boxes.push(BoxInfo {
-                        kind: header.kind,
-                        offset: header.offset,
-                        size: header.size,
-                    });
-                    return Ok((
-                        boxes,
-                        Some(V3TrailerLayout {
-                            offset: position,
+                if header.kind == *b"inst" && header.end() >= payload_offset {
+                    // Some X6 wrappers insert ten zero bytes before the
+                    // declared origin. Offsets are relative to that origin.
+                    let body = header.payload_offset();
+                    let wrapper_prefix = match payload_offset.checked_sub(body) {
+                        Some(0) => true,
+                        Some(10) => self.read_exact_at(body, 10)? == [0; 10],
+                        _ => false,
+                    };
+                    // A complete independent inst box may precede a bare
+                    // tail, unless its only contents match a wrapper prefix.
+                    if header.end() > payload_offset || (header.header_size == 8 && wrapper_prefix)
+                    {
+                        if header.header_size != 8 || header.size != self.file_size - position {
+                            return Err(Error::InvalidMedia(
+                                "INSV trailer length does not match its ordinary-size `inst` box"
+                                    .into(),
+                            ));
+                        }
+                        // A zero-size wrapper is not the ordinary-size V3 profile.
+                        if be_u32(&self.read_exact_at(position, 4)?) == 0 {
+                            return Err(Error::InvalidMedia(
+                                "INSV `inst` box requires an explicit size".into(),
+                            ));
+                        }
+                        if !wrapper_prefix {
+                            return Err(Error::InvalidMedia("invalid V3 inst prefix".into()));
+                        }
+                        boxes.push(BoxInfo {
+                            kind: header.kind,
+                            offset: header.offset,
                             size: header.size,
-                            payload_offset,
-                        }),
-                    ));
+                        });
+                        return Ok((
+                            boxes,
+                            Some(V3TrailerLayout {
+                                offset: position,
+                                size: header.size,
+                                payload_offset,
+                            }),
+                        ));
+                    }
                 }
                 if header.end() > payload_offset {
                     return Err(Error::InvalidMedia(

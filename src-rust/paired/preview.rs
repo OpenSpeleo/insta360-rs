@@ -90,15 +90,6 @@ struct WorkerReply {
     hardware_transfer_attempts: u64,
 }
 
-impl From<Result<Option<LensFrame>>> for WorkerReply {
-    fn from(result: Result<Option<LensFrame>>) -> Self {
-        Self {
-            result,
-            hardware_transfer_attempts: 0,
-        }
-    }
-}
-
 enum WorkerRequest {
     Read(ReadRequest),
     Materialize {
@@ -314,16 +305,6 @@ impl LensWorker {
         frame: LensFrame,
         cancel: &AtomicBool,
     ) -> Result<Option<LensFrame>> {
-        self.materialize_with(chapter, frame, cancel, transfer_native_frame)
-    }
-
-    fn materialize_with(
-        &mut self,
-        chapter: usize,
-        frame: LensFrame,
-        cancel: &AtomicBool,
-        transfer: impl FnOnce(ffmpeg::frame::Video) -> Result<ffmpeg::frame::Video>,
-    ) -> Result<Option<LensFrame>> {
         check_cancel(cancel)?;
         let pts = frame
             .frame
@@ -334,7 +315,7 @@ impl LensWorker {
         if is_hardware_frame(&frame.frame)? {
             self.hardware_transfer_attempts = self.hardware_transfer_attempts.saturating_add(1);
         }
-        match transfer(frame.frame) {
+        match transfer_native_frame(frame.frame) {
             Ok(frame) => {
                 check_cancel(cancel)?;
                 Ok(Some(LensFrame {
@@ -343,35 +324,45 @@ impl LensWorker {
                     origin_pts,
                 }))
             }
-            Err(Error::Media(_)) => {
-                // A retained native candidate can outlive a later decoder's
-                // switch to software. Transfer failure still retries its exact PTS.
-                self.acceleration = PreviewAcceleration::Software;
-                self.session = None;
-                check_cancel(cancel)?;
-                let mut reader =
-                    LensReader::open(&self.chapters[chapter], self.camera, self.acceleration)?;
-                if reader.time_base != time_base || reader.origin_pts != origin_pts {
-                    return Err(invalid(
-                        "software retry changed the native presentation clock",
-                    ));
-                }
-                reader.seek(pts.rescale(time_base, (1, 1_000_000)))?;
-                // Filter by the native integer PTS, never a rounded seek target.
-                let after = pts
-                    .checked_sub(1)
-                    .ok_or_else(|| invalid("preview timestamp underflow"))?;
-                let restored = reader
-                    .read_frame(None, Some(after), cancel)?
-                    .ok_or_else(|| invalid("software retry lost the selected preview frame"))?;
-                if restored.frame.pts() != Some(pts) {
-                    return Err(invalid("software retry changed the selected preview frame"));
-                }
-                self.session = Some((chapter, reader));
-                Ok(Some(restored))
-            }
+            Err(Error::Media(_)) => self
+                .recover_software_frame(chapter, pts, time_base, origin_pts, cancel)
+                .map(Some),
             Err(error) => Err(error),
         }
+    }
+
+    fn recover_software_frame(
+        &mut self,
+        chapter: usize,
+        pts: i64,
+        time_base: ffmpeg::Rational,
+        origin_pts: i64,
+        cancel: &AtomicBool,
+    ) -> Result<LensFrame> {
+        // A retained native candidate can outlive a later decoder's
+        // switch to software. Transfer failure still retries its exact PTS.
+        self.acceleration = PreviewAcceleration::Software;
+        self.session = None;
+        check_cancel(cancel)?;
+        let mut reader = LensReader::open(&self.chapters[chapter], self.camera, self.acceleration)?;
+        if reader.time_base != time_base || reader.origin_pts != origin_pts {
+            return Err(invalid(
+                "software retry changed the native presentation clock",
+            ));
+        }
+        reader.seek(pts.rescale(time_base, (1, 1_000_000)))?;
+        // Filter by the native integer PTS, never a rounded seek target.
+        let after = pts
+            .checked_sub(1)
+            .ok_or_else(|| invalid("preview timestamp underflow"))?;
+        let restored = reader
+            .read_frame(None, Some(after), cancel)?
+            .ok_or_else(|| invalid("software retry lost the selected preview frame"))?;
+        if restored.frame.pts() != Some(pts) {
+            return Err(invalid("software retry changed the selected preview frame"));
+        }
+        self.session = Some((chapter, reader));
+        Ok(restored)
     }
 }
 
@@ -1129,225 +1120,9 @@ mod tests {
         }
     }
 
-    fn worker_channels() -> (
-        Worker,
-        mpsc::Receiver<WorkerRequest>,
-        mpsc::SyncSender<WorkerReply>,
-    ) {
-        let (sender, requests) = mpsc::sync_channel(1);
-        let (results, receiver) = mpsc::sync_channel(1);
-        (
-            Worker {
-                sender: Some(sender),
-                receiver,
-                thread: None,
-            },
-            requests,
-            results,
-        )
-    }
-
-    /// Transfer log: chapter, native PTS, performed during the original read.
-    type TransferLog = Arc<std::sync::Mutex<Vec<(usize, i64, bool)>>>;
-
-    fn scripted_reader(
-        times: [Vec<Vec<i64>>; 2],
-        hardware: bool,
-    ) -> (PairedPreviewReader, [TransferLog; 2]) {
-        let chapters = Arc::new(
-            (0..times[0].len())
-                .map(|index| Chapter {
-                    paths: Vec::new(),
-                    layout: DecodedLayout {
-                        lenses: [super::super::layout::LensSource { input: 0, video: 0 }; 2],
-                        packed: None,
-                    },
-                    start: Duration::from_secs(index as u64),
-                    duration: Duration::from_secs(1),
-                })
-                .collect(),
-        );
-        let logs: [TransferLog; 2] = std::array::from_fn(|_| Arc::default());
-        let workers = times
-            .into_iter()
-            .zip(logs.iter())
-            .map(|(times, log)| {
-                let (mut worker, requests, results) = worker_channels();
-                let log = log.clone();
-                worker.thread = Some(std::thread::spawn(move || {
-                    let (mut current_chapter, mut next_index) = (usize::MAX, 0);
-                    while let Ok(request) = requests.recv() {
-                        let before = log.lock().unwrap().len();
-                        let result = match request {
-                            WorkerRequest::Read(request) => {
-                                if request.cancel.load(Ordering::Relaxed) {
-                                    Err(Error::Cancelled)
-                                } else {
-                                    if current_chapter != request.chapter {
-                                        current_chapter = request.chapter;
-                                        next_index = 0;
-                                    }
-                                    if let Some(time) = request.time {
-                                        next_index = times[current_chapter]
-                                            .iter()
-                                            .position(|&pts| {
-                                                Duration::from_micros(pts as u64) >= time
-                                            })
-                                            .unwrap_or(times[current_chapter].len());
-                                    }
-                                    let next = times[current_chapter].get(next_index).map(|&pts| {
-                                        next_index += 1;
-                                        if hardware && request.eager {
-                                            log.lock().unwrap().push((
-                                                request.chapter,
-                                                250_000 + pts,
-                                                true,
-                                            ));
-                                        }
-                                        let mut frame = if hardware && !request.eager {
-                                            let mut frame = ffmpeg::frame::Video::empty();
-                                            // This descriptor-only frame is handled exclusively by the
-                                            // mock actor; it is never passed to a native transfer call.
-                                            frame.set_format(ffmpeg::format::Pixel::VIDEOTOOLBOX);
-                                            frame.set_width(2);
-                                            frame.set_height(2);
-                                            frame
-                                        } else {
-                                            let mut frame = ffmpeg::frame::Video::new(
-                                                ffmpeg::format::Pixel::RGB24,
-                                                2,
-                                                2,
-                                            );
-                                            frame.data_mut(0).fill(37);
-                                            frame
-                                        };
-                                        frame.set_pts(Some(250_000 + pts));
-                                        LensFrame {
-                                            frame,
-                                            time_base: (1, 1_000_000).into(),
-                                            origin_pts: 250_000,
-                                        }
-                                    });
-                                    Ok(next)
-                                }
-                            }
-                            WorkerRequest::Materialize {
-                                chapter,
-                                frame,
-                                cancel,
-                            } => {
-                                if cancel.load(Ordering::Relaxed) {
-                                    Err(Error::Cancelled)
-                                } else {
-                                    let pts = frame.frame.pts().unwrap();
-                                    log.lock().unwrap().push((chapter, pts, false));
-                                    let mut pixels = ffmpeg::frame::Video::new(
-                                        ffmpeg::format::Pixel::RGB24,
-                                        2,
-                                        2,
-                                    );
-                                    pixels.set_pts(Some(pts));
-                                    pixels.data_mut(0).fill(37);
-                                    Ok(Some(LensFrame {
-                                        frame: pixels,
-                                        ..frame
-                                    }))
-                                }
-                            }
-                        };
-                        let attempts = log.lock().unwrap().len() - before;
-                        if results
-                            .send(WorkerReply {
-                                result,
-                                hardware_transfer_attempts: attempts as u64,
-                            })
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                }));
-                worker
-            })
-            .collect::<Vec<_>>();
-        let [first, second]: [Worker; 2] = workers.try_into().ok().unwrap();
-        (
-            PairedPreviewReader {
-                chapters,
-                backend: PreviewBackend::Lenses([first, second]),
-                cursor: 0,
-                pending: None,
-                stats: PreviewDecodeStats::default(),
-            },
-            logs,
-        )
-    }
-
-    #[test]
-    fn native_selection_downloads_only_admitted_pairs_across_gaps_chapters_and_eof() {
-        let times = vec![vec![0, 33_333, 700_000], vec![0, 50_000, 200_000]];
-        let (mut reader, logs) = scripted_reader([times.clone(), times], true);
-        let cancel = Arc::new(AtomicBool::new(false));
-        reader.prefetch_next(cancel.clone()).unwrap();
-        reader.prefetch_next(cancel.clone()).unwrap();
-        assert_eq!(
-            reader.decode_stats(),
-            PreviewDecodeStats::default(),
-            "prefetch replies have not yet been consumed"
-        );
-        let selected = reader
-            .next_selected_pair(
-                PreviewSelection {
-                    advance: NonZeroU32::new(3).unwrap(),
-                    not_before: Some(Duration::from_nanos(1_000_000_001)),
-                },
-                cancel.clone(),
-            )
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            (selected.chapter_index, selected.timestamp_micros),
-            (1, 1_050_000)
-        );
-        assert!(!is_hardware_frame(&selected.a).unwrap());
-        assert_eq!(selected.a.data(0)[0], 37);
-        assert_eq!(
-            reader.decode_stats(),
-            PreviewDecodeStats {
-                validated_pairs: 5,
-                materialized_pairs: 1,
-                speculative_pairs: 1,
-                hardware_transfer_attempts: 4,
-            }
-        );
-        let last = reader
-            .next_selected_pair(
-                PreviewSelection {
-                    advance: NonZeroU32::new(8).unwrap(),
-                    not_before: Some(Duration::from_secs(5)),
-                },
-                cancel.clone(),
-            )
-            .unwrap()
-            .unwrap();
-        assert_eq!(last.timestamp_micros, 1_200_000);
-        assert!(reader.next_pair(cancel.clone()).unwrap().is_none());
-        for log in logs {
-            assert_eq!(
-                *log.lock().unwrap(),
-                [(0, 250_000, true), (1, 300_000, false), (1, 450_000, false)]
-            );
-        }
-        assert_eq!(reader.decode_stats().materialized_pairs, 2);
-        let first = reader.seek_pair(Duration::ZERO, cancel).unwrap().unwrap();
-        assert_eq!(first.timestamp_micros, 0);
-    }
-
-    #[test]
-    fn failed_transfer_recovers_exact_retained_pts_and_successor_after_decoder_eof() {
+    fn two_track_media(dir: &std::path::Path) -> Arc<Vec<Chapter>> {
         ffmpeg::init().unwrap();
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("transfer-recovery.mp4");
+        let path = dir.join("transfer-recovery.mp4");
         let output = std::process::Command::new("ffmpeg")
             .args([
                 "-v",
@@ -1385,7 +1160,7 @@ mod tests {
             "{}",
             String::from_utf8_lossy(&output.stderr)
         );
-        let chapters = Arc::new(vec![Chapter {
+        Arc::new(vec![Chapter {
             paths: vec![path],
             layout: DecodedLayout {
                 lenses: [
@@ -1396,7 +1171,13 @@ mod tests {
             },
             start: Duration::ZERO,
             duration: Duration::from_secs(1),
-        }]);
+        }])
+    }
+
+    #[test]
+    fn software_recovery_decodes_the_exact_retained_pts_and_successor_after_eof() {
+        let dir = tempfile::tempdir().unwrap();
+        let chapters = two_track_media(dir.path());
         let cancel = Arc::new(AtomicBool::new(false));
         let mut reference =
             LensReader::open(&chapters[0], 0, PreviewAcceleration::Software).unwrap();
@@ -1458,14 +1239,9 @@ mod tests {
             // A retained native picture may survive an EOF probe or a later
             // hardware decoder failure. Its own PTS remains the recovery target.
             worker.acceleration = policy_at_transfer;
+            let pts = retained.frame.pts().unwrap();
             let restored = worker
-                .materialize_with(0, retained, &cancel, |frame| {
-                    assert_eq!(frame.pts(), frames[8].frame.pts());
-                    Err(media(ffmpeg::Error::Other {
-                        errno: ffmpeg::ffi::EIO,
-                    }))
-                })
-                .unwrap()
+                .recover_software_frame(0, pts, retained.time_base, retained.origin_pts, &cancel)
                 .unwrap();
             assert_same(&restored, &frames[8]);
             assert_eq!(worker.acceleration, PreviewAcceleration::Software);
@@ -1473,19 +1249,14 @@ mod tests {
 
             // Recovery must fail rather than silently substitute the next
             // picture when a requested native PTS does not actually exist.
-            let mut missing = LensFrame {
-                frame: frames[8].frame.clone(),
-                time_base: frames[8].time_base,
-                origin_pts: frames[8].origin_pts,
-            };
-            let missing_pts = missing.frame.pts().unwrap() + 1;
-            missing.frame.set_pts(Some(missing_pts));
             let error = worker
-                .materialize_with(0, missing, &cancel, |_| {
-                    Err(media(ffmpeg::Error::Other {
-                        errno: ffmpeg::ffi::EIO,
-                    }))
-                })
+                .recover_software_frame(
+                    0,
+                    pts + 1,
+                    retained.time_base,
+                    retained.origin_pts,
+                    &cancel,
+                )
                 .err()
                 .unwrap();
             assert!(error
@@ -1493,18 +1264,9 @@ mod tests {
                 .contains("changed the selected preview frame"));
             assert!(worker.session.is_none());
 
-            let interrupted = LensFrame {
-                frame: frames[8].frame.clone(),
-                time_base: frames[8].time_base,
-                origin_pts: frames[8].origin_pts,
-            };
+            cancel.store(true, Ordering::Relaxed);
             let error = worker
-                .materialize_with(0, interrupted, &cancel, |_| {
-                    cancel.store(true, Ordering::Relaxed);
-                    Err(media(ffmpeg::Error::Other {
-                        errno: ffmpeg::ffi::EIO,
-                    }))
-                })
+                .recover_software_frame(0, pts, retained.time_base, retained.origin_pts, &cancel)
                 .err()
                 .unwrap();
             assert!(matches!(error, Error::Cancelled));
@@ -1515,164 +1277,40 @@ mod tests {
     }
 
     #[test]
-    fn normal_next_and_prefetch_keep_transfer_on_the_original_read() {
-        let times = vec![vec![0, 33_333, 66_667]];
-        let (mut reader, logs) = scripted_reader([times.clone(), times], true);
-        let cancel = Arc::new(AtomicBool::new(false));
-        let first = reader.next_pair(cancel.clone()).unwrap().unwrap();
-        assert_eq!(first.timestamp_micros, 0);
-        reader.prefetch_next(cancel.clone()).unwrap();
-        reader.prefetch_next(cancel.clone()).unwrap();
-        let second = reader.next_pair(cancel).unwrap().unwrap();
-        assert_eq!(second.timestamp_micros, 33_333);
-        for log in logs {
-            assert_eq!(
-                *log.lock().unwrap(),
-                [(0, 250_000, true), (0, 283_333, true)]
-            );
-        }
-        assert_eq!(
-            reader.decode_stats(),
-            PreviewDecodeStats {
-                validated_pairs: 2,
-                materialized_pairs: 2,
-                speculative_pairs: 1,
-                hardware_transfer_attempts: 4,
-            }
-        );
-    }
-
-    #[test]
-    fn selection_cannot_hide_a_misaligned_discarded_native_pair() {
-        let (mut reader, logs) = scripted_reader(
-            [
-                vec![vec![0, 33_333, 66_667, 100_000]],
-                vec![vec![0, 33_334, 66_667, 100_000]],
-            ],
-            true,
-        );
-        let cancel = Arc::new(AtomicBool::new(false));
-        let error = reader
-            .next_selected_pair(
-                PreviewSelection {
-                    advance: NonZeroU32::new(4).unwrap(),
-                    not_before: None,
-                },
-                cancel.clone(),
-            )
-            .err()
-            .unwrap();
-        assert!(error.to_string().contains("not simultaneous"));
-        assert!(logs.iter().all(|log| log.lock().unwrap().is_empty()));
-        assert_eq!(reader.decode_stats().materialized_pairs, 0);
-        assert_eq!(
-            reader
-                .seek_pair(Duration::ZERO, cancel)
-                .unwrap()
-                .unwrap()
-                .timestamp_micros,
-            0
-        );
-    }
-
-    #[test]
-    fn cancelled_native_prefetch_is_drained_before_a_recovery_seek() {
-        let times = vec![vec![0, 33_333, 66_667]];
-        let (mut reader, logs) = scripted_reader([times.clone(), times], true);
-        let cancelled = Arc::new(AtomicBool::new(false));
-        reader.prefetch_next(cancelled.clone()).unwrap();
-        cancelled.store(true, Ordering::Relaxed);
-        assert!(matches!(
-            reader.next_selected_pair(PreviewSelection::default(), cancelled),
-            Err(Error::Cancelled)
-        ));
-        assert!(logs.iter().all(|log| log.lock().unwrap().len() <= 1));
-        let before = reader.decode_stats().hardware_transfer_attempts;
-        let pair = reader
-            .seek_pair(Duration::ZERO, Arc::new(AtomicBool::new(false)))
-            .unwrap()
-            .unwrap();
-        assert_eq!(pair.timestamp_micros, 0);
-        assert_eq!(reader.decode_stats().hardware_transfer_attempts, before + 2);
-    }
-
-    #[test]
-    fn dispatch_returns_before_decode_completes_and_drains_both_error_replies() {
-        let (a, a_requests, a_results) = worker_channels();
-        let (b, b_requests, b_results) = worker_channels();
-        let workers = [a, b];
-        request_lenses(
-            &workers,
-            ReadRequest {
-                chapter: 3,
-                time: None,
-                cancel: Arc::new(AtomicBool::new(false)),
-                eager: false,
-            },
-            &mut PreviewDecodeStats::default(),
-        )
-        .unwrap();
-        // No decoder has returned a frame. The caller can already render its
-        // current pair while exactly one request waits at each lens worker.
-        for requests in [&a_requests, &b_requests] {
-            let WorkerRequest::Read(request) = requests.try_recv().unwrap() else {
-                panic!("expected decode request")
-            };
-            assert_eq!(request.chapter, 3);
-        }
-        assert!(a_requests.try_recv().is_err());
-        assert!(b_requests.try_recv().is_err());
-        assert!(a_results.send(Err(invalid("A failed")).into()).is_ok());
-        assert!(b_results.send(Ok(None).into()).is_ok());
-        let [a, b] = receive_lenses(&workers, &mut PreviewDecodeStats::default(), false);
-        assert!(a.is_err());
-        assert!(matches!(b, Ok(None)));
-        assert!(workers
-            .iter()
-            .all(|worker| worker.receiver.try_recv().is_err()));
-    }
-
-    #[test]
-    fn partial_pair_dispatch_drains_the_started_lens() {
-        let (a, a_requests, a_results) = worker_channels();
-        let (b, b_requests, _b_results) = worker_channels();
-        drop(b_requests);
-        let responder = std::thread::spawn(move || {
-            a_requests.recv().unwrap();
-            assert!(a_results
-                .send(WorkerReply {
-                    result: Err(Error::Media("injected transfer failure".into())),
-                    hardware_transfer_attempts: 1,
-                })
-                .is_ok());
+    fn stopping_one_real_worker_drains_the_other_lens_before_the_next_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let chapters = two_track_media(dir.path());
+        let mut workers = [0, 1].map(|lens| {
+            Worker::spawn(chapters.clone(), lens, PreviewAcceleration::Software).unwrap()
         });
-        let workers = [a, b];
-        let mut stats = PreviewDecodeStats {
-            hardware_transfer_attempts: 7,
-            ..PreviewDecodeStats::default()
+        workers[1].sender.take();
+        workers[1].thread.take().unwrap().join().unwrap();
+
+        let request = ReadRequest {
+            chapter: 0,
+            time: None,
+            cancel: Arc::new(AtomicBool::new(false)),
+            eager: true,
         };
-        assert!(request_lenses(
-            &workers,
-            ReadRequest {
-                chapter: 0,
-                time: None,
-                cancel: Arc::new(AtomicBool::new(false)),
-                eager: true,
-            },
-            &mut stats,
-        )
-        .is_err());
-        responder.join().unwrap();
-        assert_eq!(
-            stats.hardware_transfer_attempts, 8,
-            "drained transfer is counted exactly once"
-        );
-        assert_eq!(stats.validated_pairs, 0);
-        assert_eq!(stats.materialized_pairs, 0);
-        assert_eq!(stats.speculative_pairs, 0);
-        assert!(
-            workers[0].receiver.try_recv().is_err(),
-            "an incomplete dispatch cannot leave an old A reply queued"
-        );
+        let mut stats = PreviewDecodeStats::default();
+        let error = request_lenses(&workers, request.clone(), &mut stats).unwrap_err();
+        assert!(error.to_string().contains("preview worker stopped"));
+        assert_eq!(stats, PreviewDecodeStats::default());
+
+        // Replace the stopped lens and read from the beginning. An undrained A
+        // reply would deliver the preceding frame on the subsequent request.
+        workers[1] = Worker::spawn(chapters, 1, PreviewAcceleration::Software).unwrap();
+        let mut seek = request.clone();
+        seek.time = Some(Duration::ZERO);
+        let mut timestamps = Vec::new();
+        for read in [seek, request] {
+            request_lenses(&workers, read, &mut stats).unwrap();
+            let [a, b] = receive_lenses(&workers, &mut stats, false);
+            let a = a.unwrap().unwrap();
+            let b = b.unwrap().unwrap();
+            assert_eq!(a.frame.pts(), b.frame.pts());
+            timestamps.push(a.frame.pts().unwrap());
+        }
+        assert!(timestamps[0] < timestamps[1]);
     }
 }

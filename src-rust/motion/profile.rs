@@ -7,6 +7,7 @@ use super::readout::ReadoutDirection;
 use super::MotionSample;
 use crate::container::{FileRotation, InsvMetadata, UnknownMetadataValue};
 use crate::profile::camera_profile_for_name;
+use crate::profile::recordings::{MotionRules, ReadoutPolicy};
 use crate::types::CameraModel;
 use crate::{Error, Result};
 
@@ -26,7 +27,8 @@ pub struct CameraMotionProfile {
     pub(crate) model: CameraModel,
     factory_calibration: Option<RecordedImuCalibration>,
     rolling_readout_ms: Option<f64>,
-    pub(crate) x4_native_readout: bool,
+    pub(crate) native_readout: bool,
+    pub(crate) rules: MotionRules,
 }
 
 /// X5-specific entry point retained for applications requiring that camera.
@@ -81,18 +83,23 @@ impl CameraMotionProfile {
             .camera_name
             .as_deref()
             .unwrap_or("missing camera name");
-        let model = match camera_profile_for_name(name).map(|profile| &profile.camera) {
-            Some(model @ (CameraModel::X4 | CameraModel::X5)) => model.clone(),
-            _ => {
-                return Err(Error::UnsupportedCamera(format!(
-                    "automatic IMU normalization requires X4 or X5 metadata, found {name}"
-                )))
-            }
-        };
+        let (model, rules) = camera_profile_for_name(name)
+            .and_then(|profile| Some((profile.camera.clone(), profile.recording_formats().motion?)))
+            .ok_or_else(|| {
+                Error::UnsupportedCamera(format!("no qualified raw IMU profile for {name}"))
+            })?;
         if metadata.is_raw_gyro != Some(true) {
             return Err(Error::MissingCapability(
                 "IMU normalization requires the compact raw gyro layout".into(),
             ));
+        }
+        if rules
+            .capture
+            .is_some_and(|capture| !capture.matches_metadata(metadata))
+        {
+            return Err(Error::MissingCapability(format!(
+                "{model:?} stabilization requires the qualified sensor crop, orientation and exposure clock"
+            )));
         }
         let range = metadata.imu_range.ok_or_else(|| {
             Error::MissingCalibration("raw IMU full-scale ranges are missing".into())
@@ -102,7 +109,8 @@ impl CameraMotionProfile {
             model,
             factory_calibration: parse_factory_calibration(metadata)?,
             rolling_readout_ms: metadata.rolling_shutter_time,
-            x4_native_readout: false,
+            native_readout: false,
+            rules,
         })
     }
 
@@ -175,13 +183,22 @@ impl CameraMotionProfile {
         &self,
         metadata: &InsvMetadata,
     ) -> Result<(ReadoutDirection, [f64; 2], f64)> {
-        let verified_unrotated = if self.model == CameraModel::X4 {
-            if !self.x4_native_readout {
-                return Err(Error::MissingCapability("X4 rolling-shutter correction requires the qualified native capture mode and identity track transforms".into()));
+        let verified_unrotated = match self.rules.readout {
+            ReadoutPolicy::Unqualified => {
+                return Err(Error::MissingCapability(format!(
+                    "{:?} rolling-shutter timing has not been verified for both lenses",
+                    self.model
+                )))
             }
-            matches!(metadata.file_rotation, None | Some(FileRotation::Degrees0))
-        } else {
-            metadata.file_rotation == Some(FileRotation::Degrees0)
+            ReadoutPolicy::Native(mode) => {
+                if !self.native_readout || !mode.matches_metadata(metadata) {
+                    return Err(Error::MissingCapability(format!(
+                        "{:?} rolling-shutter correction requires the qualified native capture mode and identity track transforms", self.model
+                    )));
+                }
+                matches!(metadata.file_rotation, None | Some(FileRotation::Degrees0))
+            }
+            ReadoutPolicy::Recorded => metadata.file_rotation == Some(FileRotation::Degrees0),
         };
         if !verified_unrotated
             || metadata
@@ -239,7 +256,7 @@ impl CameraMotionProfile {
 }
 
 fn raw_to_body([x, y, z]: [f64; 3]) -> [f64; 3] {
-    // X4 optical observations independently select the same projector basis.
+    // X4 and X6 optical observations independently select this projector basis.
     // INSCoreMedia iOS 1.10.4 static evidence:
     // dataTypeToStabilizerGyroType(A3=33) -> 145 (table at 0x50720ec).
     // AlignAxes, type 145, 0x19fc288: omega=(-y,z,-x), gravity=(y,-z,x).

@@ -1,15 +1,10 @@
 {
-  "source_basename": "VID_20260823_123154_00_003.insv",
   "camera": "Insta360 X5",
   "firmware": "v1.11.10_build1",
   "source_dimensions": [
     2880,
     2880
   ],
-  "source_timestamp_micros": 231014117,
-  "source_bytes": 47274447150,
-  "edge_sample_sha256": "c6a28f3f89a328d9cdbcf948482503eacedc53706a154264be92b73038b8ee0b",
-  "edge_sample_definition": "first and last min(1 MiB, file length) concatenated",
   "offset_state": "DiveCase2023Underwater",
   "crop": {
     "source": 5376,
@@ -257,7 +252,7 @@
     "reference_method": "65-decimal mpmath LU fit of sampled native equations; no production resolver or mask code executed."
   },
   "source_annotations": {
-    "method": "Visual inspection of the two independently decoded full-resolution lens images at the recorded timestamp; points are measured in decoded source pixel coordinates, not inferred from generated masks. The lower-center scene points belong to the diver and must remain supported; the unstabilized panorama stretches this body content around its upper pole.",
+    "method": "Visual inspection of the two independently decoded full-resolution lens images; points are measured in decoded source pixel coordinates, not inferred from generated masks. The lower-center scene points belong to the diver and must remain supported; the unstabilized panorama stretches this body content around its upper pole.",
     "housing_points_by_lens": [
       [
         [

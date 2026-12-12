@@ -78,9 +78,20 @@ def stage_source(workspace, destination):
     return package
 
 
+def verify_recording_exclusion(names):
+    for name in names:
+        require(
+            not (
+                "tests/fixtures/recordings/" in name and name.lower().endswith(".insv")
+            ),
+            f"Published archive contains a camera recording: {name}",
+        )
+
+
 def check_wheel(path):
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
+        verify_recording_exclusion(names)
         for filename in ["__init__.py", "__init__.pyi", "py.typed"]:
             require(f"insta360_rs/{filename}" in names, f"Wheel lacks {filename}")
         require(
@@ -133,6 +144,7 @@ def check_sdist(path, destination):
         # minimum supported interpreter is 3.10. Only regular files/directories
         # inside one archive root are accepted.
         names = archive.getnames()
+        verify_recording_exclusion(names)
         for member in archive.getmembers():
             target = (destination / member.name).resolve()
             require(
@@ -183,6 +195,15 @@ def check_sdist(path, destination):
     roots = list(destination.iterdir())
     require(len(roots) == 1, "Source distribution must have one root")
     root = roots[0]
+    require(
+        (root / "tests/fixtures/recordings.json").is_file(),
+        "Source distribution lacks the recording catalog used by its Python tests",
+    )
+    for filename in ("editable_backend.py", "editable_windows.py"):
+        require(
+            (root / "scripts" / filename).is_file(),
+            f"Source distribution lacks scripts/{filename} beside its root pyproject",
+        )
     manifests = list(root.rglob("src-rust/assets/model-bundle.json"))
     require(len(manifests) == 1, "Source distribution must have one asset manifest")
     manifest = manifests[0]
@@ -298,8 +319,7 @@ def test_installation(wheel, directory, tests, interpreters):
             "--project",
             PACKAGE,
             "--locked",
-            "--no-install-project",
-            "--group",
+            "--only-group",
             "wheel-test",
             "--python",
             interpreter,
@@ -329,6 +349,11 @@ def test_installation(wheel, directory, tests, interpreters):
             "-X",
             "faulthandler",
             tests.parent / "scripts" / "run-tests.py",
+            *(
+                ["--require-recordings"]
+                if "INSTA360_RS_RECORDINGS_DIR" in os.environ
+                else []
+            ),
             cwd=directory,
             timeout=300,
         )

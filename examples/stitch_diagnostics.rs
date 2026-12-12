@@ -39,7 +39,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let input = PathBuf::from(std::env::var("INSTA360_STITCH_INPUT")?);
     let output = PathBuf::from(std::env::var("INSTA360_STITCH_OUTPUT")?);
     let seconds: f64 = std::env::var("INSTA360_STITCH_TIME")
-        .unwrap_or_else(|_| "231".into())
+        .unwrap_or_else(|_| "0".into())
         .parse()?;
     if !seconds.is_finite() || seconds < 0.0 {
         return Err("invalid diagnostic timestamp".into());

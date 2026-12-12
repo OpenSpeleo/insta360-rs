@@ -59,11 +59,11 @@ those assets does not imply that their algorithms are implemented or qualified.
 
 Packet-preserving extraction does not spatially split a packed dual-fisheye
 frame. Stitched exports use software decoding; native random-access previews can
-use hardware decoding with software fallback. The crate does **not** currently
-run AI seam inference or ColorPlus, or preserve 10-bit depth in stitched output.
-Explicit HDR/PQ/HLG/Dolby stitched input is rejected until tone mapping is
-supported. Qualified X4 and X5 recordings have gravity-referenced stabilization
-and sensor readout correction on both CPU and GPU; see
+use hardware decoding with software fallback. The optional `ai-stitching`
+feature enables AI seam inference. Stitched output uses 8-bit color. Explicit
+HDR/PQ/HLG/Dolby stitched input is rejected until tone mapping is supported.
+Qualified X4, X5 and X6 recordings support gravity-referenced stabilization. The
+X4 and X5 sensor modes also support rolling-shutter correction. See
 [stabilization](docs/stabilization.md).
 
 ## Camera support
@@ -76,10 +76,10 @@ conversion, and real-recording qualification are separate contracts.
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
 | Metadata and encoded extraction          | Camera-independent one/two-file inputs; all packet bytes and metadata retained                                     | Codec-copy convenience files depend on the muxer                                                  |
 | Calibration inspection                   | V1/V2/V3/V6, camera-scoped optical IDs                                                                             | V1 sensor-crop conversion remains unavailable                                                     |
-| CPU/GPU stitching and image/video export | Registered V1/V2/V3/V6 calibrations; validated dual-track, two-file, or metadata-proven horizontal packed panorama | X4 dual-track and X5 dive-case recording tests; see the recording-specific qualification below    |
+| CPU/GPU stitching and image/video export | Registered V1/V2/V3/V6 calibrations; validated dual-track, two-file, or metadata-proven horizontal packed panorama | X4 guard, X5 Pro underwater and X6 dual-track recording tests                                     |
 | Housing and guards                       | Automatic recorded-state detection and independent explicit overrides                                              | Only registered profiles and evidence-backed conversions; see the complete catalog                |
 | X5 Pro correction                        | State 10/11 selects lens 119/120, native physical curves and distinct radial masks                                 | Corrected geometry supersedes earlier results using 117/118                                       |
-| Stabilization/readout                    | X5 profiles and X4 native dual-2880-square mode with continuous motion coverage                                    | X4 readout requires the measured firmware, sensor crop, timing and track transforms               |
+| Stabilization/readout                    | Gravity-referenced motion for qualified X4/X5/X6 inputs; readout on qualified X4/X5 modes                          | X6 uses one pose per lens at its exposure center; mandatory readout reports a capability error    |
 | I-Log conversion                         | Identified X5 I-Log to Rec.709; explicit low-level LUT APIs                                                        | No HDR tone mapping or 10-bit stitched output                                                     |
 | Underwater restoration                   | Opt-in scalar Legacy; optional independent MNN AI engine                                                           | Formula/resource/inference tests, without Studio pixel-equivalence or scene-quality qualification |
 
@@ -90,12 +90,15 @@ stabilization with measured shutter-readout correction. Sparse indices address
 the original recording even when earlier GOPs are damaged. HEVC MP4 exports
 carry the `hvc1` sample entry for native macOS playback. See
 [X4 calibration and motion](docs/stabilization.md) for the evidence and readout
-limits.
+limits. The same fixture suite covers the X5 Pro underwater clip, including its
+dedicated timecode track, and X6 10-bit BT.709 footage with an indexed trailer
+inside a padded box. [Recording inventory](tests/fixtures/recordings/README.md).
 
 Input layout is validated from the actual streams and metadata, never inferred
 solely from the camera name. Extraction leaves packed fisheyes packed. Decoded
-exports preserve calibrated pixel ownership and use fixed seams; source housing
-masks are radial, while recorded sensor crops normalize calibration coordinates.
+exports preserve calibrated pixel ownership and use fixed seams by default;
+source housing masks are radial, while recorded sensor crops normalize
+calibration coordinates.
 
 See the [generated housing and provenance catalog](docs/housing-catalog.md),
 [housing selection and limitations](docs/housings.md), and
@@ -538,7 +541,7 @@ This crate uses wgpu's native backend names but deliberately enables only one
 backend per supported desktop OS. Upstream wgpu may support additional targets
 or APIs that are not compiled here.
 
-| Target  | wgpu backend compiled by `insta360-rs` | GPU stitching | Real X5 media exercised | CPU fallback |
+| Target  | wgpu backend compiled by `insta360-rs` | GPU stitching | Camera corpus exercised | CPU fallback |
 | ------- | -------------------------------------- | :-----------: | :---------------------: | :----------: |
 | macOS   | Metal                                  |      ✅       | ✅ One Apple/Metal host |      ✅      |
 | Windows | Direct3D 12                            |      ✅       |       ❌ Pending        |      ✅      |
@@ -551,20 +554,6 @@ GPU stitching and hardware encoding are independent. Depending on the FFmpeg
 build and host, encoder discovery may find VideoToolbox, Media Foundation,
 NVENC, AMF, VAAPI, libx265, or libkvazaar. `capabilities` reports the exact
 encoders visible at runtime.
-
-### Current performance reference
-
-Historical X5 measurements on one Apple Metal host predate the corrected Pro
-geometry and source masks. They describe the earlier implementation only:
-
-| Output    | CPU + libx265 |    wgpu + libx265 | wgpu + VideoToolbox |
-| --------- | ------------: | ----------------: | ------------------: |
-| 1920×960  |     10.38 fps | 13.79 fps (1.33×) |   40.33 fps (3.89×) |
-| 5760×2880 |      1.28 fps |  2.54 fps (1.99×) |  27.58 fps (21.57×) |
-
-These are matched 15-second runs, but not three-run medians. See
-[performance details](docs/performance.md) for quality metrics, bitrate, and
-measurement limitations.
 
 ## Calibration and underwater capture
 
@@ -711,8 +700,8 @@ See [Python bindings](docs/python.md) for examples and wheel targets.
   synthesize separate decoded lens tracks from that packed frame.
 - V1 sensor-crop conversion remains unsupported; its native polynomial
   projection does not establish real-camera qualification.
-- Stabilization currently resolves X5 compact raw IMU profiles only. Edited or
-  unsupported recording clocks and unknown sensor transforms fail explicitly.
+- Stabilization requires a qualified camera and compact raw IMU profile. Edited
+  or unsupported recording clocks and unknown sensor transforms fail explicitly.
 - Sensor-crop normalization is supported for established V2/V3/V6 coordinate
   mappings; unsupported source orientations fail explicitly. Readout correction
   has separate profile constraints; see the stabilization documentation.
@@ -724,8 +713,8 @@ See [Python bindings](docs/python.md) for examples and wheel targets.
   10-bit packets without converting them.
 - Stitched audio copy supports compatible AAC/ALAC tracks with complete-packet
   cuts; unsupported audio formats can be preserved by container extraction.
-- AI seam, ColorPlus, defringe, deflicker, denoise, and accessory-image
-  classification are not runtime capabilities.
+- ColorPlus, defringe, deflicker, denoise, and accessory-image classification
+  are not runtime capabilities.
 - Additional camera families have synthetic decoded-layout and calibration
   coverage; real-camera golden corpora remain necessary for release
   qualification.

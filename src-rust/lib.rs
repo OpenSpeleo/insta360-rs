@@ -21,6 +21,9 @@ pub mod optics;
 #[cfg(feature = "media")]
 pub mod paired;
 pub mod profile;
+#[cfg(test)]
+#[path = "../tests/common/recording_corpus.rs"]
+mod recording_corpus;
 pub mod seam_ai;
 pub mod sequence;
 pub mod stitch;

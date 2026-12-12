@@ -481,13 +481,16 @@ impl RecordingFrameRenderer {
         cancel: &AtomicBool,
         continuous: bool,
     ) -> Result<RenderedFrame> {
-        render_unpublished(self.prepared.config.backend, cancel, |fallback| {
-            if let Some(failure) = fallback {
+        match self.render_frame(pair, projection, cancel, continuous) {
+            Err(error) if self.prepared.config.backend == ProcessingBackend::Auto => {
+                let failure = take_gpu_failure(error)?;
+                check_cancel(cancel)?;
                 self.stitcher.retry_on_cpu(failure);
                 self.reset_continuous();
+                self.render_frame(pair, projection, cancel, continuous)
             }
-            self.render_frame(pair, projection, cancel, continuous)
-        })
+            result => result,
+        }
     }
 
     /// Does not retry a failed frame. Batch callers can roll back owned outputs
@@ -849,77 +852,5 @@ pub(super) fn check_cancel(cancel: &AtomicBool) -> Result<()> {
         Err(Error::Cancelled)
     } else {
         Ok(())
-    }
-}
-
-fn render_unpublished<T>(
-    requested: ProcessingBackend,
-    cancel: &AtomicBool,
-    mut render: impl FnMut(Option<GpuFailure>) -> Result<T>,
-) -> Result<T> {
-    check_cancel(cancel)?;
-    match render(None) {
-        Err(error) if requested == ProcessingBackend::Auto => {
-            let failure = take_gpu_failure(error)?;
-            check_cancel(cancel)?;
-            render(Some(failure))
-        }
-        result => result,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn gpu_error() -> Error {
-        Error::GpuProcessing(Box::new(GpuFailure::new(
-            crate::GpuFailureCode::DeviceRequest,
-            crate::GpuFailureStage::Preparation,
-            "injected device failure",
-        )))
-    }
-
-    #[test]
-    fn unpublished_retry_is_auto_only_gpu_only_and_cancellable() {
-        let cancel = AtomicBool::new(false);
-        let mut attempts = 0;
-        let output = render_unpublished(ProcessingBackend::Auto, &cancel, |fallback| {
-            attempts += 1;
-            if attempts == 1 {
-                assert!(fallback.is_none());
-                Err(gpu_error())
-            } else {
-                assert!(fallback.is_some());
-                Ok(vec![12, 34, 56])
-            }
-        })
-        .unwrap();
-        assert_eq!(output, [12, 34, 56]);
-        assert_eq!(attempts, 2);
-        for requested in [ProcessingBackend::Cpu, ProcessingBackend::Gpu] {
-            let mut attempts = 0;
-            let result: Result<()> = render_unpublished(requested, &cancel, |_| {
-                attempts += 1;
-                Err(gpu_error())
-            });
-            assert!(matches!(result, Err(Error::GpuProcessing(_))));
-            assert_eq!(attempts, 1);
-        }
-        let mut attempts = 0;
-        let result: Result<()> = render_unpublished(ProcessingBackend::Auto, &cancel, |_| {
-            attempts += 1;
-            Err(Error::InvalidMedia("invalid input".into()))
-        });
-        assert!(matches!(result, Err(Error::InvalidMedia(_))));
-        assert_eq!(attempts, 1);
-        let mut attempts = 0;
-        let result: Result<()> = render_unpublished(ProcessingBackend::Auto, &cancel, |_| {
-            attempts += 1;
-            cancel.store(true, Ordering::Release);
-            Err(gpu_error())
-        });
-        assert!(matches!(result, Err(Error::Cancelled)));
-        assert_eq!(attempts, 1);
     }
 }

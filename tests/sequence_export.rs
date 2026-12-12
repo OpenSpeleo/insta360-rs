@@ -884,45 +884,6 @@ fn silent_copy_preflight_validation_cancellation_and_no_clobber_are_explicit() {
         .contains(".insta360-rs-part")));
 }
 
-#[cfg(feature = "gpu")]
-#[test]
-fn configured_real_x5_gpu_audio_smoke() {
-    let Ok(source) = std::env::var("INSTA360_RS_X5_SAMPLE") else {
-        return;
-    };
-    let directory = tempfile::tempdir().unwrap();
-    let exporter = Exporter::new(
-        InputSet::new(vec![source.into()]).unwrap(),
-        StitchConfig {
-            housing: Housing::None,
-            environment: Environment::Air,
-            backend: ProcessingBackend::Gpu,
-            projection: Some(EquirectangularProjection {
-                width: 640,
-                height: 320,
-            }),
-            ..StitchConfig::default()
-        },
-    )
-    .unwrap();
-    let path = directory.path().join("real-gpu-audio.mp4");
-    let (count, events) = run(
-        &exporter,
-        &path,
-        VideoExportOptions {
-            start: Some(Duration::from_secs(10)),
-            duration: Some(Duration::from_millis(100)),
-            audio: AudioPolicy::Copy,
-            acceleration: MediaAcceleration::Auto,
-            ..VideoExportOptions::default()
-        },
-    );
-    assert!(count > 0);
-    assert!(events.iter().any(|event| matches!(event, ExportEvent::BackendSelected(report) if report.selected == insta360_rs::EffectiveBackend::Gpu)));
-    assert!(!decoded(&path).is_empty());
-    assert!(!audio_packets(&path).is_empty());
-}
-
 #[test]
 fn preflight_rejects_unknown_lens_order_before_export_confirmation() {
     use std::io::{Seek, SeekFrom};

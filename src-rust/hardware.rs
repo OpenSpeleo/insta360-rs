@@ -11,7 +11,7 @@ use ffmpeg_next as ffmpeg;
 pub fn videotoolbox_decode_supported(codec: ffmpeg::codec::Id, codec_tag: u32) -> bool {
     #[cfg(target_os = "macos")]
     {
-        videotoolbox_supported(codec, codec_tag, |codec_type| {
+        videotoolbox_codec_type(codec, codec_tag).is_some_and(|codec_type| {
             // SAFETY: this read-only API takes a codec value, not a pointer.
             unsafe { VTIsHardwareDecodeSupported(codec_type) != 0 }
         })
@@ -31,11 +31,7 @@ unsafe extern "C" {
 }
 
 #[cfg(any(target_os = "macos", test))]
-fn videotoolbox_supported(
-    codec: ffmpeg::codec::Id,
-    codec_tag: u32,
-    query: impl FnOnce(u32) -> bool,
-) -> bool {
+fn videotoolbox_codec_type(codec: ffmpeg::codec::Id, codec_tag: u32) -> Option<u32> {
     use ffmpeg::codec::Id;
     // Use codec IDs rather than container aliases such as avc3/hev1. FFmpeg's
     // ProRes tags are little-endian; Apple's codec constants are big-endian.
@@ -50,15 +46,15 @@ fn videotoolbox_supported(
         Id::AV1 => *b"av01",
         Id::PRORES => match &codec_tag.to_le_bytes() {
             tag @ (b"apco" | b"apcs" | b"apcn" | b"apch" | b"ap4h" | b"ap4x") => *tag,
-            _ => return false,
+            _ => return None,
         },
         Id::PRORES_RAW => match &codec_tag.to_le_bytes() {
             tag @ (b"aprn" | b"aprh") => *tag,
-            _ => return false,
+            _ => return None,
         },
-        _ => return false,
+        _ => return None,
     };
-    query(u32::from_be_bytes(tag))
+    Some(u32::from_be_bytes(tag))
 }
 
 #[cfg(test)]
@@ -68,11 +64,8 @@ mod tests {
     #[test]
     fn videotoolbox_checks_runtime_support_with_canonical_codec_types() {
         use ffmpeg::codec::Id;
-        assert!(!videotoolbox_supported(Id::MPEG4, 0, |codec_type| {
-            assert_eq!(codec_type, u32::from_be_bytes(*b"mp4v"));
-            false
-        }));
         for (codec, alias, canonical) in [
+            (Id::MPEG4, *b"mp4v", *b"mp4v"),
             (Id::H264, *b"avc3", *b"avc1"),
             (Id::HEVC, *b"hev1", *b"hvc1"),
             (Id::H263, *b"h263", *b"h263"),
@@ -81,19 +74,18 @@ mod tests {
             (Id::VP9, *b"vp09", *b"vp09"),
             (Id::AV1, *b"av01", *b"av01"),
         ] {
-            for supported in [false, true] {
-                assert_eq!(
-                    videotoolbox_supported(codec, u32::from_le_bytes(alias), |codec_type| {
-                        assert_eq!(codec_type, u32::from_be_bytes(canonical));
-                        supported
-                    }),
-                    supported
-                );
-            }
+            let tag = u32::from_le_bytes(alias);
+            let expected = u32::from_be_bytes(canonical);
+            assert_eq!(videotoolbox_codec_type(codec, tag), Some(expected));
+            #[cfg(target_os = "macos")]
+            // SAFETY: this is a CoreMedia FourCC value passed by value.
+            let supported = unsafe { VTIsHardwareDecodeSupported(expected) } != 0;
+            #[cfg(not(target_os = "macos"))]
+            let supported = false;
+            assert_eq!(videotoolbox_decode_supported(codec, tag), supported);
         }
-        assert!(!videotoolbox_supported(Id::FFV1, 0, |_| {
-            panic!("unknown codecs must not be probed")
-        }));
+        assert_eq!(videotoolbox_codec_type(Id::FFV1, 0), None);
+        assert!(!videotoolbox_decode_supported(Id::FFV1, 0));
     }
 
     #[test]
@@ -107,18 +99,13 @@ mod tests {
             (Id::PRORES_RAW, [*b"aprn", *b"aprh"].as_slice()),
         ] {
             for tag in tags {
-                assert!(videotoolbox_supported(
-                    codec,
-                    u32::from_le_bytes(*tag),
-                    |codec_type| {
-                        assert_eq!(codec_type, u32::from_be_bytes(*tag));
-                        true
-                    }
-                ));
+                assert_eq!(
+                    videotoolbox_codec_type(codec, u32::from_le_bytes(*tag)),
+                    Some(u32::from_be_bytes(*tag))
+                );
             }
-            assert!(!videotoolbox_supported(codec, 0, |_| {
-                panic!("invalid ProRes tags must not be probed")
-            }));
+            assert_eq!(videotoolbox_codec_type(codec, 0), None);
+            assert!(!videotoolbox_decode_supported(codec, 0));
         }
     }
 }

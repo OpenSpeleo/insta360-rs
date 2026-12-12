@@ -311,22 +311,26 @@ mod tests {
         Some(GpuStitcher::new().expect("GPU renderer"))
     }
 
-    struct Analysis(Vec<u8>);
-    impl GpuUnderwaterProcessor for Analysis {
-        fn dimensions(&self) -> (u32, u32) {
-            (0, 0)
-        }
-        fn needs_analysis(&self) -> bool {
-            true
-        }
-        fn update(&mut self, image: &[u8]) -> Result<()> {
-            self.0 = image.to_vec();
-            Ok(())
-        }
-        fn lut(&self) -> &[[u8; 3]] {
-            &[]
-        }
-        fn commit(&mut self) {}
+    fn read_gpu_bytes(
+        gpu: &GpuStitcher,
+        buffer: &wgpu::Buffer,
+        submission: Option<wgpu::SubmissionIndex>,
+    ) -> Vec<u8> {
+        let slice = buffer.slice(..);
+        let (sender, receiver) = mpsc::sync_channel(1);
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            sender.send(result).unwrap();
+        });
+        gpu.device
+            .poll(wgpu::PollType::Wait {
+                submission_index: submission,
+                timeout: None,
+            })
+            .unwrap();
+        receiver.recv().unwrap().unwrap();
+        let bytes = slice.get_mapped_range().unwrap().to_vec();
+        buffer.unmap();
+        bytes
     }
 
     #[test]
@@ -361,51 +365,31 @@ mod tests {
             .unwrap();
     }
 
-    struct Transaction {
-        table: Vec<[u8; 3]>,
-        fail: bool,
-        analyze: bool,
-        updates: usize,
-        commits: usize,
-    }
-    impl GpuUnderwaterProcessor for Transaction {
-        fn dimensions(&self) -> (u32, u32) {
-            (16, 8)
-        }
-        fn needs_analysis(&self) -> bool {
-            self.analyze
-        }
-        fn update(&mut self, image: &[u8]) -> Result<()> {
-            assert_eq!(image.len(), ANALYSIS_BYTES as usize);
-            self.updates += 1;
-            if self.fail {
-                Err(Error::Media("test inference failure".into()))
-            } else {
-                Ok(())
-            }
-        }
-        fn lut(&self) -> &[[u8; 3]] {
-            &self.table
-        }
-        fn commit(&mut self) {
-            self.commits += 1;
-        }
-    }
-
+    #[cfg(feature = "underwater-ai")]
     #[test]
     fn failed_analysis_evicts_stage_and_retry_commits_once_then_reuses_buffers() {
+        use crate::assets::BundledAssetProvider;
+        use crate::underwater::UnderwaterColorSession;
+        use crate::{UnderwaterColorMode, UnderwaterColorOptions};
+
         let Some(gpu) = gpu() else { return };
-        let lenses = [
-            LensFrame::new(16, 16, vec![96; 16 * 16 * 3]).unwrap(),
-            LensFrame::new(16, 16, vec![112; 16 * 16 * 3]).unwrap(),
-        ];
+        let lenses = [32u8, 64].map(|seed| {
+            LensFrame::new(
+                16,
+                16,
+                (0..256)
+                    .flat_map(|i| [seed + (i % 23) as u8, 83 + (i % 71) as u8, 151])
+                    .collect(),
+            )
+            .unwrap()
+        });
         let calibration = crate::calibration::synthetic_dual_fisheye_calibration(16, 16).unwrap();
         let projection = EquirectangularProjection {
             width: 16,
             height: 8,
         };
         let motion = FrameMotion::global(Orientation::IDENTITY).unwrap();
-        let render = |processor: &mut Transaction| {
+        let render = |underwater: Option<&mut dyn GpuUnderwaterProcessor>| {
             gpu.stitch_sources(
                 GpuSourceFrames::Rgb(&lenses),
                 &calibration,
@@ -413,20 +397,57 @@ mod tests {
                 &motion,
                 GpuOutputRequest {
                     kind: GpuOutputKind::Rgb,
-                    underwater: Some(processor),
+                    underwater,
                 },
                 None,
             )
         };
-        let mut processor = Transaction {
-            table: vec![[80, 120, 160]; LUT_ENTRIES],
-            fail: true,
-            analyze: true,
-            updates: 0,
-            commits: 0,
+        let GpuRenderedFrame::Rgb(raw) = render(None).unwrap() else {
+            panic!("RGB requested")
         };
-        assert!(matches!(render(&mut processor), Err(Error::Media(_))));
-        assert_eq!((processor.updates, processor.commits), (1, 0));
+        let prepare = || {
+            UnderwaterColorSession::prepare(
+                UnderwaterColorOptions {
+                    mode: UnderwaterColorMode::Ai,
+                    ..Default::default()
+                },
+                projection.width,
+                projection.height,
+                60,
+                1,
+                &BundledAssetProvider,
+            )
+            .unwrap()
+        };
+        let mut session = prepare();
+        let mut reference = prepare();
+        let mut expected = raw.as_rgb8().to_vec();
+        reference
+            .process_rgb8_continuous(&mut expected, 0.0)
+            .unwrap();
+        assert_ne!(
+            expected,
+            raw.as_rgb8(),
+            "the test scene must exercise the LUT"
+        );
+
+        {
+            let mut frame = session.prepare_gpu_frame(0.0, true).unwrap().unwrap();
+            let mut analysis = vec![0; ANALYSIS_BYTES as usize];
+            crate::underwater::resize::rgb8(
+                raw.as_rgb8(),
+                projection.width as usize,
+                projection.height as usize,
+                &mut analysis,
+                ANALYSIS_SIZE,
+                ANALYSIS_SIZE,
+            );
+            frame.update(&analysis).unwrap();
+            // An already analyzed frame cannot accept a second GPU analysis.
+            assert!(
+                matches!(render(Some(&mut frame)), Err(Error::InvalidMedia(message)) if message.contains("already updated"))
+            );
+        }
         assert!(gpu
             .resources
             .lock()
@@ -435,15 +456,14 @@ mod tests {
             .unwrap()
             .underwater
             .is_none());
-        processor.fail = false;
-        let GpuRenderedFrame::Rgb(recovered) = render(&mut processor).unwrap() else {
-            panic!("RGB requested")
-        };
-        assert!(recovered
-            .as_rgb8()
-            .chunks_exact(3)
-            .all(|rgb| rgb == [80, 120, 160]));
-        assert_eq!((processor.updates, processor.commits), (2, 1));
+        {
+            let mut retry = session.prepare_gpu_frame(0.0, true).unwrap().unwrap();
+            assert!(retry.needs_analysis());
+            let GpuRenderedFrame::Rgb(recovered) = render(Some(&mut retry)).unwrap() else {
+                panic!("RGB requested")
+            };
+            assert_eq!(recovered.as_rgb8(), expected);
+        }
         let buffers = || {
             let guard = gpu.resources.lock().unwrap();
             let stage = guard.as_ref().unwrap().underwater.as_ref().unwrap();
@@ -454,12 +474,15 @@ mod tests {
             )
         };
         let original = buffers();
-        processor.analyze = false;
-        let GpuRenderedFrame::Rgb(stable) = render(&mut processor).unwrap() else {
+        let mut next = session
+            .prepare_gpu_frame(1.0 / 60.0, true)
+            .unwrap()
+            .unwrap();
+        assert!(!next.needs_analysis());
+        let GpuRenderedFrame::Rgb(stable) = render(Some(&mut next)).unwrap() else {
             panic!("RGB requested")
         };
-        assert!(stable.as_rgb8() == recovered.as_rgb8());
-        assert_eq!((processor.updates, processor.commits), (2, 2));
+        assert_eq!(stable.as_rgb8(), expected);
         assert_eq!(buffers(), original);
     }
 
@@ -535,16 +558,9 @@ mod tests {
                     ANALYSIS_BYTES,
                 );
                 let submission = gpu.queue.submit([encoder.finish()]);
-                let mut actual = Analysis(Vec::new());
-                gpu.read_underwater_analysis(&resources.analysis_readback, submission, &mut actual)
-                    .unwrap();
-                let differing = actual
-                    .0
-                    .iter()
-                    .zip(&expected)
-                    .filter(|(a, b)| a != b)
-                    .count();
-                assert_eq!(actual.0.len(), expected.len());
+                let actual = read_gpu_bytes(&gpu, &resources.analysis_readback, submission);
+                let differing = actual.iter().zip(&expected).filter(|(a, b)| a != b).count();
+                assert_eq!(actual.len(), expected.len());
                 assert_eq!(
                     differing, 0,
                     "{width}×{height}, seed{seed}: byte differences"
@@ -629,19 +645,7 @@ mod tests {
             }
             encoder.copy_buffer_to_buffer(&input, 0, &readback, 0, size);
             let submission = gpu.queue.submit([encoder.finish()]);
-            let slice = readback.slice(..);
-            let (sender, receiver) = mpsc::sync_channel(1);
-            slice.map_async(wgpu::MapMode::Read, move |result| {
-                sender.send(result).unwrap()
-            });
-            gpu.device
-                .poll(wgpu::PollType::Wait {
-                    submission_index: submission,
-                    timeout: None,
-                })
-                .unwrap();
-            receiver.recv().unwrap().unwrap();
-            let actual = slice.get_mapped_range().unwrap();
+            let actual = read_gpu_bytes(&gpu, &readback, submission);
             for (index, (word, actual)) in words.iter().zip(actual.chunks_exact(4)).enumerate() {
                 let rgba = word.to_le_bytes();
                 let expected = scalar.sample([rgba[0], rgba[1], rgba[2]]);
@@ -651,8 +655,6 @@ mod tests {
                     "pixel{index}, seed{seed}"
                 );
             }
-            drop(actual);
-            readback.unmap();
         }
     }
 }

@@ -4,20 +4,20 @@ import ast
 import importlib.machinery
 import importlib.metadata
 import inspect
+import os
 import unittest
-from pathlib import Path
-from unittest.mock import patch, sentinel
+from pathlib import Path, PurePath
 
 import insta360_rs as sdk
+from export_fixtures import (
+    ExportFixtureMixin,
+    calibrated_metadata,
+    cpu_config,
+    media_description,
+    trailer,
+)
 from insta360_rs import _native
-
-
-class CustomPath:
-    def __init__(self, value):
-        self.value = value
-
-    def __fspath__(self):
-        return self.value
+from media_fixtures import run_tool
 
 
 class InstalledApiTests(unittest.TestCase):
@@ -97,170 +97,158 @@ class InstalledApiTests(unittest.TestCase):
         self.assertFalse(issubclass(sdk.Insta360IOError, OSError))
 
 
-class WrapperContractTests(unittest.TestCase):
-    def calls(self, inputs):
-        """Every path-taking public function, including both asynchronous forms."""
-        output = CustomPath("output with spaces/é")
-        return [
-            ("_probe", lambda: sdk.probe(inputs), []),
-            ("_open_media", lambda: sdk.open_media(inputs), []),
-            ("_extract", lambda: sdk.extract(inputs, output), [output.value]),
-            (
-                "_export_video",
-                lambda: sdk.export_video(inputs, output),
-                [
-                    output.value,
-                    None,
-                    90,
-                    sdk.AudioPolicy.COPY,
-                    None,
-                    None,
-                    sdk.MediaAcceleration.AUTO,
-                ],
-            ),
-            (
-                "_start_export_video",
-                lambda: sdk.start_export_video(inputs, output),
-                [
-                    output.value,
-                    None,
-                    90,
-                    sdk.AudioPolicy.COPY,
-                    None,
-                    None,
-                    sdk.MediaAcceleration.AUTO,
-                ],
-            ),
-            (
-                "_export_frames",
-                lambda: sdk.export_frames(inputs, output, indices=(0, 2)),
-                [
-                    output.value,
-                    None,
-                    [0, 2],
-                    None,
-                    None,
-                    None,
-                    None,
-                    sdk.ImageFormat.PNG,
-                    95,
-                    None,
-                ],
-            ),
-            (
-                "_start_export_frames",
-                lambda: sdk.start_export_frames(inputs, output, indices=(0, 2)),
-                [
-                    output.value,
-                    None,
-                    [0, 2],
-                    None,
-                    None,
-                    None,
-                    None,
-                    sdk.ImageFormat.PNG,
-                    95,
-                    None,
-                ],
-            ),
-        ]
+class WrapperContractTests(ExportFixtureMixin, unittest.TestCase):
+    def test_all_path_apis_accept_singles_and_explicit_pairs(self):
+        single = self.root / "source café.insv"
+        single.write_bytes(self.source.read_bytes())
+        with os.scandir(self.root) as entries:
+            directory_entry = next(entries)
+        pair = []
+        for lens in range(2):
+            path = self.root / f"VID_20260101_120000_{lens}0_001.insv"
+            run_tool(
+                "ffmpeg",
+                "-v",
+                "error",
+                "-i",
+                single,
+                "-map",
+                f"0:v:{lens}",
+                "-c",
+                "copy",
+                "-f",
+                "mp4",
+                path,
+            )
+            with path.open("ab") as output:
+                output.write(trailer(calibrated_metadata(split=True)))
+            pair.append(path)
 
-    def test_all_functions_normalize_strings_pathlikes_and_sequences(self):
-        for inputs, expected in [
-            ("media é.insv", ["media é.insv"]),
-            (Path("recording.insv"), ["recording.insv"]),
-            (CustomPath("custom.insv"), ["custom.insv"]),
-            ([Path("one.insv"), "two.insv"], ["one.insv", "two.insv"]),
-            ((CustomPath("one.insv"), Path("two.insv")), ["one.insv", "two.insv"]),
-        ]:
-            for native_name, call, arguments in self.calls(inputs):
-                with self.subTest(native=native_name, inputs=inputs):
-                    with patch.object(
-                        sdk, native_name, return_value=sentinel.result
-                    ) as native:
-                        self.assertIs(call(), sentinel.result)
-                    native.assert_called_once_with(expected, *arguments)
-
-    def test_invalid_paths_do_not_reach_native(self):
-        for inputs in [None, 42, b"bytes.insv", [object()], CustomPath(42)]:
-            for native_name, call, _ in self.calls(inputs):
-                with self.subTest(native=native_name, inputs=inputs):
-                    with patch.object(sdk, native_name) as native:
-                        with self.assertRaises(TypeError):
-                            call()
-                    native.assert_not_called()
-
-    def test_video_options_are_forwarded_in_native_order(self):
-        config = sdk.StitchConfig(width=64, height=32)
-        for name in ["export_video", "start_export_video"]:
-            with self.subTest(function=name):
-                with patch.object(
-                    sdk, "_" + name, return_value=sentinel.result
-                ) as native:
-                    result = getattr(sdk, name)(
-                        "recording.insv",
-                        Path("out.mp4"),
-                        config=config,
-                        quality=31,
-                        audio=sdk.AudioPolicy.DROP,
-                        start=1.25,
-                        duration=2.5,
-                        acceleration=sdk.MediaAcceleration.SOFTWARE,
-                    )
-                self.assertIs(result, sentinel.result)
-                native.assert_called_once_with(
-                    ["recording.insv"],
-                    "out.mp4",
-                    config,
-                    31,
-                    sdk.AudioPolicy.DROP,
-                    1.25,
-                    2.5,
-                    sdk.MediaAcceleration.SOFTWARE,
+        for index, (inputs, paths) in enumerate(
+            (
+                (str(single), [single]),
+                (single, [single]),
+                (directory_entry, [single]),
+                ([directory_entry], [single]),
+                ([str(pair[0]), pair[1]], pair),
+                ((pair[1], str(pair[0])), pair),
+            )
+        ):
+            with self.subTest(inputs=inputs):
+                root = self.root / f"outputs café {index}"
+                root.mkdir()
+                self.assertEqual(sdk.probe(inputs).inputs, paths)
+                videos = sdk.open_media(inputs).video_streams
+                self.assertEqual(len(videos), 2)
+                self.assertEqual(
+                    {video.source_path for video in videos},
+                    {path.resolve() for path in paths},
                 )
 
-    def test_frame_options_and_all_selection_modes_reach_native(self):
-        config = sdk.StitchConfig(width=64, height=32)
+                archive = sdk.extract(inputs, PurePath(root, "archive"))
+                self.assertEqual(archive.input_count, len(paths))
+                self.assertTrue(archive.manifest_path.is_file())
+                for export in (sdk.export_frames, sdk.start_export_frames):
+                    images = root / export.__name__
+                    result = export(
+                        inputs, PurePath(images), indices=(2,), config=cpu_config()
+                    )
+                    if isinstance(result, sdk.ExportJob):
+                        result = result.wait()
+                    self.assert_cpu_result(result, 1)
+                    self.assertEqual(result.outputs, [images / "frame_00000002.png"])
+                    self.assertTrue(
+                        result.outputs[0].read_bytes().startswith(b"\x89PNG")
+                    )
+                for export in (sdk.export_video, sdk.start_export_video):
+                    movie = root / f"{export.__name__}.mp4"
+                    result = export(
+                        inputs,
+                        PurePath(movie),
+                        config=cpu_config(),
+                        quality=31,
+                        audio=sdk.AudioPolicy.DROP,
+                        start=0.2,
+                        duration=0.3,
+                        acceleration=sdk.MediaAcceleration.SOFTWARE,
+                    )
+                    if isinstance(result, sdk.ExportJob):
+                        result = result.wait()
+                    self.assert_cpu_result(result, 3)
+                    self.assertEqual(result.outputs, [movie])
+                    (stream,) = media_description(movie)["streams"]
+                    self.assertEqual(
+                        (stream["codec_name"], int(stream["nb_read_frames"])),
+                        ("hevc", 3),
+                    )
+                    self.assertAlmostEqual(float(stream["duration"]), 0.3)
+
+    def test_frame_options_apply_to_foreground_and_background_exports(self):
         selections = [
-            ({"indices": (4, 2, 4)}, [[4, 2, 4], None, None, None, None]),
-            ({"timestamps": (0.25, 1.5)}, [None, [0.25, 1.5], None, None, None]),
-            ({"start": 0.0, "end": 2.0, "fps": 2.5}, [None, None, 0.0, 2.0, 2.5]),
-            ({"indices": []}, [[], None, None, None, None]),
+            ({"indices": (4, 2, 4)}, ["00000002", "00000004"]),
+            ({"timestamps": (0.35, 0.15)}, ["0000000000150000", "0000000000350000"]),
+            (
+                {"start": 0.2, "end": 0.6, "fps": 5},
+                ["0000000000200000", "0000000000400000", "0000000000600000"],
+            ),
         ]
-        for name in ["export_frames", "start_export_frames"]:
-            for selection, arguments in selections:
-                with self.subTest(function=name, selection=selection):
-                    with patch.object(
-                        sdk, "_" + name, return_value=sentinel.result
-                    ) as native:
-                        result = getattr(sdk, name)(
-                            "recording.insv",
-                            Path("frames"),
-                            config=config,
-                            format=sdk.ImageFormat.JPEG,
-                            quality=37,
-                            scale_width=32,
-                            **selection,
-                        )
-                    self.assertIs(result, sentinel.result)
-                    native.assert_called_once_with(
-                        ["recording.insv"],
-                        "frames",
-                        config,
-                        *arguments,
-                        sdk.ImageFormat.JPEG,
-                        37,
-                        32,
+        for export in (sdk.export_frames, sdk.start_export_frames):
+            for selection, names in selections:
+                with self.subTest(api=export.__name__, selection=selection):
+                    target = self.root / export.__name__ / next(iter(selection))
+                    result = export(
+                        self.source,
+                        target,
+                        config=cpu_config(),
+                        format=sdk.ImageFormat.JPEG,
+                        quality=37,
+                        scale_width=32,
+                        **selection,
+                    )
+                    if isinstance(result, sdk.ExportJob):
+                        result = result.wait()
+                    self.assert_cpu_result(result, len(names))
+                    self.assertEqual(
+                        [path.name for path in result.outputs],
+                        [f"frame_{name}.jpg" for name in names],
+                    )
+                    (stream,) = media_description(result.outputs[0])["streams"]
+                    self.assertEqual(
+                        (stream["codec_name"], stream["width"], stream["height"]),
+                        ("mjpeg", 32, 16),
                     )
 
-    def test_native_errors_propagate_without_replacement(self):
-        for native_name, call, _ in self.calls("recording.insv"):
-            with self.subTest(native=native_name):
-                error = sdk.InvalidMediaError("original diagnostic")
-                with patch.object(sdk, native_name, side_effect=error):
-                    with self.assertRaises(sdk.InvalidMediaError) as raised:
-                        call()
-                self.assertIs(raised.exception, error)
+    def test_invalid_paths_and_native_errors_through_every_public_operation(self):
+        class InvalidPath(os.PathLike):
+            def __fspath__(self):
+                return 42
+
+        output = self.root / "output"
+        missing = self.root / "missing café.insv"
+        for operation, args, options in (
+            (sdk.probe, (), {}),
+            (sdk.open_media, (), {}),
+            (sdk.extract, (output,), {}),
+            (sdk.export_video, (output,), {}),
+            (sdk.start_export_video, (output,), {}),
+            (sdk.export_frames, (output,), {"indices": [0]}),
+            (sdk.start_export_frames, (output,), {"indices": [0]}),
+        ):
+            for invalid in (None, 42, b"bytes.insv", [object()], InvalidPath()):
+                with (
+                    self.subTest(api=operation.__name__, invalid=invalid),
+                    self.assertRaises(TypeError),
+                ):
+                    operation(invalid, *args, **options)
+            with (
+                self.subTest(api=operation.__name__),
+                self.assertRaises(sdk.Insta360IOError) as error,
+            ):
+                result = operation(missing, *args, **options)
+                if isinstance(result, sdk.ExportJob):
+                    result.wait()
+            self.assertIn(missing.name, str(error.exception))
+            self.assertFalse(output.exists())
 
 
 if __name__ == "__main__":

@@ -12,7 +12,10 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python 3.10 during an isolated editable build
+    import tomli as tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -29,15 +32,16 @@ def output(*command, env=None):
 def verify_archive(wheel, target):
     if "-cp310-abi3-" not in wheel.name or target not in wheel.name:
         raise RuntimeError(f"Unexpected wheel platform or ABI: {wheel.name}")
+    windows = target.startswith("win_")
     with zipfile.ZipFile(wheel) as archive:
         names = archive.namelist()
-        suffix = ".dll" if sys.platform == "win32" else ".dylib"
+        suffix = ".dll" if windows else ".dylib"
         for library in ("avcodec", "avformat", "avutil", "swscale", "x265"):
             if not any(
                 library in name.lower() and name.endswith(suffix) for name in names
             ):
                 raise RuntimeError(f"Wheel is missing bundled {library}")
-        if sys.platform == "win32":
+        if windows:
             if not any(
                 name.rsplit("/", 1)[-1].startswith("z-") and name.endswith(".dll")
                 for name in names
@@ -61,7 +65,7 @@ def verify_archive(wheel, target):
                 for name in names
             ):
                 raise RuntimeError(f"Wheel is missing runtime source {filename}")
-        if sys.platform == "win32":
+        if windows:
             for filename in ("ZLIB-LICENSE.txt", "zlib-1.3.2.tar.gz"):
                 if not any(name.endswith(filename) for name in names):
                     raise RuntimeError(f"Wheel is missing {filename}")
@@ -242,7 +246,7 @@ def main():
             "--release",
             "--locked",
             "--sdist",
-            "--strip",
+            *(["--strip"] if sys.platform == "win32" else []),
             "--interpreter",
             sys.executable,
             "--out",

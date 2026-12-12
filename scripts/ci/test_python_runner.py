@@ -1,83 +1,89 @@
-"""Shipping wheel capability checks must fail before missing features are skipped."""
+"""Verify qualification errors using actual feature-limited native wheels."""
 
-import importlib.machinery
-import importlib.util
+import os
 from pathlib import Path
+import runpy
+import subprocess
 import sys
-from types import ModuleType, SimpleNamespace
+import tempfile
 import unittest
-from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[2]
+PACKAGE = ROOT / "src-python"
+RUNNER = PACKAGE / "scripts/run-tests.py"
+SMOKE = ROOT / "scripts/ci/smoke-wheel.py"
 
 
-def load_script(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-runner = load_script("python_suite_runner", ROOT / "src-python/scripts/run-tests.py")
+def check_feature_wheels():
+    """Build into the isolated uv environment created by the test below."""
+    env = runpy.run_path(str(ROOT / "scripts/ci/ffmpeg_build_env.py"))["prepare_environment"]()
+    for key in ("INSTA360_RS_REQUIRE_GPU", "INSTA360_RS_REQUIRE_AI_STITCHING",
+                "INSTA360_RS_REQUIRE_UNDERWATER_AI"):
+        env.pop(key, None)
+    checks = [
+        ("extension-module,ai-stitching", "INSTA360_RS_REQUIRE_UNDERWATER_AI",
+         "requires the compiled underwater AI engine", "wheel must include the underwater AI engine"),
+        ("extension-module,underwater-ai", "INSTA360_RS_REQUIRE_AI_STITCHING",
+         "requires AI stitching", "wheel must include AI stitching"),
+    ]
+    media = runpy.run_path(str(PACKAGE / "tests/media_fixtures.py"))
+    for features, requirement, suite_error, smoke_error in checks:
+        with tempfile.TemporaryDirectory(prefix="insta360-feature-wheel-") as temporary:
+            destination = Path(temporary)
+            video = destination / "video.mp4"
+            media["generate_media"](video)
+            recording = destination / "recording.insv"
+            recording.write_bytes(video.read_bytes() + media["v3_tail"]())
+            subprocess.run(
+                [sys.executable, "-m", "maturin", "build", "--release", "--locked",
+                 *(["--strip"] if sys.platform != "darwin" else []),
+                 "--features", features, "--compatibility", "off",
+                 *(["--auditwheel", "repair"] if sys.platform in ("darwin", "win32") else []),
+                 "--interpreter", sys.executable, "--out", destination],
+                env=env, cwd=PACKAGE, check=True,
+            )
+            wheel, = destination.glob("*.whl")
+            subprocess.run(
+                ["uv", "pip", "install", "--python", sys.executable, "--offline",
+                 "--no-deps", "--reinstall", wheel], env=env, check=True,
+            )
+            for script, arguments, reason in [(RUNNER, [], suite_error), (SMOKE, [recording], smoke_error)]:
+                result = subprocess.run(
+                    [sys.executable, "-I", script, *arguments], cwd=destination,
+                    env={**env, requirement: "1"}, capture_output=True, text=True, timeout=30,
+                )
+                if result.returncode == 0 or reason not in result.stderr:
+                    raise AssertionError(
+                        f"{features}: {script.name} exited {result.returncode}, expected {reason!r}\n"
+                        f"stdout: {result.stdout}\nstderr: {result.stderr}"
+                    )
 
 
 class WheelCapabilityTests(unittest.TestCase):
-    def setUp(self):
-        self.api = ModuleType("insta360_rs")
-        self.api._native = SimpleNamespace(
-            __file__="_native" + importlib.machinery.EXTENSION_SUFFIXES[0]
+    def test_feature_limited_wheels_fail_the_required_qualification(self):
+        subprocess.run(
+            ["uv", "run", "--project", PACKAGE, "--locked", "--isolated", "--only-group", "wheel",
+             "--python", sys.executable, "--", "python", Path(__file__).resolve(), "--check-features"],
+            check=True, cwd=ROOT,
         )
-        self.capabilities = SimpleNamespace(
-            gpu_available=True, underwater_ai_compiled=True, hevc_encoders=["libx265"]
-        )
-        self.api.capabilities = mock.Mock(return_value=self.capabilities)
-        self.reason = mock.Mock(return_value=None)
-        self.api.SeamMode = SimpleNamespace(AI=SimpleNamespace(unavailable_reason=self.reason))
-        self.enterContext(mock.patch.dict(sys.modules, {"insta360_rs": self.api}))
-        self.enterContext(mock.patch.dict(runner.os.environ, {}, clear=True))
-        self.enterContext(mock.patch.object(runner.shutil, "which", return_value="fixture-tool"))
-        self.enterContext(mock.patch("builtins.print"))
-        self.loader = self.enterContext(mock.patch.object(runner.unittest, "defaultTestLoader"))
-        self.loader.discover.return_value.countTestCases.return_value = 10
-        self.test_runner = self.enterContext(mock.patch.object(runner.unittest, "TextTestRunner"))
-        self.test_runner.return_value.run.return_value.wasSuccessful.return_value = True
 
-    def test_required_ai_stitching_fails_before_discovery_with_specific_reason(self):
-        self.reason.return_value = "rebuild with ai-stitching to enable model213"
-        with mock.patch.dict(runner.os.environ, {"INSTA360_RS_REQUIRE_AI_STITCHING": "1"}):
-            with self.assertRaisesRegex(RuntimeError, "requires AI stitching: rebuild with ai-stitching"):
-                runner.main()
-        self.loader.discover.assert_not_called()
-        self.test_runner.assert_not_called()
-
-    def test_required_ai_stitching_runs_suite_when_available(self):
-        with mock.patch.dict(runner.os.environ, {"INSTA360_RS_REQUIRE_AI_STITCHING": "1"}):
-            self.assertEqual(runner.main(), 0)
-        self.reason.assert_called_once_with()
-        self.loader.discover.assert_called_once()
-        self.test_runner.return_value.run.assert_called_once_with(self.loader.discover.return_value)
-
-    def test_development_builds_may_test_disabled_ai_behavior(self):
-        self.reason.return_value = "AI stitching was compiled out"
-        self.assertEqual(runner.main(), 0)
-        self.reason.assert_not_called()
-        self.loader.discover.assert_called_once()
-
-    def test_clean_smoke_rejects_either_missing_shipped_ai_engine(self):
-        smoke = load_script("wheel_smoke", ROOT / "scripts/ci/smoke-wheel.py")
-        self.api.probe = mock.Mock()
-        for underwater, seam_reason, expected in (
-            (False, None, "wheel must include the underwater AI engine"),
-            (True, "missing ai-stitching feature", "wheel must include AI stitching"),
-        ):
-            with self.subTest(underwater=underwater, seam_reason=seam_reason):
-                self.capabilities.underwater_ai_compiled = underwater
-                self.reason.return_value = seam_reason
-                with self.assertRaisesRegex(AssertionError, expected):
-                    smoke.smoke(Path("fixture.insv"))
-                self.api.probe.assert_not_called()
+    def test_missing_native_installation_and_tools_are_actionable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            for args, env, error in [
+                (["-S"], os.environ, "Install or rebuild insta360-rs"),
+                ([], {**os.environ, "PATH": directory}, "Python media tests require PATH tools"),
+            ]:
+                result = subprocess.run(
+                    [sys.executable, "-I", *args, RUNNER], cwd=directory, env=env,
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:] == ["--check-features"]:
+        check_feature_wheels()
+    else:
+        unittest.main()

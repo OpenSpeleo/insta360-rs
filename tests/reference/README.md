@@ -107,3 +107,77 @@ Neither reference establishes correspondence with a proprietary runtime,
 physical-camera housing qualification, or the visual quality of underwater
 restoration. They establish adapter execution and implementation regression
 contracts. Physical image qualification remains separate.
+
+## X6 image-derived motion
+
+Use the X6 LFS object identified in the
+[recordings inventory](../fixtures/recordings/README.md). The
+[reference JSON](../fixtures/x6_optical_motion.json) contains the optical
+rotation vectors, frame numbers and seven pairs of original vertical-edge
+coordinates. FFmpeg, OpenCV, NumPy and SciPy suffice to reproduce the reference
+independently of the SDK's motion implementation.
+
+1. Strictly decode each HEVC track in presentation order, scaling each image to
+   720×720 grayscale. FFmpeg options after the input are
+   `-map 0:v:TRACK -vf scale=720:720 -pix_fmt gray -f rawvideo`. Physical lens 0
+   is track 1. Physical lens 1 is track 0.
+2. Use frame pairs (i, i+3) with i = 3, 8, 13, …, 313. On each first image, call
+   OpenCV's `goodFeaturesToTrack` with 650 corners, quality 0.012 and minimum
+   distance 8 pixels. The mask is a circle of radius 275 centered at (360,360).
+   Track in both directions with `calcOpticalFlowPyrLK`, a 21×21 window and
+   default pyramid settings. Keep successful round trips with displacement below
+   0.7 pixel.
+3. Recover unit rays using the recording's current V6 offset (tag 111) and its
+   7744×7744 to 7680×7680 crop (tag 27). Pixel coordinate p in a 720-pixel view
+   maps to (p+0.5)×7680/720−0.5+32 in the original lens sensor. Subtract each
+   lens's local principal point, divide by its focal lengths, and invert the
+   recorded distortion using nine Newton iterations and a 1e-7 finite-difference
+   Jacobian. Invert the unified mirror projection and rotate the ray into the
+   common projector basis. The equations and Euler conventions appear in the
+   [format specification](../../docs/INSV_FORMAT.md).
+4. Pool both lenses. Fit the proper rotation from later rays to earlier rays
+   using SciPy's `Rotation.align_vectors`. Start with all the matches and run
+   five fits. After each fit, retain matches whose Euclidean unit-ray error is
+   below min(0.02, max(0.0012, 2.5×median error)). Alternating pairs beginning
+   at frame 8 form the 31 held-out observations. The JSON records all signed
+   component extrema across those held-out optical rotations and every tenth
+   held-out pair.
+5. For the vertical reference, independently unproject the top and bottom
+   endpoints at frame zero. Form a normalized plane normal from their cross
+   product for each edge. The least singular direction of the seven stacked
+   normals estimates vertical. Choose its sign towards the top endpoints. This
+   calculation uses only image coordinates and camera calibration.
+
+## Recording catalog reference measurements
+
+Use the original Git LFS object to measure a new entry in the
+[recording catalog](../fixtures/recordings.json). Independent reference tools
+read the physical container and FFmpeg sample tables before the SDK test runs.
+
+- Walk the top-level BMFF boxes, respecting extended sizes. Read the V3
+  ExtraInfo length from the little-endian u32 located 40 bytes before EOF.
+  Directory offsets start at EOF minus this length. Read the directory length
+  from the u32 76 bytes before EOF. It precedes the six-byte directory footer
+  and the 72-byte terminal header. For each active ten-byte slot, verify the
+  record footer and capture its slot, file offset, format, size and SHA-256.
+  Hash the complete directory bytes and entire archived tail, including the
+  outer box and padding for a boxed trailer.
+- Use FFprobe's packet positions and sizes to read the original packet bytes.
+  For each stream, hash its payloads concatenated in demux order. For
+  `timing_sha256`, concatenate signed i64 PTS, DTS and duration and unsigned u64
+  payload length for each packet, all little-endian, in native stream time-base
+  units. Obtain the codec configuration digest with
+  `ffprobe -show_streams -show_data_hash sha256`. Include every audio, video and
+  data stream.
+- Select intact native ordinals with different image content. Decode in software
+  with FFmpeg, preserving the source pixel format. Use SHA-256 on each complete
+  native rawvideo frame. Include every visible row in pixel-format plane order
+  and omit stride padding. Preserve little-endian 16-bit words for planar 10-bit
+  video. In the catalog, order the two hashes by physical A/B lens according to
+  the recording's stream mapping. Check forward and backward seeks against those
+  hashes and the exact native timestamps.
+- Choose a short, decodable source interval containing several complete source
+  AAC packets for video export. Record damaged intervals separately when
+  present. The CLI test compares sparse indices to isolated timestamp seeks,
+  decodes each exported video frame and checks the copied AAC payloads,
+  durations and phase relative to the first included video sample.

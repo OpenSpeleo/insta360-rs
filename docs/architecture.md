@@ -22,7 +22,11 @@ INSV → bounded container parser → camera registry + calibration/profile reso
 - `profile` owns the ONE, ONE R/RS, ONE X through X6 and X4 Air aliases, lens
   identifiers, projection generations, optical-setup mappings, fallback
   FOV/blend values, mask recipes, and evidence provenance. It contains no
-  per-unit calibration.
+  per-unit calibration. The private recording profile registers observed motion
+  policy and auxiliary record layouts independently. A camera with the same
+  verified layout can reuse its parser. The X6 motion mode additionally checks
+  actual track geometry, timing, order, sensor crop and exposures. Unknown
+  formats retain their original bytes in extraction.
 - `calibration` parses recorded offset strings and selects an explicit optical
   profile. It resolves render geometry once and never substitutes a generic
   camera calibration.

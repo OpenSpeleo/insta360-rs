@@ -4,7 +4,10 @@ import importlib.util
 from pathlib import Path
 import shutil
 import unittest
-from unittest.mock import patch
+import os
+import subprocess
+import sys
+import tempfile
 
 
 SPEC = importlib.util.spec_from_file_location(
@@ -16,31 +19,22 @@ SPEC.loader.exec_module(checker)
 
 class TestToolTests(unittest.TestCase):
     def test_missing_executables_are_reported_together(self):
-        with patch.object(checker.shutil, "which", return_value=None):
-            with self.assertRaisesRegex(RuntimeError, "ffmpeg, ffprobe"):
-                checker.verify()
+        with tempfile.TemporaryDirectory() as empty:
+            result = subprocess.run([sys.executable, checker.__file__], cwd=empty,
+                                    env={**os.environ, "PATH": empty}, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Missing media fixture tools: ffmpeg, ffprobe", result.stderr)
 
+    @unittest.skipUnless(shutil.which("ffmpeg"), "requires ffmpeg")
     def test_unknown_encoder_is_rejected_even_when_ffmpeg_exits_successfully(self):
-        with (
-            patch.object(checker.shutil, "which", return_value="ffmpeg"),
-            patch.object(checker, "run", return_value="Codec 'mpeg4' is not recognized"),
-        ):
-            with self.assertRaisesRegex(RuntimeError, "missing the mpeg4 encoder"):
-                checker.verify()
+        missing = "insta360-unavailable"
+        description = checker.run("ffmpeg", "-hide_banner", "-h", f"encoder={missing}")
+        with self.assertRaisesRegex(RuntimeError, missing):
+            checker.validate_encoder(missing, description)
 
     def test_eight_bit_only_hevc_does_not_qualify_ten_bit_fixtures(self):
-        def describe(*command):
-            if command[-1].startswith("encoder="):
-                name = command[-1].removeprefix("encoder=")
-                return f"Encoder {name} [fixture]:\nSupported pixel formats: yuv420p"
-            return "fixture tool version"
-
-        with (
-            patch.object(checker.shutil, "which", return_value="ffmpeg"),
-            patch.object(checker, "run", side_effect=describe),
-        ):
-            with self.assertRaisesRegex(RuntimeError, "10-bit YUV420"):
-                checker.verify()
+        with self.assertRaisesRegex(RuntimeError, "10-bit YUV420"):
+            checker.validate_encoder("libx265", "Encoder libx265 [libx265 H.265]:\nSupported pixel formats: yuv420p")
 
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires media tools")
     def test_installed_tools_generate_and_probe_the_required_fixture(self):

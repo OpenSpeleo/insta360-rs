@@ -37,10 +37,11 @@ payloads, and presentation timestamps. Indexed, sequential, empty, and
 empty-directory tails retain the same record origin in both outer layouts.
 Negative cases cover impossible sizes, invalid versions and wrappers, records
 overlapping the directory, footer mismatches, partial sequential prefixes, and
-tail candidates inside media boxes. Read guards reject compressed-media reads,
-including when `mdat` immediately precedes the tail. Component extraction checks
-exact raw artifacts and directory order, and keeps damaged tails invalid while
-preserving available bytes.
+tail candidates inside media boxes. Real sparse files exercise large `mdat`
+payloads immediately before the trailer or timing tables. Linux also measures
+bytes read by the test thread and enforces an 8 KiB budget for these scans.
+Component extraction checks exact raw artifacts and directory order, and keeps
+damaged tails invalid while preserving available bytes.
 
 These tests establish framing, bounds, and API contracts. Read-only checks of
 separately supplied recordings supplement them; neither synthetic fixtures nor a
@@ -48,51 +49,37 @@ single recording qualify every camera mode, optical setup, or platform.
 
 ## Licensed integration corpus
 
-Shared, redistributable recordings live in `tests/fixtures/recordings/` as Git
-LFS objects, named by camera (for example, `x4.insv`, `x5.insv`, and `x6.insv`).
-See the [recordings guide](../tests/fixtures/recordings/README.md) for fetching,
-adding, and documenting samples. These files are excluded from published Rust
-and Python packages. CI exercises the checked-in X4 clip on each supported
-platform. From the SDK root with its normal FFmpeg environment, run:
+The three named recordings live in Git LFS. The SDK suite verifies the bytes
+against the committed pointers before testing. Core reads the original headers
+and every indexed record. Shipping tests exercise public stream access, lens
+pairing and the unpacked archive. CLI tests run the installed command interface.
+The Python suite inspects both lenses, checks every original packet against the
+file, and stitches and reopens short HEVC movies with copied AAC. On macOS it
+also decodes the exported frames through AVFoundation. Each camera has required
+tests in each lane. Optional hardware encoding needs a usable device.
+
+From the SDK root with the normal FFmpeg environment:
 
 ```sh
-python3 scripts/ci/hydrate-lfs.py INSTA360_RS_X4_SAMPLE=tests/fixtures/recordings/insta360-x4.insv
-export INSTA360_RS_X4_SAMPLE="$PWD/tests/fixtures/recordings/insta360-x4.insv"
-bash scripts/ci/test-x4.sh --all-features
-cargo test --locked --all-features
-python -I src-python/scripts/run-tests.py
+python3 scripts/ci/hydrate-lfs.py
+export INSTA360_RS_RECORDINGS_DIR="$PWD/tests/fixtures/recordings"
+python3 scripts/ci/test-recordings.py core
+SDK_LIBRARY_FEATURES=media,gpu,underwater-ai,ai-stitching python3 scripts/ci/test-recordings.py shipping
+python3 scripts/ci/test-recordings.py cli
+python -I -X faulthandler src-python/scripts/run-tests.py --require-recordings
 ```
 
-The dedicated Rust tests verify original packet and record payload digests,
-track PTS and exact selected PNGs. The broader suites use the same path for
-metadata, guard conversion, seam radiometry, signed image motion and timing.
-Installed-wheel tests verify copied AAC packet contents, HEVC configuration and
-sample NAL units, strict decode, and macOS AVFoundation playback. The hardware
-path runs the same MP4 checks wherever the linked FFmpeg SDK and host expose a
-usable hardware HEVC encoder. For the source condition and the intervals these
-checks exercise, see the
-[recording inventory](../tests/fixtures/recordings/README.md#insta360-x4-dual-lens-video).
+The [recording inventory](../tests/fixtures/recordings/README.md) describes the
+X4 guard and damaged intervals, X5 Pro optics and fourth timecode track, and X6
+Main10 video, two exposure channels and padded trailer. Package builds exclude
+all three camera payloads.
 
-Private or separately supplied large recordings remain out of tree through
-`INSTA360_RS_FIXTURE_DIR`. The initial corpus contains the supplied X5 dive-case
-recording. Release qualification also requires another X5 unit, air and water
-profiles, 8- and 10-bit media, corrupt/truncated inputs, and a legacy paired
-recording.
-
-`INSTA360_RS_X5_SAMPLE` identifies the original
-`VID_20181001_225939_00_002.insv` corpus recording. Its metadata regression has
-recording-specific expected timestamps; an arbitrary X5 recording is not a
-substitute. The GPU midpoint test uses that same source.
-
-For another recording, `INSTA360_RS_PREVIEW_SAMPLE` selects the source for
-native-preview comparisons. The selected-pair admission test accepts
-`INSTA360_RS_PREVIEW_SAMPLE_START` in seconds. Run
-`configured_real_x5_selected_preview_matches_repeated_native_decoding` to check
-the August tunnel recording at 230 seconds. The separate general seek test uses
-fixed timestamps through 1199 seconds and therefore needs a sufficiently long
-recording. These environment-gated tests return early when their source is not
-configured; an ordinary green suite alone does not establish real-media
-coverage.
+The [corpus catalog](../tests/fixtures/recordings.json) supplies the
+expectations for Rust, the Python bindings and FrameForge. Each fixture ID
+identifies `insta360-<id>.insv`. The optional per-recording override has the
+form `INSTA360_RS_<ID>_SAMPLE`, including `INSTA360_RS_X5_SAMPLE`. A single
+directory variable selects the entire corpus. CI verifies a one-to-one match
+between the catalog and tracked LFS files.
 
 ## Required checks
 
@@ -224,12 +211,14 @@ successful test on one Metal adapter proves only that the portable vertical
 slice can execute there; it does not establish cross-platform real-X5
 qualification or an end-to-end speedup.
 
-`ProcessingBackend::Auto` now chooses GPU first. Focused fault-injection tests
-cover whole-operation CPU restart for typed GPU failures, strict explicit
-backends, no retry for unrelated errors, and cleanup limited to attempt-owned
-outputs. Release qualification must extend that coverage to real initialization
-and mid-export failures on Metal, D3D12, and Vulkan and must run the real X5
-midpoint geometry, radiometry, direction-lock, and seam corpus.
+`ProcessingBackend::Auto` tries the GPU first. A two-lens MJPEG recording
+exceeds the requested device texture width while keeping the frame buffers
+small. On a GPU build with an adapter, explicit GPU rendering reports the
+texture limit. Auto renders the same pixels as explicit CPU, exports both PNG
+frames and a playable HEVC movie, and removes partial images when a CPU restart
+is canceled. Media-only builds exercise the same operations with the GPU feature
+absent. The recording suite also compares explicit GPU output with CPU output on
+the cataloged camera originals.
 
 Stitched rendering uses software decoding; native random-access previews support
 hardware decoding with software fallback. macOS previews query
@@ -237,16 +226,17 @@ hardware decoding with software fallback. macOS previews query
 mapping tests cover H.264/HEVC container aliases, runtime rejection and ProRes
 tag byte order. On Macs without MPEG-4 Part 2 hardware support, native tests
 assert that automatic decoding leaves the hardware context/callback unchanged
-and matches software pixels and PTS. The existing failure-injection tests still
-cover exact-frame software recovery after hardware transfer failure: a positive
-codec capability query does not guarantee a particular stream or available
-decoder resources. Asynchronous two/three-slot execution and native zero-copy
-stitching surfaces are not implemented. Encoder testing must treat each
-`MediaAcceleration` policy and codec independently: `Hardware` and `Software`
-are strict, while `Auto` retries eligible candidates on configuration/opening
-failure. Mid-stream encoder restart coverage remains open. Performance
-qualification requires matched release-build warm-run medians; current
-functional tests make no speed claim.
+and matches software pixels and PTS. Recovery reopens a real B-frame stream at a
+retained native timestamp after EOF and compares both the recovered frame and
+its successor against independent sequential decoding. An absent timestamp and a
+cancelled recovery must fail. Real camera recordings check that bounded prefetch
+and forward selection deliver the pixels from an independent seek. Asynchronous
+two/three-slot execution and native zero-copy stitching surfaces are not
+implemented. Encoder testing must treat each `MediaAcceleration` policy and
+codec independently: `Hardware` and `Software` are strict, while `Auto` retries
+eligible candidates on configuration/opening failure. Mid-stream encoder restart
+coverage remains open. Performance qualification requires matched release-build
+warm-run medians; current functional tests make no speed claim.
 
 HEVC color regressions check that RGB black/white convert to limited-range luma
 (16/235) with neutral chroma, both with and without Rec.709 conversion. The MP4
@@ -270,11 +260,6 @@ Atomic-output tests treat `.insta360-rs-part` as an internal incomplete file,
 not a playable preview. Video success requires encoder flush, MP4 trailer write,
 muxer close, and final rename; cancellation, GPU retry, and failure must remove
 the attempt-owned temporary artifact.
-
-Real-output iteration uses a cheap still gate before each video encode. For the
-supplied X5 sample, the centered acceptance clip is 15 seconds at 1920×960. Its
-midpoint is inspected for full coverage, dome/rim leakage, duplicated features,
-seam-gradient spikes, horizon behavior, and local luma/chroma jumps.
 
 ## Bundled color transform
 
@@ -330,19 +315,6 @@ identity, underwater scene quality, or camera/platform release qualification.
 installed extension lacks the AI engine. CI executes the full installed-wheel
 suite on Python 3.11–3.15, including actual restoration exports.
 
-The historical `x5_iteration6_acceptance.json` records the earlier mistaken
-Pro-to-117 mapping. It is explicitly superseded and is not asserted as current
-quality evidence. Corrected real-output qualification must use lens 119 and the
-current source-coordinate/mask pipeline.
-
-A local X5 Pro midpoint smoke check exports the supplied recording at 1920×960
-with stabilization Off and housing/environment Auto on CPU and Metal. Both
-reports select source 113 → target 119 and apply sensor-crop normalization. This
-check verifies an actual recording passes the pipeline; its visual inspection
-and CPU/GPU pixel comparison do not establish vendor quality parity. The
-generated-camera tests and recorded optical reports remain the reproducible
-regression contracts.
-
 ## Historical housing implementation verification
 
 Local verification on macOS ARM64 with Metal, Rust 1.97.1, FFmpeg 8.1.2 and the
@@ -365,13 +337,3 @@ both the initial wheel and the wheel rebuilt from its source archive, with GPU
 and underwater AI required. All six crate archives passed their size limits,
 extracted-source tests, doctests and release builds. Original asset bytes,
 reassembled model identities and packaged MNN notices were checked.
-
-The supplied `VID_20181001_225939_00_002.insv` also passed bounded probe, paired
-decoding, stabilization preparation, PNG export, a one-second HEVC export and
-copied-audio checks. Native preview seeks also matched the software reader at
-five timestamps, including backward seeks. Separate 1920×960 midpoint CPU/Metal
-exports selected Pro lens 119 and applied the sensor window. These local checks
-do not establish Studio pixel equivalence or qualification on other cameras,
-operating systems or GPUs. CI's cross-platform all-feature jobs remain necessary
-platform checks; macOS GPU execution still depends on an available Metal
-adapter.

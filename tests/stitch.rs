@@ -7,6 +7,9 @@ mod gpu_policy;
 #[path = "common/rolling_shutter.rs"]
 mod rolling_shutter;
 
+#[path = "common/recording_corpus.rs"]
+mod recording_corpus;
+
 use insta360_rs::calibration::synthetic_dual_fisheye_calibration;
 use insta360_rs::{
     CpuStitcher, EquirectangularProjection, Error, LensFrame, Orientation, PanoramaFrame,
@@ -15,16 +18,15 @@ use insta360_rs::{
 
 #[cfg(feature = "media")]
 #[test]
-fn x4_guard_preserves_smooth_sky_across_both_seams() {
+#[ignore = "real camera qualification"]
+fn lfs_x4_guard_preserves_smooth_sky_across_both_seams() {
     use insta360_rs::{
         media::Exporter, EffectiveBackend, FrameSelection, ImageExportOptions, ImageFormat,
         InputSet, ProcessingBackend, Stabilization, StitchConfig,
     };
     use std::time::Duration;
-    let Some(path) = std::env::var_os("INSTA360_RS_X4_SAMPLE") else {
-        return;
-    };
-    let inputs = InputSet::new(vec![path.into()]).unwrap();
+    let path = recording_corpus::recording_path("x4");
+    let inputs = InputSet::new(vec![path]).unwrap();
     for (backend, expected_backend) in [
         (ProcessingBackend::Cpu, EffectiveBackend::Cpu),
         #[cfg(feature = "gpu")]

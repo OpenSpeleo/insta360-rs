@@ -6,6 +6,7 @@
 
 mod curves;
 mod housings;
+pub(crate) mod recordings;
 pub use curves::{physical_curve, physical_curves, PhysicalCurve};
 pub use housings::{housing_references, HousingReference};
 

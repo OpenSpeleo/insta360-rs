@@ -10,8 +10,8 @@ use super::{ComponentExtraction, ProgressTracker};
 use crate::error::io_error;
 use crate::{Error, InsvReader, Result};
 
-#[path = "x4_records.rs"]
-mod x4_records;
+#[path = "auxiliary.rs"]
+mod auxiliary;
 
 const MAGIC: &[u8; 32] = b"8db42d694ccc418790edff439fe026bf";
 const GYRO_MAGIC: &[u8; 32] = b"9c792b1ac55c40418d36ffb0d1d16b58";
@@ -42,19 +42,22 @@ struct Tail {
     gyro: Option<(u64, u64)>,
 }
 
-struct Extractor<'a> {
+struct Extractor<'a, 'progress> {
     input: &'a Path,
     output: &'a Path,
     file: File,
     file_size: u64,
     files: Vec<PathBuf>,
     warnings: Vec<String>,
-    control: &'a mut dyn FnMut(usize) -> Result<()>,
+    progress: &'a mut ProgressTracker<'progress>,
 }
 
 #[cfg(test)]
 pub(super) fn extract_container(input: &Path, output_dir: &Path) -> Result<ComponentExtraction> {
-    extract_container_impl(input, output_dir, &mut |_| Ok(()))
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    let mut callback = |_| {};
+    let mut progress = ProgressTracker::new(&cancel, &mut callback, 1, 0);
+    extract_container_controlled(input, output_dir, &mut progress)
 }
 
 pub(super) fn extract_container_controlled(
@@ -62,15 +65,7 @@ pub(super) fn extract_container_controlled(
     output_dir: &Path,
     progress: &mut ProgressTracker<'_>,
 ) -> Result<ComponentExtraction> {
-    extract_container_impl(input, output_dir, &mut |bytes| progress.copied(bytes))
-}
-
-fn extract_container_impl(
-    input: &Path,
-    output_dir: &Path,
-    control: &mut dyn FnMut(usize) -> Result<()>,
-) -> Result<ComponentExtraction> {
-    control(0)?;
+    progress.copied(0)?;
     let file = File::open(input).map_err(|error| io_error(input, error))?;
     let file_size = file
         .metadata()
@@ -83,7 +78,7 @@ fn extract_container_impl(
         file_size,
         files: Vec::new(),
         warnings: Vec::new(),
-        control,
+        progress,
     };
     let tail = extractor.detect_tail()?;
     let media_end = tail.as_ref().map_or(file_size, |tail| tail.media_end);
@@ -115,26 +110,26 @@ fn extract_container_impl(
         for (index, record) in tail.records.iter().enumerate() {
             records.push(extractor.extract_record(index, record)?);
         }
-        let x4 = tail.valid
-            && tail.version == 3
-            && records.iter().any(|record| {
-                record
-                    .pointer("/decoded/metadata/camera_name")
-                    .and_then(Value::as_str)
-                    .and_then(crate::profile::camera_profile_for_name)
-                    .is_some_and(|profile| profile.camera == crate::CameraModel::X4)
-            });
-        if x4 {
+        let camera = records.iter().find_map(|record| {
+            record
+                .pointer("/decoded/metadata/camera_name")?
+                .as_str()
+                .and_then(crate::profile::camera_profile_for_name)
+        });
+        let format = camera
+            .filter(|_| tail.valid && tail.version == 3)
+            .and_then(|profile| Some((&profile.camera, profile.recording_formats().auxiliary?)));
+        if let Some((camera, layout)) = format {
             for (index, (record, description)) in tail.records.iter().zip(&mut records).enumerate()
             {
-                match extractor.x4_details(index, record, &tail.records) {
+                match extractor.auxiliary_details(layout, index, record, &tail.records) {
                     Ok(Some((encoding, details))) => {
                         description["encoding"] = json!(encoding);
                         description["decoded"] = details;
                     }
-                    Err(Error::InvalidMedia(reason)) => extractor
-                        .warnings
-                        .push(format!("X4 record {index}: {reason}; raw payload retained")),
+                    Err(Error::InvalidMedia(reason)) => extractor.warnings.push(format!(
+                        "{camera:?} record {index}: {reason}; raw payload retained"
+                    )),
                     Err(error) => return Err(error),
                     Ok(None) => {}
                 }
@@ -180,9 +175,9 @@ fn extract_container_impl(
     })
 }
 
-impl Extractor<'_> {
+impl Extractor<'_, '_> {
     fn read(&mut self, offset: u64, size: usize) -> Result<Vec<u8>> {
-        (self.control)(0)?;
+        self.progress.copied(0)?;
         if offset > self.file_size || size as u64 > self.file_size - offset {
             return Err(invalid("read exceeds the input file"));
         }
@@ -219,7 +214,7 @@ impl Extractor<'_> {
         let mut remaining = size;
         let mut buffer = [0; COPY_BUFFER_SIZE];
         while remaining > 0 {
-            (self.control)(0)?;
+            self.progress.copied(0)?;
             let count = remaining.min(buffer.len() as u64) as usize;
             self.file
                 .read_exact(&mut buffer[..count])
@@ -227,7 +222,7 @@ impl Extractor<'_> {
             destination
                 .write_all(&buffer[..count])
                 .map_err(|error| io_error(self.output.join(relative), error))?;
-            (self.control)(count)?;
+            self.progress.copied(count)?;
             remaining -= count as u64;
         }
         self.files.push(relative.to_path_buf());
@@ -235,18 +230,18 @@ impl Extractor<'_> {
     }
 
     fn write_bytes(&mut self, relative: &Path, bytes: &[u8]) -> Result<()> {
-        (self.control)(0)?;
+        self.progress.copied(0)?;
         let mut destination = self.destination(relative)?;
         destination
             .write_all(bytes)
             .map_err(|error| io_error(self.output.join(relative), error))?;
-        (self.control)(bytes.len())?;
+        self.progress.copied(bytes.len())?;
         self.files.push(relative.to_path_buf());
         Ok(())
     }
 
     fn write_json(&mut self, relative: &Path, value: &Value) -> Result<()> {
-        (self.control)(0)?;
+        self.progress.copied(0)?;
         let mut destination = self.destination(relative)?;
         serde_json::to_writer_pretty(&mut destination, value).map_err(|error| {
             Error::Media(format!(
@@ -343,18 +338,20 @@ impl Extractor<'_> {
             .checked_sub(extra_size)
             .ok_or_else(|| invalid("V3 ExtraInfo size exceeds the file"))?;
         tail.start = payload_start;
-        (self.control)(0)?;
+        self.progress.copied(0)?;
         let layout_result = InsvReader::new(&mut self.file)?
-            .container_layout_controlled(MAX_BOXES, &mut || (self.control)(0));
+            .container_layout_controlled(MAX_BOXES, &mut || self.progress.copied(0));
         let (_, layout) = match layout_result {
             Ok(layout) => layout,
             Err(Error::InvalidMedia(message)) => {
                 // Keep a recognizable wrapper with damaged tails. Do not read
                 // before a successfully validated raw boundary: it may be mdat.
-                if let Some(header_start) = payload_start.checked_sub(8) {
-                    if &self.read(header_start, 8)?[4..8] == b"inst" {
-                        tail.start = header_start;
-                    }
+                let length = payload_start.min(18);
+                let prefix = self.read(payload_start - length, length as usize)?;
+                if length >= 8 && prefix.ends_with(b"inst") {
+                    tail.start = payload_start - 8;
+                } else if length == 18 && &prefix[4..8] == b"inst" && prefix[8..] == [0; 10] {
+                    tail.start = payload_start - 18;
                 }
                 return Err(Error::InvalidMedia(format!(
                     "V3 candidate is not a valid top-level inst box or raw trailer boundary: {message}"
@@ -925,16 +922,10 @@ mod tests {
         let input = directory.path().join("many-boxes.insv");
         let output = directory.path().join("unused-output");
         fs::write(&input, &bytes).unwrap();
-        let cancel = std::cell::Cell::new(false);
-        let calls = std::cell::Cell::new(0);
-        let mut control = |_| {
-            calls.set(calls.get() + 1);
-            if cancel.get() && calls.get() >= 10 {
-                Err(Error::Cancelled)
-            } else {
-                Ok(())
-            }
-        };
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let cancel = AtomicBool::new(false);
+        let mut callback = |_| {};
+        let mut progress = ProgressTracker::new(&cancel, &mut callback, 1, bytes.len() as u64);
         let mut extractor = Extractor {
             input: &input,
             output: &output,
@@ -942,15 +933,42 @@ mod tests {
             file_size: bytes.len() as u64,
             files: Vec::new(),
             warnings: Vec::new(),
-            control: &mut control,
+            progress: &mut progress,
         };
         assert!(extractor.detect_tail().unwrap().unwrap().valid);
-        calls.set(0);
-        cancel.set(true);
+        cancel.store(true, Ordering::Relaxed);
         assert!(matches!(extractor.detect_tail(), Err(Error::Cancelled)));
-        assert_eq!(calls.get(), 10);
-        cancel.set(false);
+        cancel.store(false, Ordering::Relaxed);
         assert!(extractor.detect_tail().unwrap().unwrap().valid);
+    }
+
+    #[test]
+    fn malformed_x6_auxiliary_layouts_preserve_their_raw_payloads() {
+        let metadata = b"\x12\x0bInsta360 X6";
+        let aaa = vec![0; 96];
+        // Repeated counter breaks the X6 simulation layout; repeated clocks
+        // break the AE flicker timeline. The ISP headers claim other sizes.
+        let sim = vec![0; 4096];
+        let dynamic = vec![0; 1344];
+        let mut static_isp = vec![0; 1000];
+        static_isp[..3].copy_from_slice(&[1, 232, 3]);
+        static_isp[7] = 6;
+        let flicker = [0; 18];
+        let parts: &[(u8, u8, &[u8])] = &[
+            (1, 1, metadata),
+            (9, 0, &aaa),
+            (11, 0, &sim),
+            (27, 0, &dynamic),
+            (28, 0, &static_isp),
+            (29, 0, &flicker),
+        ];
+        let (directory, result) = extract(&v3(parts, Some(&[0, 1, 2, 3, 4, 5])));
+        let records = result.description["records"].as_array().unwrap();
+        assert_eq!(records[1]["encoding"], "aaa");
+        for (record, (_, _, source)) in records[2..].iter().zip(&parts[2..]) {
+            assert!(record["decoded"].is_null());
+            assert_eq!(artifact(&directory, record, "raw_path"), *source);
+        }
     }
 
     #[test]
@@ -1011,6 +1029,20 @@ mod tests {
             );
             assert_eq!(result.description["boxes"].as_array().unwrap().len(), 3);
         }
+    }
+
+    #[test]
+    fn truncated_padded_wrapper_retains_the_header_and_padding_in_the_damaged_tail() {
+        let mut bytes = v3(&[(0xfe, 8, b"opaque")], Some(&[0]));
+        let start = prefix().len();
+        bytes.splice(start + 8..start + 8, [0; 10]);
+        bytes[start..start + 4].copy_from_slice(&18_u32.to_be_bytes());
+        let (directory, extracted) = extract(&bytes);
+        let trailer = &extracted.description["trailer"];
+        assert_eq!(trailer["valid"], false);
+        assert_eq!(trailer["offset"], start);
+        assert_eq!(artifact(&directory, trailer, "raw_path"), &bytes[start..]);
+        assert_eq!(extracted.item_count, 0);
     }
 
     #[test]

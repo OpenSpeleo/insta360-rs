@@ -4,6 +4,7 @@ Install the extension into the active interpreter first. CI and manual test
 runs use this entry point so missing codecs/tools fail visibly.
 """
 
+import argparse
 import importlib.machinery
 import os
 import shutil
@@ -12,7 +13,7 @@ import unittest
 from pathlib import Path
 
 
-def main():
+def main(require_recordings=False):
     missing = [tool for tool in ("ffmpeg", "ffprobe") if not shutil.which(tool)]
     if missing:
         raise RuntimeError(
@@ -67,9 +68,32 @@ def main():
     suite = unittest.defaultTestLoader.discover(str(tests))
     if suite.countTestCases() == 0:
         raise RuntimeError(f"No Python tests discovered in {tests}")
-    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    required = set()
+    if require_recordings:
+        from test_recordings import required_ids
+
+        required = required_ids()
+
+    class QualificationResult(unittest.TextTestResult):
+        def addSuccess(self, test):
+            required.discard(test.id())
+            super().addSuccess(test)
+
+    result = unittest.TextTestRunner(verbosity=2, resultclass=QualificationResult).run(
+        suite
+    )
+    if required:
+        raise RuntimeError(
+            "Required camera tests did not pass: " + ", ".join(sorted(required))
+        )
     return 0 if result.wasSuccessful() else 1
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--require-recordings",
+        action="store_true",
+        help="require an installed-wheel qualification run on every cataloged LFS recording",
+    )
+    sys.exit(main(require_recordings=parser.parse_args().require_recordings))

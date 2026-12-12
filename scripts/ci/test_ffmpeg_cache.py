@@ -1,137 +1,99 @@
-"""Check the SDK cache identity independently of wheel and Rust dependencies."""
+"""Check FFmpeg SDK relocation and cache identity with the host's native tools."""
 
-import importlib.util
 import os
-from pathlib import Path
 import re
+import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from pathlib import Path
 
-SPEC = importlib.util.spec_from_file_location(
-    "use_ffmpeg", Path(__file__).with_name("use-ffmpeg.py")
+ROOT = Path(__file__).resolve().parents[2]
+CACHE = Path(".cache") / (
+    "wheel-native" if sys.platform in ("darwin", "win32") else "wheel"
 )
-ffmpeg = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(ffmpeg)
+configure = runpy.run_path(str(ROOT / "scripts/ci/use-ffmpeg.py"))["configure"]
 
 
 class PreparedFFmpegTests(unittest.TestCase):
-    def setUp(self):
-        directory = tempfile.TemporaryDirectory(prefix="prepared ffmpeg ")
-        self.addCleanup(directory.cleanup)
-        self.root = Path(directory.name).resolve()
-
-    def sdk(self, native):
-        cache = self.root / ".cache" / ("wheel-native" if native else "wheel")
-        prefix = cache / "native/test/prefix"
-        (prefix / "include/libavcodec").mkdir(parents=True)
-        (prefix / "include/libavcodec/avcodec.h").write_text("original header\n")
-        (prefix / "lib/pkgconfig").mkdir(parents=True)
-        (prefix / "lib/pkgconfig/libavcodec.pc").write_text(
-            "prefix=/previous/checkout\nlibdir=/previous/checkout/lib\n"
-        )
-        (cache / "sdk-prefix.txt").write_text("native/test/prefix\n")
-        return prefix
-
-    def test_linux_sdk_preserves_existing_runtime_paths(self):
-        self.root /= "caf\u00e9 checkout"
-        prefix = self.sdk(native=False)
-        with (
-            patch.object(ffmpeg.sys, "platform", "linux"),
-            patch.dict(os.environ, {"LD_LIBRARY_PATH": "/existing/lib"}, clear=True),
-        ):
-            env = ffmpeg.configure(self.root)
-        self.assertEqual(env, {
-            "PKG_CONFIG_PATH": str(prefix / "lib/pkgconfig"),
-            "LD_LIBRARY_PATH": str(prefix / "lib") + os.pathsep + "/existing/lib",
-        })
-        self.assertEqual(
-            (prefix / "lib/pkgconfig/libavcodec.pc").read_bytes().decode("utf-8").splitlines(),
-            [f"prefix={prefix}", f"libdir={prefix}/lib"],
-        )
-
-    def test_windows_sdk_exports_compiler_and_dll_search_paths(self):
-        prefix = self.sdk(native=True)
-        with (
-            patch.object(ffmpeg.sys, "platform", "win32"),
-            patch.dict(os.environ, {"PATH": "compiler-tools"}, clear=True),
-            patch.object(ffmpeg.subprocess, "check_output") as output,
-        ):
-            env = ffmpeg.configure(self.root)
-        output.assert_not_called()
-        self.assertEqual(env["FFMPEG_DIR"], str(prefix))
-        self.assertEqual(env["PATH"], str(prefix / "bin") + os.pathsep + "compiler-tools")
-        self.assertNotIn("LD_LIBRARY_PATH", env)
-
-    def test_macos_uses_fallback_loading_and_selected_sdk(self):
-        prefix = self.sdk(native=True)
-        inherited = {
-            "DYLD_FALLBACK_LIBRARY_PATH": "/other/lib",
-            "SDKROOT": "/selected/sdk",
-            "LIBCLANG_PATH": "/selected/clang/lib",
-            "MACOSX_DEPLOYMENT_TARGET": "12.0",
-            "BINDGEN_EXTRA_CLANG_ARGS": "--sysroot=/selected/sdk -DSELECTED=1",
-        }
-        with (
-            patch.object(ffmpeg.sys, "platform", "darwin"),
-            patch.dict(os.environ, inherited, clear=True),
-            patch.object(ffmpeg.subprocess, "check_output") as output,
-        ):
-            env = ffmpeg.configure(self.root)
-        output.assert_not_called()
-        self.assertEqual(env["FFMPEG_DIR"], str(prefix))
-        self.assertNotIn("DYLD_LIBRARY_PATH", env)
-        self.assertEqual(
-            env["DYLD_FALLBACK_LIBRARY_PATH"], str(prefix / "lib") + os.pathsep + "/other/lib",
-        )
-        for key in inherited.keys() - {"DYLD_FALLBACK_LIBRARY_PATH"}:
-            self.assertEqual(env[key], inherited[key])
-
-    def test_macos_discovers_missing_sdk_configuration(self):
-        self.sdk(native=True)
-        with (
-            patch.object(ffmpeg.sys, "platform", "darwin"),
-            patch.dict(os.environ, {}, clear=True),
-            patch.object(ffmpeg.subprocess, "check_output", side_effect=[
-                "/selected/sdk\n", "/selected/toolchain/bin/clang\n",
-            ]),
-        ):
-            env = ffmpeg.configure(self.root)
-        self.assertEqual(env["SDKROOT"], "/selected/sdk")
-        self.assertEqual(env["LIBCLANG_PATH"], str(Path("/selected/toolchain/lib")))
-        self.assertEqual(env["BINDGEN_EXTRA_CLANG_ARGS"], "--sysroot=/selected/sdk")
-        self.assertEqual(env["MACOSX_DEPLOYMENT_TARGET"], "11.0")
-
-    def test_explicit_environment_is_used_without_mutating_process_settings(self):
-        prefix = self.sdk(native=True)
-        supplied = {
-            "SDKROOT": "/caller/sdk", "LIBCLANG_PATH": "/caller/clang",
-            "PKG_CONFIG_PATH": "/other/packages",
-            "DYLD_FALLBACK_LIBRARY_PATH": "/other/libraries",
-        }
-        original = supplied.copy()
-        with (
-            patch.object(ffmpeg.sys, "platform", "darwin"),
-            patch.dict(os.environ, {"SDKROOT": "/process/sdk"}, clear=True),
-            patch.object(ffmpeg.subprocess, "check_output") as output,
-        ):
-            env = ffmpeg.configure(self.root, supplied)
-            self.assertEqual(dict(os.environ), {"SDKROOT": "/process/sdk"})
-        output.assert_not_called()
-        self.assertEqual(supplied, original)
-        self.assertEqual(env["SDKROOT"], "/caller/sdk")
-        self.assertEqual(env["PKG_CONFIG_PATH"], str(prefix / "lib/pkgconfig") + os.pathsep + "/other/packages")
-        self.assertEqual(env["DYLD_FALLBACK_LIBRARY_PATH"], str(prefix / "lib") + os.pathsep + "/other/libraries")
+    @unittest.skipUnless(
+        (ROOT / CACHE / "sdk-prefix.txt").is_file(), "requires a prepared FFmpeg SDK"
+    )
+    def test_relocated_sdk_exposes_working_compiler_and_runtime_libraries(self):
+        relative = (ROOT / CACHE / "sdk-prefix.txt").read_text(encoding="utf-8").strip()
+        original = ROOT / CACHE / relative
+        with tempfile.TemporaryDirectory(prefix="FFmpeg relocation ") as directory:
+            root = Path(directory).resolve() / "café checkout"
+            cache = root / CACHE
+            prefix = cache / relative
+            shutil.copytree(original, prefix, symlinks=os.name != "nt")
+            shutil.copyfile(ROOT / CACHE / "sdk-prefix.txt", cache / "sdk-prefix.txt")
+            supplied = os.environ.copy()
+            before = supplied.copy()
+            exported = configure(root, supplied)
+            self.assertEqual(supplied, before)
+            variable = {"darwin": "DYLD_FALLBACK_LIBRARY_PATH", "win32": "PATH"}.get(
+                sys.platform, "LD_LIBRARY_PATH"
+            )
+            component = "bin" if sys.platform == "win32" else "lib"
+            expected = [str(prefix / component)]
+            if before.get(variable):
+                expected += before[variable].split(os.pathsep)
+            self.assertEqual(exported[variable].split(os.pathsep), expected)
+            self.assertEqual(
+                exported["PKG_CONFIG_PATH"].split(os.pathsep)[0],
+                str(prefix / "lib/pkgconfig"),
+            )
+            pc = (
+                (prefix / "lib/pkgconfig/libavcodec.pc")
+                .read_text(encoding="utf-8")
+                .splitlines()
+            )
+            self.assertIn(f"prefix={prefix}", pc)
+            env = {**supplied, **exported}
+            if sys.platform != "win32":
+                subprocess.run(
+                    [
+                        env.get("PKG_CONFIG", "pkg-config"),
+                        "--exists",
+                        "libavcodec",
+                        "libavutil",
+                        "libavformat",
+                        "libswscale",
+                    ],
+                    check=True,
+                    env=env,
+                )
+            if sys.platform == "darwin":
+                self.assertTrue(Path(exported["SDKROOT"]).is_dir())
+                self.assertTrue(Path(exported["LIBCLANG_PATH"]).is_dir())
+            check = """
+import ctypes, os, sys
+from pathlib import Path
+directory = Path(sys.argv[1])
+if os.name == "nt":
+    handle = os.add_dll_directory(str(directory))
+    library = next(directory.glob("*avcodec*.dll"))
+else:
+    library = directory / ("libavcodec.dylib" if sys.platform == "darwin" else "libavcodec.so")
+assert ctypes.CDLL(str(library)).avcodec_version() > 0
+"""
+            subprocess.run(
+                [sys.executable, "-I", "-c", check, prefix / component],
+                env=env,
+                check=True,
+            )
 
     def test_prefix_cannot_escape_the_extracted_cache(self):
-        prefix = self.sdk(native=True)
-        cache = prefix.parents[2]
-        (cache / "sdk-prefix.txt").write_text("../../../outside\n")
-        with patch.object(ffmpeg.sys, "platform", "win32"):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            cache = root / CACHE
+            cache.mkdir(parents=True)
+            (cache / "sdk-prefix.txt").write_text("../../../outside", encoding="utf-8")
             with self.assertRaisesRegex(RuntimeError, "invalid prefix"):
-                ffmpeg.configure(self.root)
+                configure(root)
 
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "requires POSIX bash")
@@ -148,7 +110,9 @@ class FFmpegCacheTests(unittest.TestCase):
     def run_script(self, argument, root=None):
         return subprocess.run(
             ["bash", str((root or self.root) / "scripts/ci/build-wheel.sh"), argument],
-            text=True, capture_output=True, timeout=10,
+            text=True,
+            capture_output=True,
+            timeout=10,
         )
 
     def key(self, root=None):
@@ -161,7 +125,9 @@ class FFmpegCacheTests(unittest.TestCase):
         self.key()
         image = self.run_script("--image")
         self.assertEqual(image.returncode, 0, image.stderr)
-        self.assertRegex(image.stdout, r"^quay.io/pypa/manylinux_2_28_x86_64@sha256:[a-f0-9]{64}\n$")
+        self.assertRegex(
+            image.stdout, r"^quay.io/pypa/manylinux_2_28_x86_64@sha256:[a-f0-9]{64}\n$"
+        )
         for name in ("dist", ".cache", "target"):
             self.assertFalse((self.root / name).exists())
 
@@ -175,13 +141,20 @@ class FFmpegCacheTests(unittest.TestCase):
                 self.assertNotEqual(self.key(), original_key)
                 path.write_text(original)
         wrapper = self.scripts / "build-wheel.sh"
-        wrapper.write_text(re.sub(r"@sha256:[a-f0-9]{64}", "@sha256:" + "0" * 64, wrapper.read_text()))
+        wrapper.write_text(
+            re.sub(r"@sha256:[a-f0-9]{64}", "@sha256:" + "0" * 64, wrapper.read_text())
+        )
         self.assertNotEqual(self.key(), original_key)
 
     def test_wheel_and_rust_changes_reuse_the_sdk(self):
         original_key = self.key()
         (self.root / "src-python").mkdir()
-        for relative in ("Cargo.lock", "rust-toolchain.toml", "src-python/pyproject.toml", "src-python/uv.lock"):
+        for relative in (
+            "Cargo.lock",
+            "rust-toolchain.toml",
+            "src-python/pyproject.toml",
+            "src-python/uv.lock",
+        ):
             (self.root / relative).write_text("changed dependency input\n")
         wrapper = self.scripts / "build-wheel.sh"
         wrapper.write_text(wrapper.read_text() + "\n# changed wheel packaging\n")

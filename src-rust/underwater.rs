@@ -365,12 +365,7 @@ impl UnderwaterColorOptions {
 mod tests {
     use super::*;
 
-    struct MissingAssets;
-    impl AssetProvider for MissingAssets {
-        fn load(&self, _: &str) -> crate::assets::AssetResult<Option<Vec<u8>>> {
-            Ok(None)
-        }
-    }
+    use crate::assets::InMemoryAssetProvider;
 
     #[test]
     fn resizing_legacy_starts_fresh_and_invalid_dimensions_preserve_the_session() {
@@ -440,7 +435,7 @@ mod tests {
             1,
             30,
             1,
-            &MissingAssets,
+            &InMemoryAssetProvider::new(),
         )
         .unwrap();
         off.resize(3, 1).unwrap();
@@ -453,7 +448,8 @@ mod tests {
     fn public_session_off_is_identity_and_rejects_invalid_frames_before_mutation() {
         let options = UnderwaterColorOptions::default();
         let mut session =
-            UnderwaterColorSession::prepare(options, 2, 1, 30, 1, &MissingAssets).unwrap();
+            UnderwaterColorSession::prepare(options, 2, 1, 30, 1, &InMemoryAssetProvider::new())
+                .unwrap();
         assert_eq!(session.inference_backends().unwrap(), None);
         let original = [0, 127, 255, 5, 9, 11];
         for frame in 0..1000 {
@@ -484,7 +480,7 @@ mod tests {
                 height,
                 num,
                 den,
-                &MissingAssets
+                &InMemoryAssetProvider::new()
             )
             .is_err());
         }
@@ -497,7 +493,15 @@ mod tests {
             strength: Some(0.0),
             ..Default::default()
         };
-        assert!(UnderwaterColorSession::prepare(options, 64, 64, 30, 1, &MissingAssets).is_err());
+        assert!(UnderwaterColorSession::prepare(
+            options,
+            64,
+            64,
+            30,
+            1,
+            &InMemoryAssetProvider::new()
+        )
+        .is_err());
         assert!(
             UnderwaterColorSession::prepare(options, 63, 64, 30, 1, &BundledAssetProvider).is_err()
         );
@@ -530,7 +534,7 @@ mod tests {
             Err(Error::MissingCapability(_))
         ));
         assert!(matches!(
-            UnderwaterColorSession::prepare(options, 64, 64, 30, 1, &MissingAssets),
+            UnderwaterColorSession::prepare(options, 64, 64, 30, 1, &InMemoryAssetProvider::new()),
             Err(Error::MissingCapability(_))
         ));
     }
@@ -558,7 +562,7 @@ mod tests {
                 height,
                 numerator,
                 denominator,
-                &MissingAssets,
+                &InMemoryAssetProvider::new(),
             )
             .err()
             .unwrap()
@@ -572,11 +576,17 @@ mod tests {
         legacy.validate_dimensions(64, 64, 30, 1).unwrap();
         for (width, height) in [(63, 64), (64, 63)] {
             assert!(legacy.validate_dimensions(width, height, 30, 1).is_err());
-            let actual =
-                UnderwaterColorSession::prepare(legacy, width, height, 30, 1, &MissingAssets)
-                    .err()
-                    .unwrap()
-                    .to_string();
+            let actual = UnderwaterColorSession::prepare(
+                legacy,
+                width,
+                height,
+                30,
+                1,
+                &InMemoryAssetProvider::new(),
+            )
+            .err()
+            .unwrap()
+            .to_string();
             assert!(actual.contains("dimensions >=64"));
         }
     }

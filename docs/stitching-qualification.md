@@ -78,49 +78,14 @@ separate from ordinary parallel tests: neural thread-budget checks require a
 fresh MNN process, exhaustive enumeration runs in release mode, and timing
 diagnostics do not define portable performance thresholds.
 
-## Supplied recording checks
+## Camera recordings
 
-The original `VID_20181001_225939_00_002.insv` corpus file was configured for
-the full Rust and extracted-package runs. The separate tunnel recording,
-`VID_20260823_123154_00_003.insv`, was checked at 230 and 232 seconds. It
-contains 47,274,447,150 bytes; the concatenated first and last 1 MiB SHA-256 is
-`c6a28f3f89a328d9cdbcf948482503eacedc53706a154264be92b73038b8ee0b`. This
-partial-file identity is not a whole-file integrity digest.
-
-The native selected-preview regression at 230 seconds matched repeated native
-decoding. Both paths validated 16 pairs. Selection materialized five pairs,
-including four speculative pairs, and made 16 hardware transfer attempts;
-repeated decoding materialized all 16 pairs and made 32 transfer attempts. These
-are observed counters for this seek, not a general throughput claim.
-
-Release diagnostics rendered 1280×640 CPU and Metal output for Off, Dynamic,
-Optical Flow and AI at both timestamps. All 16 renders succeeded on the
-explicitly requested backend without fallback, and each repeated image was
-byte-identical on that backend. The actual source timestamps were 230,013,117
-and 232,015,117 microseconds. Every report resolved recorded standard underwater
-housing from source lens 113 to target 117 with sensor-crop normalization.
-
-Across the eight CPU/Metal image comparisons, mean absolute error was below
-0.367 per 8-bit channel. Maximum differences were 24 at 230 seconds and 19 at
-232 seconds; fewer than 0.317% of channel samples differed by more than two.
-This records the measured interpolation difference rather than asserting
-byte-identical backends. Synthetic parity tests retain their independent
-regression tolerances.
-
-The generated panoramas were visually inspected. These diagnostics used
-stabilization Off and underwater restoration Off; they do not reproduce the
-orientation or color settings of the supplied Studio image. Glare and polar
-stretching remain visible. A matched Studio export is still needed to assess the
-remaining visual difference objectively.
-
-Reproduce these checks with `examples/stitch_diagnostics.rs`, setting
-`INSTA360_STITCH_INPUT`, a fresh `INSTA360_STITCH_OUTPUT`,
-`INSTA360_STITCH_TIME=230` or `232`, `INSTA360_STITCH_WIDTH=1280`,
-`INSTA360_STITCH_MODES=off,dynamic,opticalFlow,ai` and
-`INSTA360_STITCH_BACKENDS=cpu,gpu`. Inspect every result in `report.json` for
-errors: the diagnostic preserves per-mode failures in the report. The run used
-one repeated sample and no additional warmup, so its durations are smoke-check
-observations rather than a benchmark.
+The SDK qualifies real preview, calibrated rendering, copied audio, and packet
+archives against the Git LFS corpus. Each recording supplies independent packet
+and native-frame expectations and its usable time intervals. The numerical
+housing regressions retain source annotations and per-unit calibration as
+standalone fixtures. [Recording corpus](testing.md#licensed-integration-corpus)
+and [housing reference](housings.md).
 
 ## CI and release contract
 
@@ -154,10 +119,8 @@ runners.
 
 Synthetic chart error, tensor references, asset hashes and CPU/GPU parity do not
 establish Insta360 Studio pixel equivalence, underwater scene quality on every
-camera, or temporal stability across a complete recording. X5 checks require
-their explicit out-of-tree sources. The X4 comparison below uses the versioned
-Git LFS recording. Both require a configured fixture path to produce real-media
-evidence.
+camera, or temporal stability across a complete recording. The X4 comparison
+below uses the original camera bytes in Git LFS.
 
 Native preview decoding can use hardware acceleration, while stitched exports
 still use software decoding and synchronous GPU output readback. MNN inference

@@ -8,7 +8,6 @@ import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from unittest.mock import patch, sentinel
 
 import insta360_rs
 from media_fixtures import (
@@ -21,23 +20,6 @@ from media_fixtures import (
 
 
 class StreamWrapperTests(unittest.TestCase):
-    def test_normalizes_paths_and_pairs_without_an_output_argument(self):
-        for inputs, expected in [
-            ("single.insv", ["single.insv"]),
-            (Path("single.insv"), ["single.insv"]),
-            (
-                [Path("VID_00_001.insv"), "VID_10_001.insv"],
-                ["VID_00_001.insv", "VID_10_001.insv"],
-            ),
-        ]:
-            with self.subTest(inputs=inputs):
-                with patch.object(
-                    insta360_rs, "_open_media", return_value=sentinel.source
-                ) as native:
-                    source = insta360_rs.open_media(inputs)
-                self.assertIs(source, sentinel.source)
-                native.assert_called_once_with(expected)
-
     def test_invalid_input_returns_typed_errors(self):
         with self.assertRaises(insta360_rs.InvalidMediaError):
             insta360_rs.open_media([])

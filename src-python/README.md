@@ -7,19 +7,16 @@ calibration policy, and current exporter capabilities.
 Read the [Python documentation](docs/README.md) for installation, examples, the
 complete API reference, and testing. The binding sources live in `src-python/`.
 
-From the repository root, with the FFmpeg development environment configured:
+Run the Python suite from the SDK checkout:
 
 ```sh
-uv sync --project src-python --locked --no-install-project --group wheel --extra test
-. src-python/.venv/bin/activate
-maturin develop --locked --manifest-path src-python/Cargo.toml
-python -m unittest discover -s src-python/tests -v
-python src-python/scripts/test.py
+cd src-python
+uv run pytest
 ```
 
-The final command builds and inspects both distributions, rebuilds the source
-archive, and runs the native API suite in isolated wheel installations. See
-[testing](docs/testing.md) for prerequisites and multiple-interpreter checks.
+The editable build discovers FFmpeg and uses the SDK's cached native build when
+needed. See [installation](docs/installation.md) for platform prerequisites and
+[testing](docs/testing.md) for isolated wheel and source archive checks.
 
 ```python
 from insta360_rs import probe

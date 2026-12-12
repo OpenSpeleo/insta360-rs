@@ -12,6 +12,11 @@ rust-version = "1.90"
 repository = "https://github.com/OpenSpeleo/insta360-rs"
 license = "Apache-2.0"
 
+# The pinned rust-objcopy can misalign Mach-O string tables after linking.
+# macOS wheels keep the linker's output. Other release builders request --strip.
+[profile.release.package.insta360-rs-python]
+strip = "none"
+
 [workspace.dependencies]
 insta360-rs = { version = "=0.2.1", path = "." }
 insta360-rs-data-ai-stitch-video = { version = "=0.2.1", path = "data/ai-stitch-video" }

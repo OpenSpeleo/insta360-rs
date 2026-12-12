@@ -1050,7 +1050,6 @@ pub enum AssetError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn descriptor(bytes: &[u8]) -> AssetDescriptor {
         AssetDescriptor {
@@ -1163,21 +1162,19 @@ mod tests {
     }
 
     #[test]
-    fn disabled_policy_does_not_touch_provider() {
-        struct CountingProvider(AtomicUsize);
-        impl AssetProvider for CountingProvider {
-            fn load(&self, _relative_path: &str) -> AssetResult<Option<Vec<u8>>> {
-                self.0.fetch_add(1, Ordering::SeqCst);
-                Ok(Some(Vec::new()))
-            }
-        }
-
-        let provider = CountingProvider(AtomicUsize::new(0));
-        assert!(bundle(b"payload")
+    fn disabled_policy_bypasses_an_unreadable_asset() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("models/ai-flow-v22.bin")).unwrap();
+        let provider = DirectoryAssetProvider::new(root.path()).unwrap();
+        let bundle = bundle(b"payload");
+        assert!(matches!(
+            bundle.load_verified(&provider, "ai-flow-v22", AssetPolicy::Required),
+            Err(AssetError::ProviderPathNotFile(_))
+        ));
+        assert!(bundle
             .load_verified(&provider, "ai-flow-v22", AssetPolicy::Disabled)
             .unwrap()
             .is_none());
-        assert_eq!(provider.0.load(Ordering::SeqCst), 0);
     }
 
     #[test]

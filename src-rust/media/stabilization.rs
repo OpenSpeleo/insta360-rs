@@ -12,6 +12,7 @@ use crate::motion::{
     decode_motion_record, AttitudeTrack, FrameMotion, FusionOptions, MotionSample,
     ReadoutDirection, ReadoutPoseTable,
 };
+use crate::profile::recordings::{NativeCapture, ReadoutPolicy};
 use crate::telemetry::{decode_camera_exposure_record, CameraExposureSample};
 use crate::timing::{gyro_adjustment_micros, validate_camera_timestamp, ExposureTimeline};
 use crate::{Error, InsvReader, Result, RollingShutterCorrection, Stabilization, StitchConfig};
@@ -41,7 +42,8 @@ impl crate::RecordingSequence {
             .camera_name
             .as_deref()
             .and_then(crate::profile::camera_profile_for_name)
-            .is_some_and(|profile| profile.camera == crate::CameraModel::X4)
+            .and_then(|profile| profile.recording_formats().motion)
+            .is_some_and(|motion| motion.scoped_gravity_window_secs.is_some())
     }
 }
 
@@ -276,11 +278,17 @@ impl FileStabilizer {
                 )));
             }
         }
-        let qualify_readout = config.rolling_shutter != RollingShutterCorrection::Off
-            && profile.model == crate::CameraModel::X4
-            && x4_readout_mode(inspection);
-        let (presentation, identity_display) = reader.video_timing(qualify_readout)?;
-        profile.x4_native_readout = identity_display
+        let qualify_readout = match profile.rules.readout {
+            ReadoutPolicy::Native(mode) => {
+                config.rolling_shutter != RollingShutterCorrection::Off
+                    && mode.matches_metadata(&inspection.metadata)
+                    && native_tracks(inspection, mode)
+            }
+            _ => false,
+        };
+        let (presentation, identity_display) =
+            reader.video_timing(qualify_readout || profile.rules.capture.is_some())?;
+        let native_dual_30fps = identity_display
             && presentation.len() == 2
             && presentation.iter().all(|track| {
                 track.len() > 1
@@ -288,7 +296,19 @@ impl FileStabilizer {
                         .windows(2)
                         .all(|pair| matches!(pair[1].checked_sub(pair[0]), Some(33_366 | 33_367)))
             });
-
+        profile.native_readout = qualify_readout && native_dual_30fps;
+        if let Some(mode) = profile.rules.capture {
+            if !(native_dual_30fps
+                && secondary.is_some()
+                && !inspection.records.iter().any(|record| record.id == 15)
+                && native_tracks(inspection, mode)
+                && synchronized_presentation(&presentation))
+            {
+                return Err(Error::MissingCapability(format!(
+                    "{:?} stabilization requires synchronized dual {}-square HEVC tracks at 30000/1001 fps, with identity track transforms, one IMU and both exposure records",
+                    profile.model, mode.lens_width)));
+            }
+        }
         let gyro_payload = reader.read_record_payload(gyro, MAX_GYRO_BYTES)?;
         let primary_payload = reader.read_record_payload(primary, MAX_EXPOSURE_BYTES)?;
         let primary = decode_camera_exposure_record(&primary_payload, &inspection.metadata)?;
@@ -456,8 +476,8 @@ impl FileStabilizer {
             camera_start + gyro_adjust_micros - first_shutter.as_secs_f64() * 500_000.0;
         let mut warnings = Vec::new();
         let mut bounded_camera_interval = None;
-        if let Some((start, end)) =
-            range.filter(|_| previous.is_none() && profile.model == crate::CameraModel::X4)
+        if let Some((start, end)) = range
+            .filter(|_| previous.is_none() && profile.rules.scoped_gravity_window_secs.is_some())
         {
             let mut first = f64::INFINITY;
             let mut last = f64::NEG_INFINITY;
@@ -542,7 +562,7 @@ impl FileStabilizer {
         }
         // Initial heading for this run must be independent of the point the user
         // happens to seek. An isolated post-gap run has its own initial heading.
-        if profile.model == crate::CameraModel::X4 {
+        if profile.rules.scoped_gravity_window_secs.is_some() {
             first_capture = (i128::from(first_frame_micros) - i128::from(camera_origin_micros))
                 as f64
                 + recording_first_center;
@@ -557,10 +577,12 @@ impl FileStabilizer {
             };
         // X4 can start without a full gravity pre-roll. First try the shortest
         // qualified initial window, then extend the search within the same run.
-        let x4_initialization =
-            (profile.model == crate::CameraModel::X4).then_some(Duration::from_secs(4));
+        let extended_initialization = profile
+            .rules
+            .scoped_gravity_window_secs
+            .map(|seconds| Duration::from_secs(u64::from(seconds)));
         let options = FusionOptions {
-            initialization_window: if x4_initialization.is_some() {
+            initialization_window: if extended_initialization.is_some() {
                 initialization_window.max(FusionOptions::default().minimum_initialization_duration)
             } else {
                 initialization_window
@@ -576,7 +598,11 @@ impl FileStabilizer {
         let attitude = if let Some(previous) = previous {
             previous.continue_attitude(&mut samples, camera_origin_micros, options)?
         } else {
-            AttitudeTrack::new_with_initialization_fallback(&samples, options, x4_initialization)?
+            AttitudeTrack::new_with_initialization_fallback(
+                &samples,
+                options,
+                extended_initialization,
+            )?
         };
         let readout = if config.rolling_shutter == RollingShutterCorrection::Off {
             None
@@ -815,27 +841,16 @@ impl FileStabilizer {
     }
 }
 
-/// The physical sweep was measured for this camera mode only. An X4 that
-/// writes a different crop, cadence, layout, or firmware needs a new reference.
-fn x4_readout_mode(inspection: &InsvInspection) -> bool {
-    let metadata = &inspection.metadata;
-    metadata.firmware.as_deref() == Some("v1.8.30_build1")
-        && metadata.reverse_video_track_order == Some(true)
-        && metadata.video_pts_map_type == Some(VideoPtsMapType::ReadingInExposureFile)
-        && inspection.video_tracks.len() == 2
-        && inspection
-            .video_tracks
-            .iter()
-            .all(|track| track.width == 2880 && track.height == 2880 && track.codec == "hvc1")
-        && metadata.crop_window.as_ref().is_some_and(|crop| {
-            (
-                crop.source_width,
-                crop.source_height,
-                crop.destination_width,
-                crop.destination_height,
-                crop.x_offset,
-                crop.y_offset,
-            ) == (8000, 6000, 5760, 5760, 0, 0)
+fn synchronized_presentation(presentation: &[Vec<i64>]) -> bool {
+    matches!(presentation, [a, b] if a == b)
+}
+
+fn native_tracks(inspection: &InsvInspection, mode: NativeCapture) -> bool {
+    inspection.video_tracks.len() == 2
+        && inspection.video_tracks.iter().all(|track| {
+            track.width == mode.lens_width
+                && track.height == mode.lens_width
+                && track.codec == "hvc1"
         })
 }
 
@@ -1052,10 +1067,174 @@ mod tests {
     }
 
     #[test]
-    fn real_x4_motion_preserves_discontinuities_and_matches_image_rotations() {
-        let Some(path) = std::env::var_os("INSTA360_RS_X4_SAMPLE") else {
-            return;
+    #[ignore = "requires original Git LFS recording"]
+    fn lfs_x5_stabilization_uses_independent_native_frame_times() {
+        let path = crate::recording_corpus::recording_path("x5");
+        let mut reader = InsvReader::new(File::open(path).unwrap()).unwrap();
+        let inspection = reader.inspect().unwrap();
+        let times = reader.video_presentation_timestamps().unwrap();
+        let config = StitchConfig {
+            stabilization: Stabilization::DirectionLock,
+            rolling_shutter: RollingShutterCorrection::Required,
+            ..StitchConfig::default()
         };
+        let motion = FileStabilizer::from_reader(&mut reader, &inspection, &config)
+            .unwrap()
+            .unwrap();
+        // The first frame maps to physical exposure row 23. Independently read
+        // these three rows, shutter seconds and the +1.6 ms gyro adjustment.
+        // Both lenses share this recording's primary exposure table.
+        for (ordinal, time, shutter) in [
+            (0, 42_848_106.0, 0.01999940164387226),
+            (43, 44_282_955.0, 0.029999099671840668),
+            (85, 45_684_420.0, 0.029999099671840668),
+        ] {
+            for (lens, track) in times.iter().enumerate() {
+                let center = motion.frame_center_micros(lens, track[ordinal]).unwrap()
+                    + motion.camera_origin_micros as f64;
+                assert!((center - (time - shutter * 500_000.0 + 1_600.0)).abs() < 0.001);
+            }
+        }
+        let late = motion.frame_motion(times[0][85]).unwrap();
+        let first = motion.frame_motion(times[0][0]).unwrap();
+        assert_ne!(first.correction(), late.correction());
+        assert_eq!(
+            late.correction(),
+            motion.frame_motion(times[0][85]).unwrap().correction()
+        );
+        for view in [late, first] {
+            assert!(view.readout().iter().all(Option::is_some));
+        }
+    }
+
+    #[test]
+    #[ignore = "real camera qualification"]
+    fn lfs_x6_gravity_axes_and_capture_times_match_both_native_fisheyes() {
+        let path = crate::recording_corpus::recording_path("x6");
+        let mut reader = InsvReader::new(std::fs::File::open(path).unwrap()).unwrap();
+        let inspection = reader.inspect().unwrap();
+        let times = reader.video_presentation_timestamps().unwrap();
+        let mut config = StitchConfig {
+            stabilization: Stabilization::DirectionLock,
+            rolling_shutter: RollingShutterCorrection::Auto,
+            ..StitchConfig::default()
+        };
+        let motion = FileStabilizer::from_reader(&mut reader, &inspection, &config)
+            .unwrap()
+            .unwrap();
+        assert!(motion.readout.is_none());
+        assert!(motion
+            .warnings()
+            .iter()
+            .any(|warning| warning.contains("X6 rolling-shutter")));
+        // Recorded ordering maps primary exposure to physical lens 1. The two
+        // shutters and clocks differ even in the first synchronized frame.
+        for (lens, expected_center) in [
+            10_314_421.0 - 2_248.935 + 1_100.0,
+            10_314_370.0 - 4_497.870 + 1_100.0,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let actual = motion.frame_center_micros(lens, times[lens][0]).unwrap()
+                + motion.camera_origin_micros as f64;
+            assert!((actual - expected_center).abs() < 0.001);
+        }
+        #[derive(Deserialize)]
+        struct Observation {
+            frames: [usize; 2],
+            optical_rotation_rad: [f64; 3],
+        }
+        #[derive(Deserialize)]
+        struct Reference {
+            first_frame_up: [f64; 3],
+            observations: Vec<Observation>,
+        }
+        let reference: Reference =
+            serde_json::from_str(include_str!("../../tests/fixtures/x6_optical_motion.json"))
+                .unwrap();
+        let pose = |index: usize| {
+            let center = motion.frame_center_micros(0, times[0][index]).unwrap();
+            motion
+                .attitude
+                .pose_at(motion.relative_time(center).unwrap())
+                .unwrap()
+        };
+        // Vertical lines in the room independently establish up, including its sign.
+        assert!(pose(0).rotate_vector(reference.first_frame_up)[2] > 3.0_f64.to_radians().cos());
+        for observation in reference.observations {
+            let optical_axis = observation.optical_rotation_rad;
+            let angle = optical_axis.iter().map(|x| x * x).sum::<f64>().sqrt();
+            let optical = crate::motion::Orientation::from_axis_angle(optical_axis, angle).unwrap();
+            let [first, last] = observation.frames;
+            let measured = pose(first).inverse() * pose(last);
+            let error = 2.0
+                * (measured.inverse() * optical)
+                    .w
+                    .abs()
+                    .clamp(0.0, 1.0)
+                    .acos();
+            assert!(
+                error < 1.0_f64.to_radians(),
+                "frames {first}..{last}: {}°",
+                error.to_degrees()
+            );
+        }
+        config.rolling_shutter = RollingShutterCorrection::Required;
+        let error = FileStabilizer::from_reader(&mut reader, &inspection, &config)
+            .err()
+            .unwrap();
+        assert!(
+            matches!(error, Error::MissingCapability(ref message) if message.contains("X6 rolling-shutter"))
+        );
+        config.rolling_shutter = RollingShutterCorrection::Off;
+        use crate::container::{
+            FileCategory, FileRotation, PanoRecordTrackOrder, PanoRecordType, StreamType,
+            UnknownMetadataField, UnknownMetadataValue,
+        };
+        let changes: [fn(&mut InsvMetadata); 8] = [
+            |m| m.video_pts_map_type = Some(VideoPtsMapType::DecoderWithFirstFrameTimestamp),
+            |m| m.file_rotation = Some(FileRotation::Degrees90),
+            |m| m.stream_type = Some(StreamType::DualStreamTracks),
+            |m| m.pano_record_track_order = Some(PanoRecordTrackOrder::Other(99)),
+            |m| m.pano_record_type = Some(PanoRecordType::SplitFile),
+            |m| m.file_category = Some(FileCategory::Fisheye),
+            |m| m.pano_record_track_order = None,
+            |m| {
+                m.unknown_fields.push(UnknownMetadataField {
+                    number: 80,
+                    value: UnknownMetadataValue::LengthDelimited(vec![0]),
+                })
+            },
+        ];
+        for change in changes {
+            let mut altered = inspection.clone();
+            change(&mut altered.metadata);
+            assert!(matches!(
+                FileStabilizer::from_reader(&mut reader, &altered, &config),
+                Err(Error::MissingCapability(_))
+            ));
+        }
+        let mut shifted = times.clone();
+        for pts in &mut shifted[1] {
+            *pts += 1000;
+        }
+        assert!(!synchronized_presentation(&shifted));
+        let mut shorter = times;
+        shorter[1].pop();
+        assert!(!synchronized_presentation(&shorter));
+        let mut altered = inspection;
+        altered.records.retain(|record| record.id != 12);
+        assert!(matches!(
+            FileStabilizer::from_reader(&mut reader, &altered, &config),
+            Err(Error::MissingCapability(_))
+        ));
+    }
+
+    #[test]
+    #[ignore = "real camera qualification"]
+    fn lfs_x4_motion_preserves_discontinuities_and_matches_image_rotations() {
+        let path = crate::recording_corpus::recording_path("x4");
         let mut reader = InsvReader::new(std::fs::File::open(path).unwrap()).unwrap();
         let inspection = reader.inspect().unwrap();
         let times = reader.video_presentation_timestamps().unwrap();
@@ -1179,12 +1358,11 @@ mod tests {
     }
 
     #[test]
-    fn x4_altered_track_matrix_omits_auto_and_rejects_required_readout() {
+    #[ignore = "real camera qualification"]
+    fn lfs_x4_altered_track_matrix_omits_auto_and_rejects_required_readout() {
         use std::io::{SeekFrom, Write};
 
-        let Some(path) = std::env::var_os("INSTA360_RS_X4_SAMPLE") else {
-            return;
-        };
+        let path = crate::recording_corpus::recording_path("x4");
         // Keep the real box layout, sample tables and trailer. Motion reads no
         // compressed packets, so the large mdat payload can remain a sparse hole.
         let mut source = std::fs::File::open(path).unwrap();
@@ -1264,10 +1442,9 @@ mod tests {
     }
 
     #[test]
-    fn x4_readout_matches_held_out_image_rays_in_both_native_tracks() {
-        let Some(path) = std::env::var_os("INSTA360_RS_X4_SAMPLE") else {
-            return;
-        };
+    #[ignore = "real camera qualification"]
+    fn lfs_x4_readout_matches_held_out_image_rays_in_both_native_tracks() {
+        let path = crate::recording_corpus::recording_path("x4");
         let mut reader = InsvReader::new(std::fs::File::open(path).unwrap()).unwrap();
         let inspection = reader.inspect().unwrap();
         let pts = reader.video_presentation_timestamps().unwrap();
@@ -1895,30 +2072,5 @@ mod tests {
         );
         config.rolling_shutter = RollingShutterCorrection::Required;
         assert!(FileStabilizer::from_reader(&mut reader, &inspection, &config).is_err());
-    }
-
-    #[test]
-    fn prepares_external_x5_stabilization_when_configured() {
-        let Ok(path) = std::env::var("INSTA360_RS_X5_SAMPLE") else {
-            return;
-        };
-        let mut reader = InsvReader::new(File::open(path).unwrap()).unwrap();
-        let inspection = reader.inspect().unwrap();
-        let config = StitchConfig {
-            rolling_shutter: RollingShutterCorrection::Required,
-            ..StitchConfig::default()
-        };
-        let stabilizer = FileStabilizer::from_reader(&mut reader, &inspection, &config)
-            .unwrap()
-            .unwrap();
-        assert!(stabilizer.diagnostics().contains("actual video PTS"));
-        let late = stabilizer.frame_motion(1_330_562_567).unwrap();
-        let first = stabilizer.frame_motion(0).unwrap();
-        let late_again = stabilizer.frame_motion(1_330_562_567).unwrap();
-        assert_eq!(late.correction(), late_again.correction());
-        for motion in [first, late] {
-            motion.correction().validate().unwrap();
-            assert!(motion.readout().iter().all(Option::is_some));
-        }
     }
 }

@@ -1205,6 +1205,201 @@ fn reusable_exact_frame_rendering_matches_still_export_for_every_layout() {
     }
 }
 
+fn texture_limit_recording(directory: &Path) -> InputSet {
+    let source = directory.join("wide.insv");
+    // A wide, short MJPEG lens exceeds the GPU texture limit with little memory.
+    #[cfg(feature = "gpu")]
+    let width = wgpu::Limits::default().max_texture_dimension_2d + 2;
+    #[cfg(not(feature = "gpu"))]
+    let width = 64;
+    run(Command::new("ffmpeg")
+        .args(["-v", "error", "-f", "lavfi", "-i"])
+        .arg(format!("color=red:s={width}x64:r=2"))
+        .args(["-f", "lavfi", "-i"])
+        .arg(format!("color=blue:s={width}x64:r=2"))
+        .args([
+            "-map", "0:v", "-map", "1:v", "-t", "1", "-c:v", "mjpeg", "-f", "mp4",
+        ])
+        .arg(&source));
+    OpenOptions::new()
+        .append(true)
+        .open(&source)
+        .unwrap()
+        .write_all(&trailer("Insta360 X5", 113, 6, Layout::Tracks))
+        .unwrap();
+    InputSet::discover(source).unwrap()
+}
+
+#[test]
+fn native_texture_limits_recover_on_cpu_for_auto_renders_and_exports() {
+    use insta360_rs::media::RecordingFrameRenderer;
+    use insta360_rs::{EffectiveBackend, Error, GpuFailureCode};
+
+    let directory = tempfile::tempdir().unwrap();
+    let inputs = texture_limit_recording(directory.path());
+    let sequence = RecordingSequence::single(inputs.clone()).unwrap();
+    let cancel = AtomicBool::new(false);
+    let mut reader = PairedReader::open(&sequence, Duration::ZERO).unwrap();
+    let pair = reader.next_pair(&cancel).unwrap().unwrap();
+    let projection = config().projection.unwrap();
+    let settings = |backend| StitchConfig {
+        backend,
+        ..config()
+    };
+    let explicit = RecordingFrameRenderer::new(sequence.clone(), settings(ProcessingBackend::Gpu))
+        .and_then(|mut renderer| renderer.render(&pair, projection, &cancel));
+    let Err(Error::GpuUnavailable(failure)) = explicit else {
+        panic!("the explicit GPU request must report its actual limit");
+    };
+    #[cfg(feature = "gpu")]
+    if !insta360_rs::gpu::available_adapters().is_empty() {
+        assert_eq!(failure.code, GpuFailureCode::UnsupportedLimits, "{failure}");
+    } else {
+        assert_eq!(failure.code, GpuFailureCode::NoCompatibleAdapter);
+    }
+    #[cfg(not(feature = "gpu"))]
+    assert_eq!(failure.code, GpuFailureCode::NotCompiled);
+
+    let mut cpu = RecordingFrameRenderer::new(sequence.clone(), config()).unwrap();
+    let reference = cpu.render(&pair, projection, &cancel).unwrap();
+    assert!(reference.backend.fallback.is_none());
+    assert!(reference
+        .frame
+        .as_rgb8()
+        .chunks_exact(3)
+        .any(|p| p[0] > 200 && p[2] < 40));
+    assert!(reference
+        .frame
+        .as_rgb8()
+        .chunks_exact(3)
+        .any(|p| p[2] > 200 && p[0] < 40));
+
+    let auto = settings(ProcessingBackend::Auto);
+    let mut renderer = RecordingFrameRenderer::new(sequence, auto.clone()).unwrap();
+    assert!(matches!(
+        renderer.render(&pair, projection, &AtomicBool::new(true)),
+        Err(Error::Cancelled)
+    ));
+    assert!(matches!(
+        renderer.render(
+            &pair,
+            EquirectangularProjection {
+                width: 3,
+                height: 2
+            },
+            &cancel
+        ),
+        Err(Error::InvalidMedia(_))
+    ));
+    let actual = renderer.render(&pair, projection, &cancel).unwrap();
+    assert_eq!(actual.backend.requested, ProcessingBackend::Auto);
+    assert_eq!(actual.backend.selected, EffectiveBackend::Cpu);
+    assert_eq!(actual.backend.fallback.as_ref().unwrap().code, failure.code);
+    assert_eq!(actual.frame.as_rgb8(), reference.frame.as_rgb8());
+
+    let exporter = Exporter::new(inputs.clone(), auto).unwrap();
+    let invalid_dir = directory.path().join("invalid");
+    let invalid = exporter.export_frames(
+        &invalid_dir,
+        FrameSelection::Indices(vec![]),
+        ImageExportOptions::default(),
+    );
+    while let Some(event) = invalid.recv_event_timeout(Duration::from_secs(30)) {
+        use insta360_rs::media::ExportEvent;
+        assert!(!matches!(
+            event,
+            ExportEvent::Warning(_) | ExportEvent::BackendSelected(_)
+        ));
+    }
+    assert!(matches!(invalid.wait(), Err(Error::InvalidMedia(_))));
+    assert!(!invalid_dir.exists());
+
+    let stills = exporter
+        .export_frames(
+            directory.path().join("frames"),
+            FrameSelection::Indices(vec![0, 1]),
+            ImageExportOptions::default(),
+        )
+        .wait()
+        .unwrap();
+    assert_eq!(stills.backend, actual.backend);
+    assert_eq!(stills.frames_written, 2);
+    for path in &stills.outputs {
+        assert_eq!(
+            image::open(path).unwrap().to_rgb8().as_raw(),
+            reference.frame.as_rgb8()
+        );
+    }
+
+    let video = directory.path().join("auto.mp4");
+    let movie = exporter
+        .export_video(
+            &video,
+            VideoExportOptions {
+                acceleration: MediaAcceleration::Software,
+                audio: AudioPolicy::Drop,
+                ..Default::default()
+            },
+        )
+        .wait()
+        .unwrap();
+    assert_eq!(movie.backend, actual.backend);
+    assert_eq!(movie.frames_written, 2);
+    let reader = ffmpeg_next::format::input(&video).unwrap();
+    let video_track = reader
+        .streams()
+        .best(ffmpeg_next::media::Type::Video)
+        .unwrap();
+    assert_eq!(video_track.frames(), 2);
+    assert_eq!(video_track.parameters().id(), ffmpeg_next::codec::Id::HEVC);
+
+    let explicit_output = directory.path().join("strict");
+    let rejected = Exporter::new(inputs, settings(ProcessingBackend::Gpu))
+        .unwrap()
+        .export_frames(
+            &explicit_output,
+            FrameSelection::Indices(vec![0, 1]),
+            ImageExportOptions::default(),
+        )
+        .wait();
+    assert!(
+        matches!(rejected, Err(Error::GpuUnavailable(ref reason)) if reason.code == failure.code)
+    );
+    assert!(!explicit_output.exists() || explicit_output.read_dir().unwrap().next().is_none());
+}
+
+#[test]
+fn cancelling_the_automatic_cpu_restart_rolls_back_its_outputs() {
+    use insta360_rs::media::ExportEvent;
+    let directory = tempfile::tempdir().unwrap();
+    let inputs = texture_limit_recording(directory.path());
+    let config = StitchConfig {
+        backend: ProcessingBackend::Auto,
+        ..config()
+    };
+    let exporter = Exporter::new(inputs, config).unwrap();
+    let target = directory.path().join("cancelled");
+    let job = exporter.export_frames(
+        &target,
+        FrameSelection::Timestamps((0..10_000).map(Duration::from_micros).collect()),
+        ImageExportOptions::default(),
+    );
+    loop {
+        let event = job
+            .recv_event_timeout(Duration::from_secs(30))
+            .expect("waiting for the actual CPU restart");
+        if let ExportEvent::BackendSelected(report) = event {
+            if report.fallback.is_some() {
+                assert_eq!(report.selected, insta360_rs::EffectiveBackend::Cpu);
+                job.cancel();
+                break;
+            }
+        }
+    }
+    assert!(matches!(job.wait(), Err(insta360_rs::Error::Cancelled)));
+    assert!(!target.exists() || target.read_dir().unwrap().next().is_none());
+}
+
 #[test]
 fn instance_preflight_retains_preparation_and_recovers_after_failed_rechecks() {
     use insta360_rs::media::RecordingFrameRenderer;

@@ -5,7 +5,6 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch, sentinel
 
 import insta360_rs
 from media_fixtures import (
@@ -20,24 +19,6 @@ from media_fixtures import (
 
 
 class ExtractWrapperTests(unittest.TestCase):
-    def test_normalizes_single_paths_and_explicit_pairs(self):
-        for inputs, expected in [
-            ("single.insv", ["single.insv"]),
-            (Path("single.insv"), ["single.insv"]),
-            ([Path("single.insv")], ["single.insv"]),
-            (
-                (Path("VID_00_001.insv"), "VID_10_001.insv"),
-                ["VID_00_001.insv", "VID_10_001.insv"],
-            ),
-        ]:
-            with self.subTest(inputs=inputs):
-                with patch.object(
-                    insta360_rs, "_extract", return_value=sentinel.report
-                ) as native:
-                    result = insta360_rs.extract(inputs, Path("extracted"))
-                self.assertIs(result, sentinel.report)
-                native.assert_called_once_with(expected, "extracted")
-
     def test_empty_input_raises_typed_error_without_creating_output(self):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "extracted"

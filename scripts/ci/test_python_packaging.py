@@ -2,20 +2,22 @@
 
 import importlib.util
 import hashlib
+import shutil
 import subprocess
+import sys
 from pathlib import Path
 import tempfile
 import tomllib
 import unittest
-from unittest.mock import patch
+import tarfile
 import zipfile
 
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "src-python" / "scripts"
 
 
-def load_script(name):
-    spec = importlib.util.spec_from_file_location(name, SCRIPTS / f"{name}.py")
+def load_script(name, directory=SCRIPTS):
+    spec = importlib.util.spec_from_file_location(name, directory / f"{name}.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -30,23 +32,6 @@ class PythonPackagingTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
-        self.native_notices = {
-            filename: b"pinned runtime bytes\r\n" + filename.encode()
-            for filename in runner.MNN_NOTICES
-        }
-
-        def stage(*command, **kwargs):
-            if Path(command[1]).name == "stage-mnn-licenses.py":
-                for filename, contents in self.native_notices.items():
-                    destination = Path(command[2]).parent / filename
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    destination.write_bytes(contents)
-            else:
-                subprocess.run(list(map(str, command)), check=True, **kwargs)
-
-        context = patch.object(runner, "run", side_effect=stage)
-        context.start()
-        self.addCleanup(context.stop)
 
     def test_vendor_chunks_reconstruct_the_original_identity(self):
         key = ("Studio/Contents/model.ins", hashlib.sha256(b"original bytes").hexdigest())
@@ -114,8 +99,18 @@ class PythonPackagingTests(unittest.TestCase):
         package = self.package("checkout")
         workspace = package.parent
         original = (package / "pyproject.toml").read_bytes()
+        manifest = tomllib.loads((SCRIPTS.parents[1] / "Cargo.toml").read_text())
+        version = manifest["dependencies"]["mnn-src"]["version"]
+        (workspace / "Cargo.toml").write_text(
+            '[package]\nname="notice-test"\nversion="0.1.0"\nedition="2021"\n'
+            f'[dependencies]\nmnn-src={{version="{version}",optional=true}}\n'
+            '[features]\nunderwater-ai=["dep:mnn-src"]\nai-stitching=["dep:mnn-src"]\n'
+        )
+        (workspace / "src").mkdir()
+        (workspace / "src/lib.rs").touch()
+        subprocess.run(["cargo", "generate-lockfile"], cwd=workspace, check=True)
         for relative in (
-            "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "data/core/assets/model.bin",
+            "data/core/assets/model.bin",
             "data/core/assets/_native.so",
         ):
             path = workspace / relative
@@ -149,47 +144,16 @@ class PythonPackagingTests(unittest.TestCase):
         self.assertTrue((staged / "python/insta360_rs/_licenses/project/LICENSE.md").is_file())
         metadata = tomllib.loads((staged / "pyproject.toml").read_text(encoding="utf-8"))
         self.assertIn("python/insta360_rs/_licenses/*.txt", metadata["project"]["license-files"])
-        for filename in runner.MNN_NOTICES:
-            self.assertEqual(
-                (staged / "python/insta360_rs/_licenses" / filename).read_bytes(),
-                self.native_notices[filename],
-            )
-
-    def test_wheel_requires_each_runtime_notice_in_distribution_licenses(self):
-        files = {
-            "insta360_rs/__init__.py": b"",
-            "insta360_rs/__init__.pyi": b"",
-            "insta360_rs/py.typed": b"",
-            "insta360_rs/_native.abi3.so": b"native fixture",
-            "insta360_rs-0.1.0.dist-info/METADATA": (
-                b"Name: insta360-rs\nRequires-Python: >=3.10\nLicense-Expression: Apache-2.0\n"
-            ),
-            "insta360_rs-0.1.0.dist-info/WHEEL": (
-                b"Root-Is-Purelib: false\nTag: cp310-abi3-manylinux_2_28_x86_64\n"
-            ),
-        }
-        prefix = "insta360_rs-0.1.0.dist-info/licenses/"
-        for filename in ("LICENSE.md", "NOTICE.md", *runner.MNN_NOTICES):
-            files[prefix + filename] = b"license fixture"
-        wheel = self.root / "fixture.whl"
-
-        def write_wheel(entries):
-            with zipfile.ZipFile(wheel, "w") as archive:
-                for name, content in entries.items():
-                    archive.writestr(name, content)
-
-        write_wheel(files)
-        runner.check_wheel(wheel)
-        for filename in runner.MNN_NOTICES:
-            for package_copy in (False, True):
-                with self.subTest(filename=filename, package_copy=package_copy):
-                    incomplete = dict(files)
-                    content = incomplete.pop(prefix + filename)
-                    if package_copy:
-                        incomplete["insta360_rs/_licenses/" + filename] = content
-                    write_wheel(incomplete)
-                    with self.assertRaisesRegex(RuntimeError, f"Wheel lacks runtime license {filename}"):
-                        runner.check_wheel(wheel)
+        source = load_script("stage-mnn-licenses").source_archive(workspace / "Cargo.toml")
+        with tarfile.open(source, "r:xz") as archive:
+            for filename in runner.MNN_NOTICES:
+                original_name = filename.removeprefix("mnn/")
+                if original_name == "MNN-LICENSE.txt":
+                    original_name = "mnn/LICENSE.txt"
+                self.assertEqual(
+                    (staged / "python/insta360_rs/_licenses" / filename).read_bytes(),
+                    archive.extractfile(original_name).read(),
+                )
 
     def test_missing_project_license_fails_without_rewriting_metadata(self):
         package = self.package("invalid")
@@ -200,5 +164,39 @@ class PythonPackagingTests(unittest.TestCase):
         self.assertEqual((package / "pyproject.toml").read_text(encoding="utf-8"), original)
 
 
+def check_shipped_notices(wheel):
+    """Dropping each original license from the shipped wheel must fail validation."""
+    validators = [runner.check_wheel]
+    platform_tag = wheel.stem.rsplit("-", 1)[1]
+    if platform_tag.startswith(("macosx_", "win_")):
+        native = load_script("build-native-wheel", Path(__file__).parent)
+        validators.append(lambda artifact: native.verify_archive(artifact, platform_tag))
+    for validate in validators:
+        validate(wheel)
+    with zipfile.ZipFile(wheel) as original, tempfile.TemporaryDirectory() as directory:
+        incomplete = Path(directory) / wheel.name
+        for notice in runner.MNN_NOTICES:
+            suffix = "/" + notice
+            missing, = (name for name in original.namelist()
+                        if ".dist-info/licenses/" in name and name.endswith(suffix))
+            with zipfile.ZipFile(incomplete, "w") as output:
+                for member in original.infolist():
+                    if member.filename != missing:
+                        with original.open(member) as src, output.open(member.filename, "w") as dst:
+                            shutil.copyfileobj(src, dst)
+            for validate in validators:
+                try:
+                    validate(incomplete)
+                except RuntimeError as error:
+                    if notice not in str(error):
+                        raise
+                else:
+                    raise AssertionError(f"Wheel verification accepted missing {notice}")
+    print(f"Verified rejection of all {len(runner.MNN_NOTICES)} missing MNN notices in {wheel.name}")
+
+
 if __name__ == "__main__":
-    unittest.main()
+    if len(sys.argv) == 3 and sys.argv[1] == "--wheel":
+        check_shipped_notices(Path(sys.argv[2]))
+    else:
+        unittest.main()

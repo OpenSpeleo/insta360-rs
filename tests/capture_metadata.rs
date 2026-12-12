@@ -1,13 +1,15 @@
+#[path = "common/recording_corpus.rs"]
+mod recording_corpus;
+
 use std::fs::File;
 
 use insta360_rs::{container::CaptureDetail, InsvReader};
 use serde_json::{json, Value};
 
 #[test]
-fn real_x4_identifies_all_supplemental_capture_declarations() {
-    let Some(path) = std::env::var_os("INSTA360_RS_X4_SAMPLE") else {
-        return;
-    };
+#[ignore = "real camera qualification"]
+fn lfs_x4_identifies_all_supplemental_capture_declarations() {
+    let path = recording_corpus::recording_path("x4");
     let metadata = InsvReader::new(File::open(path).unwrap())
         .unwrap()
         .metadata()

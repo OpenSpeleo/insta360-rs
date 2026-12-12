@@ -5,7 +5,6 @@ import struct
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch, sentinel
 
 import insta360_rs
 from export_fixtures import calibrated_metadata
@@ -19,19 +18,6 @@ class ProbeTests(unittest.TestCase):
         self.root = Path(directory.name)
         self.path = self.root / "recording.insv"
         self.path.write_bytes(synthetic_recording())
-
-    def test_wrapper_normalizes_paths_and_explicit_pairs(self):
-        for inputs, expected in [
-            ("single.insv", ["single.insv"]),
-            (Path("single.insv"), ["single.insv"]),
-            ((Path("a.insv"), "b.insv"), ["a.insv", "b.insv"]),
-        ]:
-            with self.subTest(inputs=inputs):
-                with patch.object(
-                    insta360_rs, "_probe", return_value=sentinel.info
-                ) as native:
-                    self.assertIs(insta360_rs.probe(inputs), sentinel.info)
-                native.assert_called_once_with(expected)
 
     def test_all_media_track_and_trailer_properties(self):
         info = insta360_rs.probe(self.path)

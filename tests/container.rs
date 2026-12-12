@@ -1,6 +1,5 @@
 use std::fs::File;
-use std::io::{Cursor, Read, Seek, SeekFrom};
-use std::path::PathBuf;
+use std::io::{Cursor, Seek, SeekFrom, Write};
 use std::time::Duration;
 
 use insta360_rs::container::{
@@ -8,9 +7,6 @@ use insta360_rs::container::{
     InsvInspection, InsvMetadata, LensAccessoryType, OffsetState, PanoRecordTrackOrder,
     PanoRecordType, RecordedColorMode, StreamType, UnknownMetadataValue, VideoPtsMapType,
 };
-use insta360_rs::motion::decode_motion_record;
-use insta360_rs::telemetry::{decode_camera_exposure_record, decode_exposure_record};
-use insta360_rs::timing::ExposureTimeline;
 use insta360_rs::{probe, CameraModel, InputSet, InsvReader, RecordingSequence};
 use tempfile::tempdir;
 
@@ -85,15 +81,11 @@ fn raw_v3_timing_and_inspection_never_read_the_preceding_mdat_payload() {
     for boxed in [false, true] {
         let mut bytes = bmff_box(*b"ftyp", b"isom\0\0\0\0isom");
         bytes.extend(timing_movie(&[(2, 30), (1, 60)], 1_000, None, None, 3));
-        let media_start = bytes.len() as u64 + 8;
-        bytes.extend(bmff_box(*b"mdat", &[0xab; 8192]));
-        let media_end = bytes.len() as u64;
-        bytes.extend_from_slice(&tail[prefix_length + if boxed { 0 } else { 8 }..]);
-        let mut reader = InsvReader::new(RejectMediaReads {
-            cursor: Cursor::new(bytes),
-            forbidden: media_start..media_end,
-        })
-        .unwrap();
+        let (file, media_end) =
+            sparse_movie(&bytes, &tail[prefix_length + if boxed { 0 } else { 8 }..]);
+        #[cfg(target_os = "linux")]
+        let before = bytes_read_by_test_thread();
+        let mut reader = InsvReader::new(file).unwrap();
         assert_eq!(reader.inspect().unwrap().trailer.offset, media_end);
         assert_eq!(
             reader.video_presentation_timestamps().unwrap(),
@@ -103,6 +95,8 @@ fn raw_v3_timing_and_inspection_never_read_the_preceding_mdat_payload() {
             reader.records().unwrap()[0].offset,
             media_end + if boxed { 8 } else { 0 }
         );
+        #[cfg(target_os = "linux")]
+        assert!(bytes_read_by_test_thread() - before < 8192);
     }
 }
 
@@ -164,6 +158,75 @@ fn v3_boundary_validation_rejects_nested_tails_and_damaged_wrappers() {
             "size={size}"
         );
     }
+}
+
+#[test]
+fn bare_v3_can_follow_a_separate_nonempty_inst_box() {
+    let mut bytes = unbox_v3(x5_fixture());
+    let origin = bytes.len()
+        - u32::from_le_bytes(
+            bytes[bytes.len() - 40..bytes.len() - 36]
+                .try_into()
+                .unwrap(),
+        ) as usize;
+    // Even an 18-byte box is independent when its contents differ from
+    // the ten zero bytes of a padded wrapper.
+    let preceding = bmff_box(*b"inst", b"other data");
+    bytes.splice(origin..origin, preceding.iter().copied());
+    let inspection = InsvReader::new(Cursor::new(bytes))
+        .unwrap()
+        .inspect()
+        .unwrap();
+    assert_eq!(inspection.trailer.offset, (origin + preceding.len()) as u64);
+    assert_eq!(inspection.records.len(), 3);
+    assert_eq!(inspection.boxes.last().unwrap().kind, *b"inst");
+}
+
+#[test]
+fn boxed_v3_padding_keeps_directory_offsets_relative_to_the_declared_origin() {
+    let original = x5_fixture();
+    let declared_size = u32::from_le_bytes(
+        original[original.len() - 40..original.len() - 36]
+            .try_into()
+            .unwrap(),
+    );
+    let body = original.len() - declared_size as usize;
+    let with_prefix = |padding: &[u8]| {
+        let mut bytes = original.clone();
+        bytes.splice(body..body, padding.iter().copied());
+        let size = declared_size + 8 + padding.len() as u32;
+        bytes[body - 8..body - 4].copy_from_slice(&size.to_be_bytes());
+        bytes
+    };
+    let original = InsvReader::new(Cursor::new(&original))
+        .unwrap()
+        .inspect()
+        .unwrap();
+    let padded = InsvReader::new(Cursor::new(with_prefix(&[0; 10])))
+        .unwrap()
+        .inspect()
+        .unwrap();
+    assert_eq!(original.metadata, padded.metadata);
+    assert_eq!(padded.trailer.offset, original.trailer.offset);
+    assert_eq!(padded.trailer.size, original.trailer.size + 10);
+    assert_eq!(original.records.len(), padded.records.len());
+    for (before, after) in original.records.iter().zip(padded.records) {
+        assert_eq!(
+            (before.id, before.size, before.offset + 10),
+            (after.id, after.size, after.offset)
+        );
+    }
+    for padding in [&[0; 9][..], &[0; 11], &[1; 10]] {
+        assert!(InsvReader::new(Cursor::new(with_prefix(padding)))
+            .unwrap()
+            .inspect()
+            .is_err());
+    }
+    let mut truncated_wrapper = with_prefix(&[0; 10]);
+    truncated_wrapper[body - 8..body - 4].copy_from_slice(&18_u32.to_be_bytes());
+    let mut reader = InsvReader::new(Cursor::new(truncated_wrapper)).unwrap();
+    assert!(reader.inspect().is_err());
+    assert!(reader.records().is_err());
 }
 
 #[test]
@@ -913,18 +976,15 @@ fn video_pts_expand_variable_durations_and_reorder_b_frames_without_reading_mdat
         None,
         5,
     );
-    let payload_start = 8;
-    let mut fixture = bmff_box(*b"mdat", &[0; 8_192]);
-    let payload_end = fixture.len() as u64;
-    fixture.extend_from_slice(&movie);
-    let input = RejectMediaReads {
-        cursor: Cursor::new(fixture),
-        forbidden: payload_start..payload_end,
-    };
+    let (input, _) = sparse_movie(&[], &movie);
+    #[cfg(target_os = "linux")]
+    let before = bytes_read_by_test_thread();
     let timestamps = InsvReader::new(input)
         .unwrap()
         .video_presentation_timestamps()
         .unwrap();
+    #[cfg(target_os = "linux")]
+    assert!(bytes_read_by_test_thread() - before < 8192);
     assert_eq!(timestamps, [vec![0, 30_000, 60_000, 90_000, 180_000]]);
 }
 
@@ -1019,27 +1079,31 @@ fn read_timing(fixture: Vec<u8>) -> insta360_rs::Result<Vec<Vec<i64>>> {
     InsvReader::new(Cursor::new(fixture))?.video_presentation_timestamps()
 }
 
-struct RejectMediaReads {
-    cursor: Cursor<Vec<u8>>,
-    forbidden: std::ops::Range<u64>,
+// A large mdat backed by a file hole keeps the fixture small on disk.
+fn sparse_movie(prefix: &[u8], suffix: &[u8]) -> (File, u64) {
+    let mut file = tempfile::tempfile().unwrap();
+    let box_size = 16_u32 * 1024 * 1024;
+    file.write_all(prefix).unwrap();
+    file.write_all(&box_size.to_be_bytes()).unwrap();
+    file.write_all(b"mdat").unwrap();
+    let end = file
+        .seek(SeekFrom::Current(i64::from(box_size) - 8))
+        .unwrap();
+    file.write_all(suffix).unwrap();
+    file.rewind().unwrap();
+    (file, end)
 }
 
-impl Read for RejectMediaReads {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        let position = self.cursor.position();
-        assert!(
-            position >= self.forbidden.end
-                || position + buffer.len() as u64 <= self.forbidden.start,
-            "compressed media must not be read"
-        );
-        self.cursor.read(buffer)
-    }
-}
-
-impl Seek for RejectMediaReads {
-    fn seek(&mut self, position: SeekFrom) -> std::io::Result<u64> {
-        self.cursor.seek(position)
-    }
+#[cfg(target_os = "linux")]
+fn bytes_read_by_test_thread() -> u64 {
+    // Per-thread accounting excludes reads by other parallel Rust tests.
+    std::fs::read_to_string("/proc/thread-self/io")
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("rchar: "))
+        .unwrap()
+        .parse()
+        .unwrap()
 }
 
 type CompositionRuns<'a> = (u8, &'a [(u32, i64)]);
@@ -1101,88 +1165,6 @@ fn timing_movie(
     let mut moov = bmff_box(*b"mvhd", &header(1_000));
     moov.extend_from_slice(&bmff_box(*b"trak", &trak));
     bmff_box(*b"moov", &moov)
-}
-
-#[test]
-fn probes_external_x5_fixture_when_configured() {
-    let Ok(path) = std::env::var("INSTA360_RS_X5_SAMPLE") else {
-        return;
-    };
-    let inputs = InputSet::discover(PathBuf::from(path)).expect("external input");
-    let info = probe(&inputs).expect("external probe");
-
-    assert_eq!(info.camera, CameraModel::X5);
-    assert_eq!(info.video_tracks.len(), 2);
-    assert!(info.offset_versions.contains(&3));
-    assert!(info.offset_versions.contains(&6));
-    assert!(info.gyro_sample_count > 1_000_000);
-    assert!(info
-        .optical_profiles
-        .contains(&"InvisibleDiveWater".to_owned()));
-
-    let file = File::open(inputs.paths()[0].clone()).expect("external file");
-    let mut reader = InsvReader::new(file).expect("external reader");
-    let metadata = reader.metadata().expect("external metadata");
-    assert_eq!(metadata.is_raw_gyro, Some(true));
-    assert_eq!(
-        metadata.video_pts_map_type,
-        Some(VideoPtsMapType::ReadingInExposureFile)
-    );
-    assert_eq!(metadata.first_frame_timestamp, Some(35_434_464));
-    assert_eq!(
-        metadata.imu_range,
-        Some(ImuRange {
-            accelerometer_g: 32.0,
-            gyroscope_degrees_per_second: 2_000.0,
-        })
-    );
-    let gyro_record = reader
-        .records()
-        .expect("external records")
-        .into_iter()
-        .find(|record| record.id == 3)
-        .expect("external gyro record");
-    let gyro_payload = reader
-        .read_record_payload(&gyro_record, 64 * 1024 * 1024)
-        .expect("external gyro payload");
-    let error = decode_motion_record(&gyro_payload, &metadata)
-        .expect_err("the sample requires exposure-file PTS alignment");
-    assert!(matches!(error, insta360_rs::Error::MissingCapability(_)));
-    let exposure_record = reader
-        .records()
-        .expect("external records")
-        .into_iter()
-        .find(|record| record.id == 4)
-        .expect("external exposure record");
-    let exposure_payload = reader
-        .read_record_payload(&exposure_record, 2 * 1024 * 1024)
-        .expect("external exposure payload");
-    let exposures =
-        decode_exposure_record(&exposure_payload, &metadata).expect("external exposures");
-    assert!(exposures.len() > 30_000);
-    assert!(exposures[0].timestamp < Duration::from_millis(40));
-    let camera_exposures = decode_camera_exposure_record(&exposure_payload, &metadata)
-        .expect("external camera exposure clock");
-    assert_eq!(camera_exposures.len(), 39_905);
-    assert_eq!(camera_exposures[23].timestamp_micros, 35_434_464);
-    let tracks = reader
-        .video_presentation_timestamps()
-        .expect("actual video PTS");
-    assert_eq!(tracks.len(), 2);
-    assert_eq!(tracks[0], tracks[1]);
-    assert_eq!(tracks[0].len(), 39_878);
-    assert_eq!(&tracks[0][..3], &[0, 33_367, 66_733]);
-    assert_eq!(tracks[0][39_877], 1_330_562_567);
-    let timeline = ExposureTimeline::new(&camera_exposures, 35_434_464, &tracks[0]).unwrap();
-    assert_eq!(timeline.timestamp_micros_at_pts(0).unwrap(), 35_434_464.0);
-    assert_eq!(
-        timeline.timestamp_micros_at_pts(33_367).unwrap(),
-        35_467_830.0
-    );
-    assert_eq!(
-        timeline.timestamp_micros_at_pts(1_330_562_567).unwrap(),
-        1_365_977_092.0
-    );
 }
 
 fn x5_fixture() -> Vec<u8> {

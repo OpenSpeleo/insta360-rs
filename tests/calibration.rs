@@ -1,6 +1,4 @@
 use insta360_rs::{Environment, Housing, LensAccessory};
-use std::fs::File;
-use std::path::Path;
 
 use insta360_rs::calibration::{
     CalibrationCandidate, EmbeddedProfilePayload, LensProjectionModel, OffsetSource,
@@ -9,9 +7,7 @@ use insta360_rs::calibration::{
 use insta360_rs::container::{
     EmbeddedOffset, EmbeddedProfile, GuardDetectedType, InsvMetadata, OffsetState,
 };
-use insta360_rs::{
-    CalibrationPolicy, CalibrationResolver, CameraModel, Error, InsvReader, OpticalSelection,
-};
+use insta360_rs::{CalibrationPolicy, CalibrationResolver, CameraModel, Error, OpticalSelection};
 
 const FLAGS: u32 = 0x400;
 
@@ -652,68 +648,6 @@ fn parses_classifier_profile_payload() {
         parsed.payload,
         EmbeddedProfilePayload::ClassificationValue(2)
     );
-}
-
-#[test]
-fn supplied_x5_sample_resolves_without_decoding_media() {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join("VID_20181001_225939_00_002.insv");
-    if !path.is_file() {
-        return;
-    }
-
-    let file = File::open(&path).expect("open supplied sample");
-    let mut reader = InsvReader::new(file).expect("bounded sample reader");
-    let metadata = reader.metadata().expect("sample metadata");
-    let calibration = CalibrationResolver::default()
-        .resolve_metadata(
-            &metadata,
-            &OpticalSelection::default(),
-            OffsetSource::Current,
-        )
-        .expect("sample current X5 calibration");
-
-    assert_eq!(calibration.offset_version, 6);
-    assert_eq!(calibration.offset_flags, FLAGS);
-    assert_eq!(
-        calibration.lenses[0].model,
-        LensProjectionModel::OmniRadtanPro
-    );
-    assert_eq!(calibration.lenses[0].xi, Some(2.0));
-    assert_eq!(calibration.lenses[0].distortion_coefficients.len(), 13);
-    assert_eq!(
-        (calibration.canvas_width, calibration.canvas_height),
-        (10624, 5312)
-    );
-    assert_eq!(
-        calibration.profile_name.as_deref(),
-        Some("InvisibleDiveWaterPro")
-    );
-    assert_eq!(calibration.lenses[0].lens_type, 119);
-
-    let bare = CalibrationResolver::default()
-        .resolve_metadata(
-            &metadata,
-            &OpticalSelection::new(Housing::None, Environment::Air),
-            OffsetSource::Current,
-        )
-        .expect("explicit caller setup overrides the recorded accessory state");
-    assert_eq!(bare.profile_name.as_deref(), Some("bare"));
-    assert_eq!(bare.lenses[0].lens_type, 113);
-    assert_eq!(bare.lenses[1].lens_type, 113);
-
-    let profile = metadata
-        .profiles
-        .iter()
-        .find(|profile| profile.name == "InvisibleDiveWater")
-        .expect("sample underwater profile");
-    assert!(matches!(
-        ParsedEmbeddedProfile::parse(profile)
-            .expect("sample profile protobuf")
-            .payload,
-        EmbeddedProfilePayload::SixCoefficientTransform(_)
-    ));
 }
 
 fn coefficient_profile(name: &str, coefficients: [f64; 6]) -> EmbeddedProfile {

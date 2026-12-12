@@ -51,7 +51,7 @@ repos:
         name: cargo clippy (workspace, all features)
         entry: uv run --project src-python --active --locked --only-group native-cmake -- python scripts/ci/run-clippy.py
         language: system
-        files: (\.rs$|(^|/)Cargo\.(toml|lock)$|pyproject\.toml$|^\.pre-commit-config\.yaml$|^scripts/ci/(run-clippy|build-native-wheel|use-ffmpeg)\.py$|^scripts/ci/(build-wheel|build-ffmpeg(-native)?|ffmpeg-runtime-config)\.sh$)
+        files: (\.rs$|(^|/)Cargo\.(toml|lock)$|pyproject\.toml$|^\.pre-commit-config\.yaml$|^scripts/ci/(run-clippy|ffmpeg_build_env|build-native-wheel|use-ffmpeg)\.py$|^scripts/ci/(build-wheel|build-ffmpeg(-native)?|ffmpeg-runtime-config)\.sh$)
         pass_filenames: false
       - id: cargo-machete
         name: cargo machete (unused Rust dependencies)

@@ -1,5 +1,9 @@
 #![cfg(feature = "media")]
 
+#[path = "common/preview.rs"]
+mod preview;
+
+use preview::assert_same_selected_pair;
 use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -589,69 +593,6 @@ fn missing_partner_is_rejected_and_both_worker_replies_are_drained() {
     );
 }
 
-/// Opt-in real-camera parity of Auto preview against the serial software reader.
-/// Auto may fall back to software; this alone cannot establish hardware coverage.
-/// Compares active native Y/U/V pixels, excluding row padding.
-#[test]
-fn configured_real_x5_preview_matches_software_native_pixels() {
-    let Ok(path) = std::env::var("INSTA360_RS_PREVIEW_SAMPLE") else {
-        return;
-    };
-    let sequence = RecordingSequence::single(InputSet::new(vec![path.into()]).unwrap()).unwrap();
-    let mut preview = PairedPreviewReader::new(&sequence, PreviewAcceleration::Auto).unwrap();
-    for seconds in [0.0, 120.0, 120.05, 1199.0, 1198.0] {
-        let time = Duration::from_secs_f64(seconds);
-        let expected = PairedReader::open(&sequence, time)
-            .unwrap()
-            .next_pair(&cancel())
-            .unwrap()
-            .unwrap();
-        let actual = preview.frame_at(time, cancel()).unwrap();
-        assert_eq!(actual.identity(), expected.identity());
-        for (actual, expected) in [(&actual.a, &expected.a), (&actual.b, &expected.b)] {
-            use ffmpeg_next::format::Pixel;
-            assert!(matches!(
-                expected.format(),
-                Pixel::YUV420P | Pixel::YUVJ420P
-            ));
-            assert!(matches!(
-                actual.format(),
-                Pixel::YUV420P | Pixel::YUVJ420P | Pixel::NV12
-            ));
-            assert_eq!(actual.color_space(), expected.color_space());
-            assert_eq!(actual.color_range(), expected.color_range());
-            assert_eq!(
-                (actual.width(), actual.height()),
-                (expected.width(), expected.height())
-            );
-            for plane in 0..3 {
-                let width = expected.plane_width(plane) as usize;
-                let height = expected.plane_height(plane) as usize;
-                for row in 0..height {
-                    let expected = &expected.data(plane)[row * expected.stride(plane)..][..width];
-                    if actual.format() == Pixel::NV12 && plane > 0 {
-                        let interleaved = &actual.data(1)[row * actual.stride(1)..][..width * 2];
-                        let component = interleaved
-                            .chunks_exact(2)
-                            .map(|uv| uv[plane - 1])
-                            .collect::<Vec<_>>();
-                        assert_eq!(
-                            component, expected,
-                            "native chroma at {seconds}s, plane{plane}, row{row}"
-                        );
-                    } else {
-                        assert_eq!(
-                            &actual.data(plane)[row * actual.stride(plane)..][..width],
-                            expected,
-                            "native pixels at {seconds}s, plane{plane}, row{row}"
-                        );
-                    }
-                }
-            }
-        }
-    }
-}
-
 fn repeated_next_selection(
     reader: &mut PairedPreviewReader,
     selection: PreviewSelection,
@@ -673,36 +614,6 @@ fn repeated_next_selection(
         pair = next;
     }
     Some(pair)
-}
-
-fn assert_same_selected_pair(actual: &insta360_rs::FramePair, expected: &insta360_rs::FramePair) {
-    assert_eq!(actual.identity(), expected.identity());
-    assert_eq!(actual.timestamp_micros, expected.timestamp_micros);
-    for (actual, expected) in [(&actual.a, &expected.a), (&actual.b, &expected.b)] {
-        assert_eq!(actual.format(), expected.format());
-        assert_eq!(actual.color_space(), expected.color_space());
-        assert_eq!(actual.color_range(), expected.color_range());
-        assert_eq!(actual.planes(), expected.planes());
-        for plane in 0..actual.planes() {
-            // FFmpeg's format descriptor accounts for planar/interleaved and
-            // high-depth software formats without counting uninitialized padding.
-            let width = unsafe {
-                ffmpeg_next::ffi::av_image_get_linesize(
-                    actual.format().into(),
-                    actual.width() as i32,
-                    plane as i32,
-                )
-            };
-            assert!(width > 0, "public preview pixels must be CPU-readable");
-            let width = width as usize;
-            for row in 0..actual.plane_height(plane) as usize {
-                assert_eq!(
-                    &actual.data(plane)[row * actual.stride(plane)..][..width],
-                    &expected.data(plane)[row * expected.stride(plane)..][..width],
-                );
-            }
-        }
-    }
 }
 
 #[test]
@@ -806,55 +717,4 @@ fn selection_validates_missing_partners_even_when_their_frames_would_be_discarde
             200_000
         );
     }
-}
-
-/// Optional real-source admission comparison. Hardware coverage is reported by
-/// hardware_transfer_attempts; Auto is allowed to fall back to software.
-#[test]
-fn configured_real_x5_selected_preview_matches_repeated_native_decoding() {
-    let Ok(path) = std::env::var("INSTA360_RS_PREVIEW_SAMPLE") else {
-        return;
-    };
-    let sequence = RecordingSequence::single(InputSet::new(vec![path.into()]).unwrap()).unwrap();
-    let mut actual = PairedPreviewReader::new(&sequence, PreviewAcceleration::Auto).unwrap();
-    let mut reference = PairedPreviewReader::new(&sequence, PreviewAcceleration::Auto).unwrap();
-    let start = std::env::var("INSTA360_RS_PREVIEW_SAMPLE_START")
-        .map(|value| Duration::from_secs_f64(value.parse().expect("sample start must be seconds")))
-        .unwrap_or(Duration::ZERO);
-    let selected = actual
-        .seek_pair(start, cancel())
-        .unwrap()
-        .expect("sample must include its configured start");
-    let expected = reference
-        .seek_pair(start, cancel())
-        .unwrap()
-        .expect("reference sample must include its configured start");
-    assert_same_selected_pair(&selected, &expected);
-    for advance in [1, 4, 2, 8] {
-        let selection = PreviewSelection {
-            advance: std::num::NonZeroU32::new(advance).unwrap(),
-            not_before: None,
-        };
-        actual.prefetch_next(cancel()).unwrap();
-        let expected = repeated_next_selection(&mut reference, selection);
-        let selected = actual.next_selected_pair(selection, cancel()).unwrap();
-        assert_eq!(selected.is_some(), expected.is_some());
-        if let (Some(selected), Some(expected)) = (selected, expected) {
-            assert_same_selected_pair(&selected, &expected);
-        }
-    }
-    assert_eq!(
-        actual.decode_stats().validated_pairs,
-        reference.decode_stats().materialized_pairs
-    );
-    assert!(
-        actual.decode_stats().hardware_transfer_attempts
-            <= 2 * (actual.decode_stats().materialized_pairs
-                + actual.decode_stats().speculative_pairs)
-    );
-    println!(
-        "Native selection at {start:?}: selected={:?}, repeated={:?}",
-        actual.decode_stats(),
-        reference.decode_stats()
-    );
 }

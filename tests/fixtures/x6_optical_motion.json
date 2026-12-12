@@ -1,0 +1,175 @@
+{
+  "method": "Each nonoverlapping three-frame sample uses forward/backward optical flow on both decoded fisheyes, inversion of their recorded V6 lens models and crop, and a robust joint rotation fit in projector coordinates. Every other sample is held out from the gyro-axis search. The subset below includes all six optical component extrema among held-out rotations and regularly spaced held-out samples. Vertical direction is the intersection of vertical-edge planes from both images of frame zero, oriented from the floor towards the ceiling.",
+  "first_frame_up": [
+    0.26048109,
+    0.02054982,
+    -0.96526023
+  ],
+  "observations": [
+    {
+      "frames": [
+        8,
+        11
+      ],
+      "optical_rotation_rad": [
+        -0.01077717,
+        -0.02260332,
+        -0.00227169
+      ]
+    },
+    {
+      "frames": [
+        98,
+        101
+      ],
+      "optical_rotation_rad": [
+        0.01811982,
+        0.03040496,
+        -0.00717074
+      ]
+    },
+    {
+      "frames": [
+        108,
+        111
+      ],
+      "optical_rotation_rad": [
+        0.01620215,
+        -0.03499323,
+        0.02173086
+      ]
+    },
+    {
+      "frames": [
+        208,
+        211
+      ],
+      "optical_rotation_rad": [
+        0.00211363,
+        -0.03026428,
+        -0.00247248
+      ]
+    },
+    {
+      "frames": [
+        218,
+        221
+      ],
+      "optical_rotation_rad": [
+        0.00012666,
+        -0.06010584,
+        -0.00171516
+      ]
+    },
+    {
+      "frames": [
+        238,
+        241
+      ],
+      "optical_rotation_rad": [
+        -0.01560792,
+        -0.04598404,
+        0.00858906
+      ]
+    },
+    {
+      "frames": [
+        278,
+        281
+      ],
+      "optical_rotation_rad": [
+        0.00741337,
+        0.06926423,
+        0.00814279
+      ]
+    },
+    {
+      "frames": [
+        308,
+        311
+      ],
+      "optical_rotation_rad": [
+        -0.01226255,
+        -0.02097954,
+        -0.00753085
+      ]
+    }
+  ],
+  "vertical_edges_top_to_bottom": {
+    "coordinates": "pixel centers on 720 \u00d7 720 versions of the two physical fisheyes in frame zero",
+    "physical_lens_0": [
+      [
+        [
+          447,
+          271
+        ],
+        [
+          441,
+          369
+        ]
+      ],
+      [
+        [
+          434,
+          238
+        ],
+        [
+          433,
+          355
+        ]
+      ],
+      [
+        [
+          242,
+          269
+        ],
+        [
+          247,
+          358
+        ]
+      ],
+      [
+        [
+          166,
+          200
+        ],
+        [
+          169,
+          383
+        ]
+      ]
+    ],
+    "physical_lens_1": [
+      [
+        [
+          502,
+          336
+        ],
+        [
+          518,
+          500
+        ]
+      ],
+      [
+        [
+          580,
+          287
+        ],
+        [
+          594,
+          539
+        ]
+      ],
+      [
+        [
+          370,
+          421
+        ],
+        [
+          366,
+          451
+        ]
+      ]
+    ]
+  }
+}

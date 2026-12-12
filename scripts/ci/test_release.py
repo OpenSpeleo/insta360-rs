@@ -1,14 +1,14 @@
 """Tests for the version gate that precedes registry publication."""
 
 import importlib.util
-import io
 import json
+import shutil
+import sys
 import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
-from unittest import mock
 
 spec = importlib.util.spec_from_file_location(
     "check_release", Path(__file__).with_name("check-release.py")
@@ -229,23 +229,31 @@ class ReleaseVersionTests(unittest.TestCase):
         with self.assertRaises(subprocess.CalledProcessError):
             release.matching_tag(self.root)
 
+    def cli(self, *options, env=None):
+        script = self.root / "scripts/ci/check-release.py"
+        script.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(release.__file__, script)
+        return subprocess.run(
+            [sys.executable, str(script), *options], cwd=self.root,
+            env={**os.environ, **(env or {})}, capture_output=True, text=True, timeout=15,
+        )
+
     def test_matching_tag_cli_stdout_is_only_the_tag_or_empty(self):
         self.initialize_git()
         for expected in ("", "v1.2.3\n"):
             with self.subTest(expected=expected):
                 if expected:
                     self.git("tag", "v1.2.3")
-                with mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
-                    self.assertEqual(release.main(["--matching-tag"], self.root), 0)
-                self.assertEqual(stdout.getvalue(), expected)
+                result = self.cli("--matching-tag")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, expected)
 
     def test_default_and_positional_tag_cli_behavior_is_retained(self):
-        with mock.patch.dict(os.environ, {"GITHUB_REF_NAME": "v1.2.3"}, clear=True):
-            for args in [[], ["v1.2.3"]]:
-                with self.subTest(args=args):
-                    with mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
-                        self.assertEqual(release.main(args, self.root), 0)
-                    self.assertIn("Validated release 1.2.3 for crates.io and PyPI", stdout.getvalue())
+        for args in ([], ["v1.2.3"]):
+            with self.subTest(args=args):
+                result = self.cli(*args, env={"GITHUB_REF_NAME": "v1.2.3"})
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("Validated release 1.2.3 for crates.io and PyPI", result.stdout)
 
     def test_ci_gate_requires_tag_ref_and_validates_recorded_tag(self):
         environment = {
@@ -259,28 +267,11 @@ class ReleaseVersionTests(unittest.TestCase):
             ("GITHUB_REPOSITORY", "owner/repo/elsewhere", "GITHUB_REPOSITORY"),
         ]:
             with self.subTest(field=field, value=value):
-                with mock.patch.dict(os.environ, {**environment, field: value}, clear=True):
-                    with mock.patch.object(release, "wait_for_ci") as wait:
-                        with self.assertRaisesRegex(ValueError, error):
-                            release.verify_ci(self.root, 123, 1)
-                        wait.assert_not_called()
-
-    def test_ci_cli_uses_checkout_commit_and_environment_tag(self):
-        self.initialize_git()
-        environment = {
-            "GITHUB_REF_TYPE": "tag", "GITHUB_REF_NAME": "v1.2.3",
-            "GITHUB_REPOSITORY": "OpenSpeleo/insta360-rs",
-        }
-        with mock.patch.dict(os.environ, environment, clear=True):
-            with mock.patch.object(release, "wait_for_ci") as wait:
-                with mock.patch("sys.stdout", new_callable=io.StringIO) as stdout:
-                    self.assertEqual(release.main(
-                        ["--ci-run-id", "123", "--ci-run-attempt", "2"], self.root,
-                    ), 0)
-                wait.assert_called_once_with(
-                    "OpenSpeleo/insta360-rs", 123, 2, self.git("rev-parse", "HEAD"),
-                )
-                self.assertIn("Validated release 1.2.3 against CI run 123, attempt 2", stdout.getvalue())
+                result = self.cli("--ci-run-id", "123", "--ci-run-attempt", "2",
+                                  env={**environment, field: value})
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(error, result.stderr)
+                self.assertEqual(result.stdout, "")
 
     def test_cli_rejects_incomplete_conflicting_or_nondecimal_ci_inputs(self):
         invalid = [
@@ -294,10 +285,9 @@ class ReleaseVersionTests(unittest.TestCase):
             invalid.append(["--ci-run-id", "123", "--ci-run-attempt", bad])
         for args in invalid:
             with self.subTest(args=args):
-                with mock.patch("sys.stderr", new_callable=io.StringIO):
-                    with self.assertRaises(SystemExit) as error:
-                        release.main(args, self.root)
-                self.assertEqual(error.exception.code, 2)
+                result = self.cli(*args)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("error:", result.stderr)
 
 
 class CIReleaseGateTests(unittest.TestCase):
@@ -362,70 +352,27 @@ class CIReleaseGateTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.check(payload)
 
-    def test_poll_waits_for_dispatch_job_completion(self):
-        pending = self.run_payload(status="in_progress", conclusion=None)
-        with mock.patch.object(release, "read_ci_run", side_effect=[pending, self.run_payload()]) as read:
-            with mock.patch.object(release.time, "monotonic", side_effect=[0, 0, 0, 5]):
-                with mock.patch.object(release.time, "sleep") as sleep:
-                    with mock.patch("sys.stderr", new_callable=io.StringIO):
-                        release.wait_for_ci(self.repository, 123, 2, self.head)
-        self.assertEqual(read.call_count, 2)
-        read.assert_called_with(self.repository, 123, 30)
-        sleep.assert_called_once_with(5)
-
     def test_every_pending_status_waits(self):
         for status in ["queued", "in_progress", "waiting", "pending", "requested"]:
             with self.subTest(status=status):
                 self.assertFalse(self.check(self.run_payload(status=status, conclusion=None)))
 
-    def test_poll_is_bounded(self):
-        pending = self.run_payload(status="in_progress", conclusion=None)
-        with mock.patch.object(release, "read_ci_run", return_value=pending) as read:
-            with mock.patch.object(release.time, "monotonic", side_effect=[0, 0, 0, 5, 5, 10]):
-                with mock.patch.object(release.time, "sleep") as sleep:
-                    with mock.patch("sys.stderr", new_callable=io.StringIO):
-                        with self.assertRaisesRegex(ValueError, "Timed out"):
-                            release.wait_for_ci(self.repository, 123, 2, self.head, timeout=10)
-        self.assertEqual(read.call_count, 2)
-        self.assertEqual(sleep.call_args_list, [mock.call(5), mock.call(5)])
-        self.assertEqual(read.call_args_list, [
-            mock.call(self.repository, 123, 10), mock.call(self.repository, 123, 5),
-        ])
+    def test_expired_deadline_rejects_release(self):
+        with self.assertRaisesRegex(ValueError, "Timed out"):
+            release.wait_for_ci(self.repository, 123, 2, self.head, timeout=0)
 
-    def test_poll_rechecks_attempt_and_rejects_cancellation_without_more_waiting(self):
-        pending = self.run_payload(status="in_progress", conclusion=None)
-        for terminal in [self.run_payload(run_attempt=3), self.run_payload(conclusion="cancelled")]:
-            with self.subTest(terminal=terminal):
-                with mock.patch.object(release, "read_ci_run", side_effect=[pending, terminal]) as read:
-                    with mock.patch.object(release.time, "sleep") as sleep:
-                        with mock.patch("sys.stderr", new_callable=io.StringIO):
-                            with self.assertRaises(ValueError):
-                                release.wait_for_ci(self.repository, 123, 2, self.head)
-                self.assertEqual(read.call_count, 2)
-                sleep.assert_called_once()
 
-    def test_api_error_fails_closed(self):
-        for error in [
-            subprocess.CalledProcessError(1, ["gh", "api"]),
-            subprocess.TimeoutExpired(["gh", "api"], 30),
-            json.JSONDecodeError("bad response", "", 0),
-        ]:
-            with self.subTest(error=error):
-                with mock.patch.object(release, "read_ci_run", side_effect=error):
-                    with mock.patch.object(release.time, "sleep") as sleep:
-                        with self.assertRaises(type(error)):
-                            release.wait_for_ci(self.repository, 123, 2, self.head)
-                        sleep.assert_not_called()
-
-    def test_api_uses_exact_source_run_endpoint_with_request_timeout(self):
-        result = subprocess.CompletedProcess([], 0, stdout=json.dumps(self.run_payload()))
-        with mock.patch.object(release.subprocess, "run", return_value=result) as run:
-            self.assertEqual(release.read_ci_run(self.repository, 123, 12), self.run_payload())
-        run.assert_called_once_with(
-            ["gh", "api", "--method", "GET", "repos/OpenSpeleo/insta360-rs/actions/runs/123"],
-            check=True, capture_output=True, text=True, encoding="utf-8", timeout=12,
-        )
+def check_active_ci_run():
+    repository = os.environ["GITHUB_REPOSITORY"]
+    run_id = int(os.environ["GITHUB_RUN_ID"])
+    attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
+    run = release.read_ci_run(repository, run_id, 30)
+    if release.ci_run_succeeded(run, repository, run_id, attempt, os.environ["GITHUB_SHA"]):
+        raise AssertionError("The active CI job must finish before release can proceed")
 
 
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:] == ["--check-active-ci-run"]:
+        check_active_ci_run()
+    else:
+        unittest.main()

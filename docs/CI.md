@@ -10,14 +10,17 @@ on the FFmpeg producer. The shipping library, CLI and release build, and
 numerical references can run in parallel after core tests and FFmpeg preparation
 finish. Full prek runs independently once its SDK is available.
 
-Checkouts leave Git LFS smudging disabled. Core, shipping, CLI and
-installed-wheel jobs reuse a pointer-keyed Git LFS object cache, selectively
-fetch the X4 recording and verify its size and SHA-256 against the committed
-pointer. The hydration step exports its absolute path to the tests. Each Rust
-lane explicitly runs the real-recording test binary and requires a nonzero pass
-count. Other jobs, including release packaging, use a source-only checkout. The
-camera recording is excluded from distributions.
-[Real recording and local commands](testing.md#licensed-integration-corpus).
+Checkouts disable Git LFS smudging. Core, shipping, CLI and installed-wheel
+tests fetch the X4, X5 and X6 objects into a pointer-keyed cache and verify each
+object's size and SHA-256 against its committed pointer. A changed catalog can
+reuse existing objects from the previous cache for that platform. Wheel
+producers hydrate the recordings after packaging, so source staging copies only
+the small Git pointers. Each Rust feature lane requires its named camera tests
+to pass. The wheel runner requires successful per-camera packet/decode and
+export tests, including in the Linux Python compatibility matrix. Release
+packaging and numerical-only jobs use source-only checkouts. The recordings are
+excluded from distributions.
+[Local qualification commands](testing.md#licensed-integration-corpus).
 
 After every check passes, CI fetches tags and looks for the workspace's exact
 `vMAJOR.MINOR.PATCH` version tag on the tested commit. If present, it dispatches
@@ -83,9 +86,11 @@ downstream compilation must be qualified on a hosted Windows runner.
 Prepare FFmpeg produces one SDK artifact per platform per CI run:
 `ffmpeg-linux-x86_64`, `ffmpeg-macos-arm64` and `ffmpeg-windows-x86_64`. The
 archive contains the installation prefix, headers, libraries, notices and
-verified source downloads. Each consumer downloads its platform's artifact. The
-producers retain native build trees through the existing build caching. Their
-recipe fingerprints select compatible installed prefixes when inputs change.
+verified source downloads. Before upload, every producer checks the source
+checksums and compares the archived files and library symlinks with its build.
+Each consumer downloads its platform's verified artifact. The producers retain
+native build trees through the existing build caching. Their recipe fingerprints
+select compatible installed prefixes when inputs change.
 
 Linux prepares FFmpeg in the pinned manylinux image with
 `scripts/ci/build-wheel.sh --prewarm`. Linux host jobs relocate pkg-config
@@ -152,10 +157,13 @@ requirements to test explicit disabled-feature errors.
 | Python 3.11–3.14         | Test the wheel from the Linux wheel job across the other CI interpreters                                                                                                                                    |
 | Trigger matching release | Dispatch release for the matching tag after every required suite and compatibility job succeeds                                                                                                             |
 
-The shipping suite tests the library features consumed by FrameForge. The CLI
-suite covers the additional CLI targets and feature-gated cases. Linux also
-tests extracted crates to catch missing or incorrect package contents.
-FrameForge owns qualification of its application integration and FFmpeg build.
+The shipping suite tests the library features consumed by FrameForge. It also
+builds the editable Python package and runs pytest on each platform using the
+prepared SDK. A fresh interpreter verifies that the installation can locate the
+native libraries after the build environment exits. The CLI suite covers the
+additional CLI targets and feature-gated cases. Linux also tests extracted
+crates to catch missing or incorrect package contents. FrameForge owns
+qualification of its application integration and FFmpeg build.
 
 Each ignored neural reference runs in a fresh process. MNN's process-global CPU
 worker pool retains its initial size, so running a reference alongside other
@@ -191,11 +199,17 @@ uses a fresh Python container without system FFmpeg libraries and checks import,
 both shipped AI capabilities, probing, decoding, extraction, and typing
 metadata. GPU availability is not required in that container.
 
+The shipping job exercises the macOS editable installation with free-threaded
+CPython. The wheel job independently tests the stable ABI on standard CPython.
+The read-only token for checking the active GitHub run is scoped to that
+release-gate check.
+
 The PyO3 `extension-module` feature is enabled by Maturin when building wheels.
 Plain `cargo test --manifest-path src-python/Cargo.toml` leaves that feature off
 so Rust test executables can link libpython. The resulting wheel still uses the
-Python 3.10 stable ABI. Wheel builders retain their existing Maturin release
-settings; this workflow separation does not change Rust optimization profiles.
+Python 3.10 stable ABI. The Python extension's release profile preserves the
+linker's output on macOS so the Mach-O string table stays aligned. Linux and
+Windows wheel producers explicitly strip the extension.
 
 ## Local setup and checks
 
@@ -256,7 +270,9 @@ cargo fmt --all
 The Clippy hook enters through
 [`scripts/ci/run-clippy.py`](../scripts/ci/run-clippy.py), so direct Git and
 prek invocations prepare the FFmpeg environment before Cargo. MNN is a normal
-optional Cargo dependency and needs no separate preparation. Explicit
+optional Cargo dependency and needs no separate preparation. Editable Python
+builds and Clippy share
+[the FFmpeg discovery logic](../scripts/ci/ffmpeg_build_env.py). Explicit
 `FFMPEG_DIR`, pkg-config search/tool settings and explicit vcpkg selections are
 preserved, as are system libraries discoverable through pkg-config. Otherwise,
 the hook uses the existing wheel SDK recipes (`build-native-wheel.py --prewarm`

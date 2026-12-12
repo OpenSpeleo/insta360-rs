@@ -1,50 +1,37 @@
 # Real camera recordings
 
-Store shared INSV samples here using camera names:
-
-```text
-tests/fixtures/recordings/x4.insv
-tests/fixtures/recordings/x5.insv
-tests/fixtures/recordings/x6.insv
-```
-
-Use a descriptive suffix for additional samples, such as `x5-underwater.insv`.
-For recordings with paired files or chapters, retain all required files and use
-their original filenames with the camera name as a prefix if needed. Record the
-original filenames in the sample description.
-
-INSV files in this directory use Git LFS. Install Git LFS, then run once per
-checkout:
+The [corpus catalog](../recordings.json) lists the original recordings used by
+the SDK and FrameForge. After installing Git LFS, run the following command from
+the SDK root to fetch the recordings and verify their sizes and hashes.
 
 ```sh
-git lfs install --local
-git lfs pull --include='tests/fixtures/recordings/*.insv,tests/fixtures/recordings/*.INSV'
+python3 scripts/ci/hydrate-lfs.py
 ```
 
-After copying a recording here, add and verify it before committing:
+## Register a recording
 
-```sh
-git add tests/fixtures/recordings/x4.insv
-git lfs status
-git lfs ls-files
-```
+Add the LFS file and one entry in the [corpus catalog](../recordings.json). Use
+a unique lowercase ID, with hyphens between words. Its filename is
+`insta360-<id>.insv`, for example `insta360-x5-underwater.insv` for a second X5
+sample named `x5-underwater`. The verified directory serves every test. A
+specific file can also be selected with `INSTA360_RS_<ID>_SAMPLE` using
+uppercase and underscores. Core, media, CLI, installed bindings and FrameForge
+iterate the same entries. Git LFS object IDs and sizes come from the committed
+pointers.
 
-Commit the LFS pointer with the sample description. `git push` uploads the
-recording through the LFS pre-push hook. Keep local LFS objects cached for
-reuse. For a source-only clone, use
-`GIT_LFS_SKIP_SMUDGE=1 git clone <repository-url>`; fetch recordings later with
-the `git lfs pull` command above.
+When publishing a new recording from a checkout without a Git LFS pre-push hook,
+run `git lfs push origin HEAD` before pushing the SDK commit. CI fetches the
+original bytes from the SDK remote.
 
-For each sample, document its source, redistribution permission or license,
-camera model and firmware, recording mode, resolution/frame rate, bit depth,
-environment, housing/accessories, original filenames, SHA-256, and intended test
-coverage. Mark unknown details explicitly. Add only recordings permitted for
-redistribution.
-
-Recordings are excluded from published Rust and Python packages. Adding one does
-not automatically enable real-media tests or qualify its camera/mode. See
-[the testing strategy](../../../docs/testing.md#licensed-integration-corpus) for
-the existing environment variables and recording-specific expectations.
+Record independent packet, trailer, native pixel and optical observations in the
+entry. The SDK and FrameForge sections describe their distinct output contracts.
+Register a physical-reference test when the camera introduces a new sensor or
+optical convention. Document the source, original filename, redistribution
+permission, recording mode, environment and accessories. Mark unknown details
+explicitly. Add only recordings permitted for redistribution. Verify the staged
+object with `git lfs status` and commit the pointer with its catalog entry.
+Published packages exclude the recordings.
+[Qualification commands](../../../docs/testing.md#licensed-integration-corpus).
 
 ## Insta360 X4 dual-lens video
 
@@ -75,3 +62,37 @@ The recording also qualifies rolling shutter correction in the observed
 dual-track sensor mode. Held-out feature rays from each physical lens test the
 scan direction and timing against opposite-direction and shifted-time
 alternatives. [Motion and readout evidence](../../../docs/stabilization.md).
+
+## Insta360 X5 dual-lens video
+
+`insta360-x5.insv` is the supplied original `VID_20181001_190305_00_005.insv`.
+Firmware is `v1.13.21_build1`. File size is 85,381,451 bytes. SHA-256 is
+`6f70cfff94c4a3eac8075aa8c8d242e371a1602732a23e6788792cae39deee49`. The recorded
+optical state selects the X5 Pro underwater setup. Physical mounting and
+redistribution terms are undocumented.
+
+Both 3840×3840 full-range BT.709 HEVC streams contain 86 eight-bit frames at
+30000/1001 fps. There are 131 stereo AAC packets at 48 kHz and one four-byte
+`tmcd` packet. The ordinary boxed V3 trailer starts at byte 74,934,492. Its ten
+active records include 3,744 compact gyro samples and 112 primary exposure rows.
+
+## Insta360 X6 dual-lens video
+
+`insta360-x6.insv` is a byte-for-byte copy of the locally supplied
+`VID_20261101_141944_00_001.insv`. The camera reports firmware `v1.2.36`. The
+capture environment, housing, accessories and redistribution terms are
+undocumented. File size is 136,210,670 bytes. SHA-256 is
+`c60c610d214dc728ea0206a190b0bf6c94bd2302e403fe7750ebae99d620c572`.
+
+Each 1920×1920 lens track contains 324 frames of 10-bit HEVC at 30000/1001 fps.
+The 10.81-second recording also contains 506 AAC packets. Use this original to
+check packet preservation and the boxed V3 trailer boundary. Its `inst` box
+contains ten zero bytes before the indexed ExtraInfo region. The parser uses the
+terminal size to locate the directory origin and validates the prefix against
+the enclosing box. Lossless unpack preserves the whole box, including its header
+and padding. The twelve active records include 11,881 gyro rows, two channels of
+324 exposure samples each, and an indexed, zero-length anchor record. Global
+stabilization uses the measured raw IMU orientation. Both lenses have
+frame-level exposure timestamps. Rolling-shutter correction requires additional
+per-lens timing evidence.
+[Motion qualification](../../../docs/stabilization.md).

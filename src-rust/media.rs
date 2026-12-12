@@ -338,15 +338,56 @@ mod tests {
     }
 
     #[test]
-    fn dropping_running_job_requests_cancellation() {
-        let job = spawn_export(|context| {
-            while context.check_cancelled().is_ok() {
-                std::thread::yield_now();
+    #[ignore = "requires the hydrated Git LFS recording corpus"]
+    fn lfs_dropping_an_active_export_removes_its_published_images() {
+        use crossbeam_channel::RecvTimeoutError;
+        crate::recording_corpus::for_each_recording(|recording| {
+            let directory = tempfile::tempdir().unwrap();
+            let inputs = InputSet::discover(recording.path()).unwrap();
+            let start = recording.sdk["movie"]["start_us"].as_u64().unwrap();
+            let exporter = Exporter::new(
+                inputs,
+                StitchConfig {
+                    backend: crate::ProcessingBackend::Cpu,
+                    stabilization: crate::Stabilization::Off,
+                    projection: Some(EquirectangularProjection {
+                        width: 128,
+                        height: 64,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let job = exporter.export_frames(
+                directory.path(),
+                FrameSelection::Timestamps(
+                    (start..start + 10_000).map(Duration::from_micros).collect(),
+                ),
+                ImageExportOptions::default(),
+            );
+            let events = job.events.clone();
+            let cancelled = Arc::clone(&job.cancel);
+            let timeout = Duration::from_secs(30);
+            loop {
+                let event = events
+                    .recv_timeout(timeout)
+                    .expect("waiting for a published image");
+                if matches!(event, ExportEvent::Progress(progress) if progress.completed > 0) {
+                    break;
+                }
             }
-            Err(crate::Error::Cancelled)
+            assert!(directory.path().read_dir().unwrap().next().is_some());
+            drop(job);
+            assert!(cancelled.load(Ordering::Acquire));
+            // The worker owns the last sender until its export attempt unwinds.
+            loop {
+                match events.recv_timeout(timeout) {
+                    Ok(_) => continue,
+                    Err(RecvTimeoutError::Disconnected) => break,
+                    Err(RecvTimeoutError::Timeout) => panic!("dropped export did not finish"),
+                }
+            }
+            assert!(directory.path().read_dir().unwrap().next().is_none());
         });
-        let cancel = Arc::clone(&job.cancel);
-        drop(job);
-        assert!(cancel.load(Ordering::Acquire));
     }
 }

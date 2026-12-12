@@ -15,9 +15,9 @@ The layout was reconstructed from three agreeing sources:
 - `Insta360Lens::InstrinsicParams` symbols name `fx`, `fy`, `center`, `xi`,
   `coeffs`, `len_type`, and `model_type`. The vendor model enum identifies V3
   and V6 as radtan omni models 3 and 6.
-- `VID_20181001_225939_00_002.insv` contains valid V1/V2/V3/V6 strings with
-  exactly 16, 34, 40, and 56 underscore-delimited fields including the leading
-  lens count.
+- The [X4 and X5 corpus recordings](../tests/fixtures/recordings/README.md)
+  carry V1/V2/V3/V6 strings with exactly 16, 34, 40, and 56 underscore-delimited
+  fields including the leading lens count.
 
 The decoded two-lens layouts are:
 
@@ -295,10 +295,11 @@ Independent QR focal goldens with unequal source mirror parameters, supplier
 selection, encoded idempotence, provenance assertions and CPU/GPU mask parity
 cover this implementation. No physical X4 Air housing recording is qualified.
 
-## Supplied sample
+## X5 Dive Case Pro recording
 
-Both current and original offsets in the supplied X5 recording are lens type
-113, while metadata tag 68 records state 10: Dive Case Pro underwater. Automatic
+Both current and original offsets in the
+[X5 corpus recording](../tests/fixtures/recordings/README.md) contain lens
+type 113. Metadata tag 68 records state 10, Dive Case Pro underwater. Automatic
 selection now converts this to type 119. Mapping it to type 117 was a bug:
 standard Invisible Dive Case and Pro are different revisions. Optional embedded
 profile names alone cannot establish the selected revision. A caller can

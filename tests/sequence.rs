@@ -455,12 +455,12 @@ fn hdr_originals_with_interleaved_preview_indices_are_available_chapters() {
     for total in [0, 4] {
         let dir = tempfile::tempdir().unwrap();
         let originals = [
-            dir.path().join("VID_20260823_123154_00_003.insv"),
-            dir.path().join("VID_20260823_123154_00_004.insv"),
+            dir.path().join("VID_20260101_120000_00_003.insv"),
+            dir.path().join("VID_20260101_120000_00_004.insv"),
         ];
         let proxies = [
-            dir.path().join("LRV_20260823_123154_01_003.lrv"),
-            dir.path().join("LRV_20260823_123154_01_004.lrv"),
+            dir.path().join("LRV_20260101_120000_01_003.lrv"),
+            dir.path().join("LRV_20260101_120000_01_004.lrv"),
         ];
         for (position, (original, proxy)) in originals.iter().zip(&proxies).enumerate() {
             let index = position as u32 * 2;

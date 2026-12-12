@@ -87,17 +87,17 @@ source 113 lookup matches the recorded bare coefficients. There is no
 metadata-descriptor override in that path.
 
 The standard X5 recording metadata fixture
-[`x5-standard-underwater-20260823.json`](../tests/fixtures/x5-standard-underwater-20260823.json)
+[`x5-standard-underwater.json`](../tests/fixtures/x5-standard-underwater.json)
 retains the exact V6 calibration, relevant original profile bytes, sensor crop,
-source identity and sparse physical-rim annotations at 231.014117 seconds. Its
-embedded `InvisibleDiveWater` polynomial evaluates to 2.92759078 at 90°, whereas
-native 117 evaluates to 2.86583292. Using the descriptor moved the projected
-boundary outward enough to include visible housing. With the native curve,
-source pixel (650, 2500) changes from full support to zero in both 2880-square
-lens masks; independently selected scene points remain supported. The regression
-also checks a 65-decimal independent reference fit, preservation of measured
-residual distortion/extrinsics and sphere coverage. Sparse source annotations do
-not certify the entire contour or equivalence to Studio export.
+and sparse annotated physical-rim and scene points. Its embedded
+`InvisibleDiveWater` polynomial evaluates to 2.92759078 at 90°, whereas native
+117 evaluates to 2.86583292. Using the descriptor moved the projected boundary
+outward enough to include visible housing. With the native curve, source pixel
+(650, 2500) changes from full support to zero in both 2880-square lens masks;
+independently selected scene points remain supported. The regression also checks
+a 65-decimal independent reference fit, preservation of measured residual
+distortion/extrinsics and sphere coverage. Sparse source annotations do not
+certify the entire contour or equivalence to Studio export.
 
 Standard housing Objective-C defaults provide full FOV 190/200 and blend 186.
 For Pro, the inspected iOS template pipeline initializes overlap to 10 degrees;

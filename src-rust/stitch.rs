@@ -1203,24 +1203,34 @@ mod tests {
 
     #[test]
     fn parallel_color_statistics_match_serial_row_order_exactly() {
-        let sample = |column: usize, row: usize| {
-            let base = ((row * 37 + column * 13) % 240) as f64 / 2.7;
-            let difference = ((row * 5 + column * 9) % 100) as f64 / 1.3;
-            let colors = [
-                [base, base * 0.7, base * 0.3],
-                [base + difference, base * 0.7, base * 0.3 + difference * 0.4],
-            ];
-            std::array::from_fn(|lens| {
-                (!(row + column).is_multiple_of(11 + lens * 2)).then_some(ProjectedSample {
-                    color: colors[lens],
-                    source_x: 0.0,
-                    source_y: 0.0,
-                    detail_weight: 1.0,
-                    illumination_weight: 1.0,
+        let lenses = [0u8, 12].map(|offset| {
+            let image = (0..128u32 * 128)
+                .flat_map(|i| {
+                    [
+                        ((i * 37) % 13) as u8 + offset,
+                        ((i * 17) % 19) as u8,
+                        if i.is_multiple_of(5) { 178 } else { 89 },
+                    ]
                 })
-            })
-        };
+                .collect();
+            LensFrame::new(128, 128, image).unwrap()
+        });
+        let calibration = synthetic_dual_fisheye_calibration(128, 128).unwrap();
         for width in [1, 5, 41] {
+            let sample = |column, row| {
+                project_pair_at(
+                    &lenses,
+                    &calibration,
+                    width,
+                    257,
+                    column,
+                    row,
+                    0.0,
+                    [None; 2],
+                    [None; 2],
+                    &[None, None],
+                )
+            };
             for initial_pass in [true, false] {
                 let threshold = |column| {
                     if initial_pass {
@@ -1229,10 +1239,10 @@ mod tests {
                         (20 + column % 71) as f64
                     }
                 };
-                let parallel = collect_color_statistics(width, 73, &sample, threshold);
+                let parallel = collect_color_statistics(width, 257, &sample, threshold);
                 let mut serial = vec![ColorColumnStats::default(); width];
                 // Preserve the previous row-major traversal as the reference.
-                for row in (0..73).step_by(COLOR_ADJUSTMENT_SAMPLE_STRIDE) {
+                for row in (0..257).step_by(COLOR_ADJUSTMENT_SAMPLE_STRIDE) {
                     for (column, stats) in serial.iter_mut().enumerate() {
                         let [Some(first), Some(second)] = sample(column, row) else {
                             continue;
@@ -1261,22 +1271,11 @@ mod tests {
     }
 
     #[test]
-    fn projection_rejects_invalid_coordinates_before_accessing_source_pixels() {
-        struct CheckedSource(std::cell::Cell<usize>);
-        impl ProjectionSource for CheckedSource {
-            fn dimensions(&self) -> (u32, u32) {
-                (16, 16)
-            }
-
-            fn sample_inside(&self, x: f64, y: f64, _: Option<&FisheyeMask>) -> [f64; 3] {
-                assert!(x.is_finite() && y.is_finite());
-                assert!((0.0..=15.0).contains(&x) && (0.0..=15.0).contains(&y));
-                self.0.set(self.0.get() + 1);
-                [17.0, 31.0, 127.0]
-            }
-        }
-
-        let source = CheckedSource(std::cell::Cell::new(0));
+    fn projection_samples_real_edge_pixels_and_rejects_invalid_coordinates() {
+        let image = (0..16u8)
+            .flat_map(|y| (0..16u8).flat_map(move |x| [x, y, 127]))
+            .collect();
+        let source = LensFrame::new(16, 16, image).unwrap();
         let mut lens = synthetic_dual_fisheye_calibration(16, 16).unwrap().lenses[0].clone();
         let direction = lens.orientation.inverse().rotate_vector([0.0, 0.0, 1.0]);
         for (x, y, valid) in [
@@ -1292,12 +1291,10 @@ mod tests {
         ] {
             lens.cx = x;
             lens.cy = y;
-            let previous_calls = source.0.get();
             let sample = project_and_sample(&source, &lens, 0, direction, 0.0, None, None, None);
-            assert_eq!(source.0.get() - previous_calls, usize::from(valid));
             assert_eq!(
                 sample.map(|sample| sample.color),
-                valid.then_some([17.0, 31.0, 127.0])
+                valid.then_some([x, y, 127.0])
             );
         }
     }

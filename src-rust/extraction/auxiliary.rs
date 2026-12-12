@@ -1,7 +1,8 @@
-//! Auxiliary records in X4 indexed ExtraInfo. Offsets in this description
+//! Auxiliary records in indexed ExtraInfo. Offsets in this description
 //! are relative to the indicated raw record; no image plane is transcoded.
 
 use super::{Extractor, Record};
+use crate::profile::recordings::{AuxiliaryLayout, RowClock};
 use crate::{error::io_error, Error, Result};
 use serde_json::{json, Value};
 use std::fs::File;
@@ -20,9 +21,10 @@ fn invalid(message: &str) -> Error {
     Error::InvalidMedia(message.into())
 }
 
-impl Extractor<'_> {
-    pub(super) fn x4_details(
+impl Extractor<'_, '_> {
+    pub(super) fn auxiliary_details(
         &mut self,
+        layout: AuxiliaryLayout,
         index: usize,
         record: &Record,
         records: &[Record],
@@ -34,7 +36,7 @@ impl Extractor<'_> {
                 let height = word(&header, 20);
                 if word(&header, 0) != 1
                     || word(&header, 8) != 1
-                    || word(&header, 12) != 0
+                    || !layout.thumbnail_variants.contains(&word(&header, 12))
                     || header[24..].iter().any(|b| *b != 0)
                 {
                     return Ok(None);
@@ -47,7 +49,7 @@ impl Extractor<'_> {
                     || !height.is_multiple_of(2)
                     || record.size - 40 != pixels.saturating_add(pixels / 2)
                 {
-                    return Err(invalid("inconsistent X4 thumbnail dimensions or length"));
+                    return Err(invalid("inconsistent thumbnail dimensions or length"));
                 }
                 Ok(Some((
                     "nv12_thumbnail",
@@ -61,7 +63,7 @@ impl Extractor<'_> {
                 let mut output = BufWriter::new(self.destination(&path)?);
                 let mut row = [0; 48];
                 for _ in 0..record.size / 48 {
-                    (self.control)(0)?;
+                    self.progress.copied(0)?;
                     input
                         .read_exact(&mut row)
                         .map_err(|e| io_error(self.input, e))?;
@@ -97,8 +99,12 @@ impl Extractor<'_> {
                 let bytes = self.read(record.offset, record.size as usize)?;
                 Ok(anchor_groups(&bytes)?.map(|groups| ("anchors", json!({ "groups": groups }))))
             }
-            (11, 0) if record.size > 0 && record.size.is_multiple_of(258) => {
-                let count = record.size / 258;
+            (11, 0) if record.size > 0 => {
+                let stride = layout.simulation_stride as u64;
+                if !record.size.is_multiple_of(stride) {
+                    return Ok(None);
+                }
+                let count = record.size / stride;
                 // Qualify the observed simulation-row layout against its matching
                 // AAA clock. A coincidental record length isn't sufficient.
                 let Some(aaa) = records
@@ -110,22 +116,42 @@ impl Extractor<'_> {
                 let mut analysis_rows = record_reader(self.input, aaa)?;
                 let mut simulation_rows = record_reader(self.input, record)?;
                 let mut sample = [0; 48];
-                let mut simulation = [0; 258];
-                for _ in 0..count {
-                    (self.control)(0)?;
+                let mut simulation = vec![0; stride as usize];
+                let mut first_counter = None;
+                for index in 0..count {
+                    self.progress.copied(0)?;
                     analysis_rows
                         .read_exact(&mut sample)
                         .map_err(|e| io_error(self.input, e))?;
                     simulation_rows
                         .read_exact(&mut simulation)
                         .map_err(|e| io_error(self.input, e))?;
-                    if sample[..4] != simulation[..4] {
+                    if let RowClock::CounterAt(offset) = layout.simulation_clock {
+                        // This X6 profile carries consecutive row numbers
+                        // instead of the X4/X5 leading AAA timestamp.
+                        let counter = u64::from(word(&simulation, offset));
+                        if counter != *first_counter.get_or_insert(counter) + index {
+                            return Ok(None);
+                        }
+                    } else if sample[..4] != simulation[..4] {
                         return Ok(None);
                     }
                 }
+                if let (Some(first), RowClock::CounterAt(offset)) =
+                    (first_counter, layout.simulation_clock)
+                {
+                    return Ok(Some((
+                        "aaa_simulation",
+                        json!({
+                            "stride":stride,"sample_count":count,"counter_offset":offset,
+                            "counter_encoding":"u32le","first_counter":first,
+                            "opaque_bytes_per_sample":stride-4
+                        }),
+                    )));
+                }
                 Ok(Some((
                     "aaa_simulation",
-                    json!({"stride":258,"sample_count":count,"timestamp_offset":0,"timestamp_encoding":"u32le","opaque_bytes_per_sample":254}),
+                    json!({"stride":stride,"sample_count":count,"timestamp_offset":0,"timestamp_encoding":"u32le","opaque_bytes_per_sample":stride-4}),
                 )))
             }
             (22, 0) if record.size >= 36 => {
@@ -135,13 +161,13 @@ impl Extractor<'_> {
                     return Ok(None);
                 }
                 if u64::from(word(&header, 4)) != record.size {
-                    return Err(invalid("inconsistent X4 shell record length"));
+                    return Err(invalid("inconsistent shell record length"));
                 }
                 let mut offset = 36;
                 let mut frames = Vec::new();
                 while offset < record.size && frames.len() < 4 {
                     if record.size - offset < 28 {
-                        return Err(invalid("truncated X4 shell image header"));
+                        return Err(invalid("truncated shell image header"));
                     }
                     let image_header = self.read(record.offset + offset, 28)?;
                     let width = word(&image_header, 0);
@@ -170,8 +196,79 @@ impl Extractor<'_> {
                     json!({"declared_images":declared,"images":frames}),
                 )))
             }
+            (27 | 28, 0) => self.isp_blocks(layout, record),
+            (29, 0) if layout.ae_flicker && record.size > 0 && record.size.is_multiple_of(9) => {
+                let mut input = record_reader(self.input, record)?;
+                let mut row = [0; 9];
+                let mut first = None;
+                let mut last = None;
+                let mut nonzero = 0_u64;
+                for _ in 0..record.size / 9 {
+                    self.progress.copied(0)?;
+                    input
+                        .read_exact(&mut row)
+                        .map_err(|e| io_error(self.input, e))?;
+                    let timestamp =
+                        u64::from_le_bytes(row[..8].try_into().expect("eight-byte timestamp"));
+                    if last.is_some_and(|previous| timestamp <= previous) {
+                        return Ok(None);
+                    }
+                    first.get_or_insert(timestamp);
+                    last = Some(timestamp);
+                    nonzero += u64::from(row[8] != 0);
+                }
+                Ok(Some((
+                    "ae_flicker",
+                    json!({
+                        "sample_count":record.size/9,"stride":9,"timestamp_offset":0,
+                        "timestamp_encoding":"u64le","timestamp_unit":"microseconds",
+                        "state_offset":8,"first_timestamp":first,"last_timestamp":last,"nonzero_samples":nonzero
+                    }),
+                )))
+            }
             _ => Ok(None),
         }
+    }
+
+    fn isp_blocks(
+        &mut self,
+        layout: AuxiliaryLayout,
+        record: &Record,
+    ) -> Result<Option<(&'static str, Value)>> {
+        // Unaligned fields and lengths measured across the original blocks.
+        // The ISP coefficient tables following these headers are proprietary.
+        let Some(spec) = layout.isp.iter().find(|spec| spec.record == record.id) else {
+            return Ok(None);
+        };
+        let (kind, stride, variant) = (spec.kind, spec.stride, spec.variant);
+        if record.size == 0
+            || !record.size.is_multiple_of(stride)
+            || (kind == 1 && record.size != stride)
+        {
+            return Ok(None);
+        }
+        let count = record.size / stride;
+        for i in 0..count {
+            self.progress.copied(0)?;
+            let header = self.read(record.offset + i * stride, 11)?;
+            if header[0] != kind
+                || u64::from(u16::from_le_bytes([header[1], header[2]])) != stride
+                || word(&header, 7) != variant
+            {
+                return Ok(None);
+            }
+        }
+        Ok(Some((
+            if record.id == 27 {
+                "dynamic_isp"
+            } else {
+                "static_isp"
+            },
+            json!({
+                "kind":kind,"block_count":count,"block_size":stride,
+                "header_size":11,"word_offset":3,"variant":variant,"opaque_bytes_per_block":stride-11
+            }),
+        )))
     }
 }
 
@@ -188,7 +285,7 @@ fn anchor_groups(bytes: &[u8]) -> Result<Option<Vec<Value>>> {
     while !rest.is_empty() {
         let header = rest
             .get(..5)
-            .ok_or_else(|| invalid("truncated X4 anchor header"))?;
+            .ok_or_else(|| invalid("truncated anchor header"))?;
         let kind = header[0];
         let count = word(header, 1);
         let stride = match kind {
@@ -197,10 +294,10 @@ fn anchor_groups(bytes: &[u8]) -> Result<Option<Vec<Value>>> {
             _ => return Ok(None),
         };
         let length = usize::try_from(u64::from(count) * stride as u64)
-            .map_err(|_| invalid("X4 anchor list is too large"))?;
+            .map_err(|_| invalid("anchor list is too large"))?;
         let values = rest[5..]
             .get(..length)
-            .ok_or_else(|| invalid("truncated X4 anchor timestamps"))?;
+            .ok_or_else(|| invalid("truncated anchor timestamps"))?;
         let stamps: Vec<Vec<u64>> = values
             .chunks_exact(stride)
             .map(|entry| {

@@ -266,12 +266,12 @@ boundary exactly.
 
 The final 72 bytes are:
 
-| Offset within terminal header | Size | Encoding     | Meaning                                                                                      |
-| ----------------------------: | ---: | ------------ | -------------------------------------------------------------------------------------------- |
-|                             0 |   32 | Opaque bytes | Reserved terminal data; preserve existing values                                             |
-|                            32 |    4 | `u32` LE     | ExtraInfo size `E`, including this header but excluding an optional eight-byte `inst` header |
-|                            36 |    4 | `u32` LE     | Version, equal to `3`                                                                        |
-|                            40 |   32 | ASCII        | Common terminal signature                                                                    |
+| Offset within terminal header | Size | Encoding     | Meaning                                                                                         |
+| ----------------------------: | ---: | ------------ | ----------------------------------------------------------------------------------------------- |
+|                             0 |   32 | Opaque bytes | Reserved terminal data; preserve existing values                                                |
+|                            32 |    4 | `u32` LE     | ExtraInfo size `E`, including this header and excluding the enclosing box header and any prefix |
+|                            36 |    4 | `u32` LE     | Version, equal to `3`                                                                           |
+|                            40 |   32 | ASCII        | Common terminal signature                                                                       |
 
 Both V3 layouts use the same record origin:
 
@@ -286,8 +286,11 @@ Every subtraction and addition MUST use checked arithmetic. `E` MUST be at least
 walking actual top-level media headers:
 
 - **Boxed:** a terminal `inst` box starts at `payload_start - 8`, has an
-  ordinary eight-byte header and BE size `E + 8`, and ends at EOF. The ordinary
-  size word must be able to represent that total.
+  ordinary eight-byte header and BE size `E + 8`, and ends at EOF. In the
+  observed X6 variant it starts at `payload_start - 18`, has size `E + 18` and
+  contains exactly ten zero bytes between the header and the first record.
+  Indexed offsets remain relative to `payload_start`. Archivers retain the
+  entire wrapper. Both forms require a representable explicit box size.
 - **Unboxed:** complete media boxes end exactly at `payload_start`; the bytes
   from that position to EOF are the raw ExtraInfo tail.
 
@@ -299,10 +302,14 @@ fallback that accepts their contents as an unboxed trailer. An extended-size
 `inst` variant is not defined by these formulas and MUST NOT be accepted by
 silently changing the payload origin.
 
-`TrailerInfo.offset` and `size` describe the complete actual trailer: boxed
-values are `payload_start - 8` and `E + 8`; unboxed values are `payload_start`
-and `E`. `BoxInfo` lists actual ISO-BMFF boxes, so an unboxed tail contributes
-no synthetic `inst` box.
+An `inst` box ending exactly at the declared origin can precede a bare trailer
+when it carries an independent payload. An empty payload or exactly ten zero
+bytes at that boundary match a truncated wrapper and are rejected.
+
+`TrailerInfo.offset` and `size` include the entire wrapper. For a boxed trailer
+they are `payload_start - P` and `E + P`, where `P` is eight bytes for an
+ordinary header or eighteen for the padded header. For an unboxed trailer they
+are `payload_start` and `E`. `BoxInfo` lists only actual ISO-BMFF boxes.
 
 The reserved bytes have no defined processing meaning. A new tail may zero them;
 a preserving rewrite SHOULD retain them. The ASCII signature is an identifier,
@@ -468,16 +475,16 @@ and broad purpose are defined.
 | ------ | -------------------- | ----------------------------------------------------------------------- |
 | `0x00` | Directory            | Ten-byte entries; control record, not media data                        |
 | `0x01` | Metadata             | Typed protobuf subset for format 1; legacy JSON is a separate encoding  |
-| `0x02` | Thumbnail            | X4 NV12 thumbnail in the qualified layout; otherwise raw                |
+| `0x02` | Thumbnail            | 1280×640 NV12 thumbnail in the qualified X4/X5/X6 layouts               |
 | `0x03` | Primary gyro         | Typed common or packed raw inertial samples                             |
 | `0x04` | Primary exposure     | Typed timestamp/shutter pairs                                           |
 | `0x05` | Extended thumbnail   | Opaque additional preview, including legacy 5.7K recordings             |
 | `0x06` | Frame PTS            | Typed timestamp sequence for frame-time mapping                         |
 | `0x07` | GPS                  | Opaque positioning data                                                 |
 | `0x08` | GPS reception        | Opaque satellite/signal-quality samples                                 |
-| `0x09` | AAA                  | X4 48-byte automatic exposure/ISO analysis rows                         |
-| `0x0A` | Anchors              | X4 counted lists of capture markers                                     |
-| `0x0B` | AAA simulation       | X4 timestamped rows and preserved ISP payload                           |
+| `0x09` | AAA                  | 48-byte automatic exposure/ISO analysis rows on X4/X5/X6                |
+| `0x0A` | Anchors              | Counted capture markers; X6 has a present, empty record                 |
+| `0x0B` | AAA simulation       | X4/X5 timestamped rows; X6 counted rows; opaque ISP payload             |
 | `0x0C` | Secondary exposure   | Same flat sample shape as primary exposure; second image stream         |
 | `0x0D` | Magnetic             | Opaque magnetometer samples                                             |
 | `0x0E` | Euler                | Opaque orientation samples                                              |
@@ -488,14 +495,14 @@ and broad purpose are defined.
 | `0x13` | Heart rate           | Opaque heart-rate samples                                               |
 | `0x14` | Forward direction    | Opaque chosen forward-view direction                                    |
 | `0x15` | Up view              | Opaque chosen up direction                                              |
-| `0x16` | Shell recognition    | X4 shell-recognition input images; preserve original bytes              |
+| `0x16` | Shell recognition    | Qualified X4/X5/X6 NV12 shell-recognition input images                  |
 | `0x17` | Position             | Opaque positional samples                                               |
 | `0x18` | Timelapse quaternion | Opaque timelapse orientation                                            |
 | `0x19` | Quaternion           | Opaque orientation samples                                              |
 | `0x1A` | APEI                 | Opaque processing data                                                  |
-| `0x1B` | Dynamic ISP          | Opaque dynamic image-processing parameters                              |
-| `0x1C` | Static ISP           | Opaque static image-processing parameters                               |
-| `0x1D` | AE flicker           | Opaque exposure-flicker data                                            |
+| `0x1B` | Dynamic ISP          | X6 sized ISP blocks with opaque processing parameters                   |
+| `0x1C` | Static ISP           | X5/X6 sized ISP block with opaque processing parameters                 |
+| `0x1D` | AE flicker           | X5/X6 camera-clock timestamps and recorded state bytes                  |
 | `0x1E` | Vehicle info         | Opaque vehicle-specific telemetry                                       |
 | `0x80` | Time map             | Opaque edited-to-original time mapping                                  |
 
@@ -524,10 +531,47 @@ The public
 provides an independent layout for AAA and anchors. Studio's
 `AssetUtil::ReadRaw3ASimulationData` returns the simulation record through its
 raw frame-data reader. The archive exposes the common timestamps and retains the
-simulation bytes. The X4 gate checks the recorded camera, headers, dimensions
+simulation bytes. The archive checks the qualified layout, header, dimensions
 and actual bounds. Unknown forms retain their raw payloads. See
 [X4 capture metadata](x4-metadata.md) for the protobuf descriptor and
 [stabilization](stabilization.md) for gyro and exposure samples.
+
+### X5 and X6 auxiliary records
+
+The boxed recordings extend the preceding layouts. Extraction retains every raw
+record, including zero-length anchors. It publishes a layout only after
+validating the recorded camera, format, lengths and the layout-specific checks
+below.
+
+| ID     | X5                                                                            | X6                                                                                                                                                                                                    |
+| ------ | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `0x02` | 1280×640 NV12; header word at 12 is zero.                                     | Same dimensions, stride, plane offsets and length; header word at 12 is one. Both record metadata tag 75 as YUV.                                                                                      |
+| `0x09` | 86 AAA rows with 48-byte stride.                                              | 347 AAA rows with 48-byte stride.                                                                                                                                                                     |
+| `0x0a` | Seven empty groups, as on X4.                                                 | Zero-byte payload with a live directory slot and matching footer.                                                                                                                                     |
+| `0x0b` | 86 rows of 267 bytes. Every leading u32 timestamp equals its AAA counterpart. | 347 rows of 2048 bytes. The u32 at offset 45 advances by one throughout the record (3 through 349). It is a simulation row number. The other bytes retain their original ISP-specific representation. |
+| `0x16` | Four 1664×832 NV12 images with a declared count of three.                     | Three 2048×1024 NV12 images with a declared count of three.                                                                                                                                           |
+| `0x1b` | Absent.                                                                       | 347 dynamic ISP blocks, each 1344 bytes.                                                                                                                                                              |
+| `0x1c` | One 12,793-byte static ISP block, variant 4.                                  | One 1000-byte static ISP block, variant 5.                                                                                                                                                            |
+| `0x1d` | 21 nine-byte AE flicker samples.                                              | 347 nine-byte samples, including 340 with a nonzero state.                                                                                                                                            |
+
+For the X6 thumbnail, matching the decoded camera panorama to its embedded
+thumbnail distinguishes interleaved UV from VU and planar chroma. At 128×64 the
+mean absolute difference across both chroma channels was 4.13 levels for NV12;
+each alternative exceeded 9 levels. The meaning of the header word at offset 12
+remains undetermined.
+
+The static/dynamic ISP envelopes start with a kind byte (1 static, 2 dynamic),
+the complete little-endian u16 block length, a u32 word at offset 3, and the u32
+variant at offset 7. Unknown variants and malformed envelopes retain the raw
+record. The archive describes the validated envelope and retains the coefficient
+bodies byte-for-byte. Studio's ExtraInfo accessors identify these as BEISP data;
+the coefficient layout and ISP algorithm are unqualified.
+
+Studio's `VideoMetaData::ParseDeflickerBuffer` steps by nine bytes, compares a
+little-endian u64 camera timestamp to the first-frame clock, and tests the byte
+at offset eight. The archive identifies the camera clock in microseconds, the
+raw state byte, row count and range. The packet-level state byte has no
+established mapping to mains frequency in these recordings.
 
 ## Metadata record `0x01`
 
@@ -1152,13 +1196,14 @@ and end-to-end media export are separate support levels.
 | Exposure                                       | Flat V3 primary and secondary payload decoders                                                                                                                  |
 | Frame PTS, GPS, secondary IMU, other telemetry | Raw record access; no complete typed processing path                                                                                                            |
 | Calibrated panorama image/video export         | Registered V1/V2/V3/V6 calibration with validated dual-track, two-file or metadata-proven packed panoramas; see the housing catalog and decoded-layout contract |
-| Stabilization                                  | X4/X5 compact-raw IMU, gravity fusion and exposure/PTS alignment; readout correction in qualified sensor modes                                                  |
+| Stabilization                                  | Qualified X4/X5/X6 compact-raw IMU, gravity fusion and exposure/PTS alignment; readout correction in qualified X4/X5 sensor modes                               |
 | Audio in video export                          | Optional AAC/ALAC packet copy preserving video-relative timing, with complete-packet cuts                                                                       |
 | Tail rewriting                                 | No complete preserving writer                                                                                                                                   |
 
-Registered camera/lens geometry does not establish that every mode of that
-camera can pass the media export pipeline. In particular, X6 10-bit format
-capability must not be read as a claim of current X6 end-to-end export support.
+The shared X6 recording exercises two limited-range 10-bit BT.709 lens tracks.
+Native access retains the source bit depth. Stitched HEVC export produces an
+8-bit panorama with the original AAC. Other camera and recording modes require
+their own capture evidence.
 
 ### Component extraction and direct stream access
 
