@@ -38,6 +38,7 @@ categories = ["multimedia::video", "parser-implementations"]
 include = [
     "src-rust/**",
     "tests/**",
+    "!tests/fixtures/recordings/**",
     "examples/**",
     "docs/**",
     "/Cargo.toml",

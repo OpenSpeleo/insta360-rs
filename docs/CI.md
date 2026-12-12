@@ -10,6 +10,12 @@ on the FFmpeg producer. The shipping library, CLI and release build, and
 numerical references can run in parallel after core tests and FFmpeg preparation
 finish. Full prek runs independently once its SDK is available.
 
+CI and release jobs keep Git LFS recordings as pointer files. Both workflows set
+`GIT_LFS_SKIP_SMUDGE=1`, and every checkout explicitly sets `lfs: false`. Do not
+add LFS pull/fetch commands to workflows, shared actions, or build scripts. Real
+recordings in `tests/fixtures/recordings/` are for explicitly configured local
+tests and are excluded from published packages.
+
 After every check passes, CI fetches tags and looks for the workspace's exact
 `vMAJOR.MINOR.PATCH` version tag on the tested commit. If present, it dispatches
 the [release workflow](../.github/workflows/release.yml) at that tag, passing

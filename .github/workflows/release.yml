@@ -21,6 +21,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
+  GIT_LFS_SKIP_SMUDGE: '1'
   UV_LOCKED: '1'
 
 jobs:
@@ -33,6 +34,8 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v5.1.0
+        with:
+          lfs: false
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           python-version: '3.15'
@@ -62,6 +65,8 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v5.1.0
+        with:
+          lfs: false
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/setup-sccache
       - uses: Swatinem/rust-cache@v2.9.2
@@ -128,6 +133,8 @@ jobs:
             target: windows-x86_64
     steps:
       - uses: actions/checkout@v5.1.0
+        with:
+          lfs: false
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/setup-native-wheel
       - uses: ./.github/actions/setup-sccache
@@ -170,6 +177,8 @@ jobs:
       id-token: write
     steps:
       - uses: actions/checkout@v5.1.0
+        with:
+          lfs: false
       - uses: ./.github/actions/setup-rust
       - uses: ./.github/actions/setup-sccache
       - uses: Swatinem/rust-cache@v2.9.2

@@ -48,10 +48,17 @@ single recording qualify every camera mode, optical setup, or platform.
 
 ## Licensed integration corpus
 
-Large recordings are supplied out of tree through `INSTA360_RS_FIXTURE_DIR`. The
-initial corpus contains the supplied X5 dive-case recording. Release
-qualification also requires another X5 unit, air and water profiles, 8- and
-10-bit media, corrupt/truncated inputs, and a legacy paired recording.
+Shared, redistributable recordings live in `tests/fixtures/recordings/` as Git
+LFS objects, named by camera (for example, `x4.insv`, `x5.insv`, and `x6.insv`).
+See the [recordings guide](../tests/fixtures/recordings/README.md) for fetching,
+adding, and documenting samples. These files are excluded from published Rust
+and Python packages and are not automatically consumed by tests.
+
+Private or separately supplied large recordings remain out of tree through
+`INSTA360_RS_FIXTURE_DIR`. The initial corpus contains the supplied X5 dive-case
+recording. Release qualification also requires another X5 unit, air and water
+profiles, 8- and 10-bit media, corrupt/truncated inputs, and a legacy paired
+recording.
 
 `INSTA360_RS_X5_SAMPLE` identifies the original
 `VID_20181001_225939_00_002.insv` corpus recording. Its metadata regression has

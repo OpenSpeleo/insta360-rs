@@ -45,6 +45,7 @@ module-name = "insta360_rs._native"
 python-source = "python"
 features = ["extension-module", "underwater-ai", "ai-stitching"]
 exclude = [
+    "**/tests/fixtures/recordings/**",
     "**/__pycache__/**",
     "**/*.py[cod]",
     "**/.cache/**",

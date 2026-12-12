@@ -1,0 +1,2 @@
+# Keep real camera recordings in Git LFS, including uppercase extensions.
+/tests/fixtures/recordings/*.[iI][nN][sS][vV] filter=lfs diff=lfs merge=lfs -text
