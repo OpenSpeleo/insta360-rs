@@ -1,16 +1,17 @@
 """Regression coverage for isolated source snapshots and project notice staging."""
 
-import importlib.util
 import hashlib
+import importlib.util
+import io
 import shutil
 import subprocess
 import sys
-from pathlib import Path
+import tarfile
 import tempfile
 import tomllib
 import unittest
-import tarfile
 import zipfile
+from pathlib import Path
 
 
 SCRIPTS = Path(__file__).resolve().parents[2] / "src-python" / "scripts"
@@ -45,6 +46,39 @@ class PythonPackagingTests(unittest.TestCase):
             with self.subTest(parts=parts):
                 with self.assertRaises(RuntimeError):
                     runner.verify_original_parts({key:parts})
+
+    def test_warm_target_rebuilds_changed_sdist_path_dependency(self):
+        builder = load_script("build-sdist-wheel", Path(__file__).parent)
+        workspace = SCRIPTS.parents[1]
+        files = {
+            "Cargo.toml": '[package]\nname="reader"\nversion="0.1.0"\nedition="2021"\n'
+                          '[dependencies]\nsdk={path="sdk"}\n[workspace]\nmembers=["sdk"]\n',
+            "sdk/Cargo.toml": '[package]\nname="sdk"\nversion="0.1.0"\nedition="2021"\n',
+            "src/main.rs": 'fn main() { println!("{}", sdk::value()); }',
+        }
+        for value in (1, 2):
+            files["sdk/src/lib.rs"] = f"pub fn value() -> u32 {{ {value} }}"
+            package = self.root / f"revision-{value}.tar.gz"
+            with tarfile.open(package, "w:gz") as archive:
+                for name, source in files.items():
+                    payload = source.encode()
+                    member = tarfile.TarInfo(f"reader-0.1.0/{name}")
+                    member.size = len(payload)
+                    member.mtime = 1153704088  # Maturin's reproducible sdist timestamp.
+                    archive.addfile(member, io.BytesIO(payload))
+            destination = self.root / f"checkout-{value}"
+            destination.mkdir()
+            source = builder.unpack_sdist(package, destination)
+            manifest = ["--manifest-path", str(source / "Cargo.toml")]
+            subprocess.run(
+                ["cargo", "generate-lockfile", "--offline", *manifest], cwd=workspace, check=True,
+            )
+            output = subprocess.check_output(
+                ["cargo", "run", "--offline", "--locked", "--quiet", *manifest,
+                 "--target-dir", str(self.root / "target")],
+                cwd=workspace, text=True,
+            )
+            self.assertEqual(output.strip(), str(value))
 
     def package(self, name, declaration=True):
         package = self.root / name / "src-python"

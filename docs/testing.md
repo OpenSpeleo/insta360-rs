@@ -52,11 +52,14 @@ single recording qualify every camera mode, optical setup, or platform.
 The three named recordings live in Git LFS. The SDK suite verifies the bytes
 against the committed pointers before testing. Core reads the original headers
 and every indexed record. Shipping tests exercise public stream access, lens
-pairing and the unpacked archive. CLI tests run the installed command interface.
-The Python suite inspects both lenses, checks every original packet against the
-file, and stitches and reopens short HEVC movies with copied AAC. On macOS it
-also decodes the exported frames through AVFoundation. Each camera has required
-tests in each lane. Optional hardware encoding needs a usable device.
+pairing and the unpacked archive. CLI tests use ffprobe to check copied AAC
+packet hashes and presentation times after MP4 edit lists are applied. They read
+sample durations with edit lists disabled so the initial audio delay cannot
+affect the reported length of the final packet on FFmpeg 6. The Python suite
+inspects both lenses, checks every original packet against the file, and
+stitches and reopens short HEVC movies with copied AAC. On macOS it also decodes
+the exported frames through AVFoundation. Each camera has required tests in each
+lane. Optional hardware encoding needs a usable device.
 
 From the SDK root with the normal FFmpeg environment:
 

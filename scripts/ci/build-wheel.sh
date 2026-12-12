@@ -169,7 +169,7 @@ fi
 notices=/build/source/src-python/python/insta360_rs/_licenses
 mkdir -p "$notices/sources" /dist/sources
 cp "$INSTA360_FFMPEG_PREFIX/share/insta360-rs/"*.txt "$notices/"
-cp /build/source/scripts/ci/build-{wheel,ffmpeg}.sh "$notices/sources/"
+cp /build/source/scripts/ci/build-{wheel,ffmpeg}.sh /build/source/scripts/ci/build-sdist-wheel.py "$notices/sources/"
 cp /build/source/scripts/ci/ffmpeg-runtime-config.sh "$notices/sources/"
 cp /build/source/src-python/{pyproject.toml,uv.lock} "$notices/sources/"
 cp "$downloads/$ffmpeg_archive" "$downloads/$x265_archive" "$notices/sources/"
@@ -189,9 +189,7 @@ python /build/source/src-python/scripts/stage-mnn-licenses.py "$notices/mnn" \
     --manifest-path /build/source/Cargo.toml
 python /build/source/src-python/scripts/stage-project-licenses.py /build/source/src-python --runtime
 cd /build/source/src-python
-# --sdist builds the wheel from the generated source archive, verifying that
-# the path dependency and bundled data survived source distribution packaging.
-python -m maturin build --release --locked --sdist --strip \
+python /build/source/scripts/ci/build-sdist-wheel.py --strip \
     --interpreter /opt/python/cp310-cp310/bin/python \
     --compatibility linux --out /build/unrepaired
 auditwheel repair --plat manylinux_2_28_x86_64 \

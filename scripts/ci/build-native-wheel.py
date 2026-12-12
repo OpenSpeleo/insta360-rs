@@ -212,6 +212,7 @@ def main():
             package / "pyproject.toml",
             package / "uv.lock",
             Path(__file__),
+            Path(__file__).with_name("build-sdist-wheel.py"),
             cache / "downloads" / "ffmpeg-8.1.2.tar.xz",
             cache / "downloads" / "x265_4.1.tar.gz",
         ):
@@ -237,15 +238,9 @@ def main():
             "--runtime",
         )
         unrepaired = temporary / "unrepaired"
-        # Maturin 1.15 builds wheels from the generated sdist with this flag.
         run(
             sys.executable,
-            "-m",
-            "maturin",
-            "build",
-            "--release",
-            "--locked",
-            "--sdist",
+            ROOT / "scripts/ci/build-sdist-wheel.py",
             *(["--strip"] if sys.platform == "win32" else []),
             "--interpreter",
             sys.executable,

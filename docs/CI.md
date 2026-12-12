@@ -445,6 +445,12 @@ the verification authority; skipping the probe does not repair service outages
 or grant missing permissions. See sccache's
 [configuration documentation](https://github.com/mozilla/sccache/blob/v0.21.0/docs/Configuration.md).
 
+Wheel builders unpack the generated sdist with fresh filesystem timestamps
+before compiling. The archive has reproducible timestamps, which otherwise allow
+Cargo to reuse an older same-version workspace crate from a restored target
+directory after its source changes. Cargo targets, native build trees and
+sccache remain shared across builds.
+
 The Linux wheel builder mounts the action's checksum-verified Linux musl binary
 and forwards the backend selection and runtime credentials by environment name.
 The job disables idle shutdown for both daemons so the host keeps its compiler

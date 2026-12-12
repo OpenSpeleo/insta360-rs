@@ -183,10 +183,12 @@ fn inspect(path: &Path, args: &[&str]) -> Value {
     );
     serde_json::from_slice(&out.stdout).unwrap()
 }
-fn audio(path: &Path) -> Vec<(i64, i64, String)> {
+fn audio(path: &Path, ignore_editlist: bool) -> Vec<(i64, i64, String)> {
     inspect(
         path,
         &[
+            "-ignore_editlist",
+            if ignore_editlist { "1" } else { "0" },
             "-select_streams",
             "a:0",
             "-show_packets",
@@ -287,7 +289,7 @@ fn movie(recording: &Recording, selection: &Movie, source: &Path, base: &Path) {
     assert_eq!(audio_stream["channels"], 2);
     let (num, den) = (i64::from(audio_tb[0]), i64::from(audio_tb[1]));
     let origin = (first * i64::from(recording.fps[1]) * den + fps * num / 2) / (fps * num);
-    let copied = audio(source)
+    let copied = audio(source, false)
         .into_iter()
         .filter(|(pts, dur, _)| {
             pts * num * 1_000_000 >= selection.start_us * den
@@ -296,7 +298,19 @@ fn movie(recording: &Recording, selection: &Movie, source: &Path, base: &Path) {
         .map(|(pts, dur, digest)| (pts - origin, dur, digest))
         .collect::<Vec<_>>();
     assert!(!copied.is_empty());
-    assert_eq!(audio(&movie), copied);
+    // Check the edit-list presentation timestamps and the stored sample durations
+    // separately. FFmpeg 6 computes the last edited duration from the unshifted
+    // track length, subtracting the initial empty edit from the last AAC sample.
+    let presented = audio(&movie, false);
+    let samples = audio(&movie, true);
+    assert_eq!(presented.len(), copied.len());
+    assert_eq!(samples.len(), copied.len());
+    for (((pts, _, digest), (_, duration, sample_digest)), expected) in
+        presented.into_iter().zip(samples).zip(copied)
+    {
+        assert_eq!(digest, sample_digest);
+        assert_eq!((pts, duration, digest), expected);
+    }
 }
 
 #[test]

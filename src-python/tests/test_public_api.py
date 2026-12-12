@@ -140,10 +140,11 @@ class WrapperContractTests(ExportFixtureMixin, unittest.TestCase):
                 self.assertEqual(sdk.probe(inputs).inputs, paths)
                 videos = sdk.open_media(inputs).video_streams
                 self.assertEqual(len(videos), 2)
-                self.assertEqual(
-                    {video.source_path for video in videos},
-                    {path.resolve() for path in paths},
-                )
+                # Windows canonical paths can carry a verbatim path prefix.
+                expected_sources = paths if len(paths) == 2 else paths * 2
+                for video, path in zip(videos, expected_sources, strict=True):
+                    self.assertTrue(video.source_path.is_absolute())
+                    self.assertTrue(video.source_path.samefile(path))
 
                 archive = sdk.extract(inputs, PurePath(root, "archive"))
                 self.assertEqual(archive.input_count, len(paths))
