@@ -68,6 +68,13 @@ hardware-decoded preview frames. Source surfaces still transfer to CPU memory
 before upload; this is not native GPU surface sharing. P010 and unsupported
 decoded/color layouts retain the existing CPU `swscale` RGB fallback.
 
+CPU lens and stream readers configure FFmpeg's RGB scaler with the decoded
+matrix and effective color range. The scaler uses the ordinary planar YUV layout
+for full-range JPEG pixel format aliases and reads the decoder’s original planes
+and strides. Changes to the effective range rebuild the cached converter.
+Consumers of native frames can use `stream::scaler_input_format` and
+`stream::scale_video_frame` for the same layout and range handling.
+
 Packed RGB inputs, including the result of that fallback, upload as unchanged
 RGB24 bytes into reusable storage buffers. A GPU pass expands them into sampled
 RGBA8 textures with opaque alpha. There is no full-source CPU pixel-packing

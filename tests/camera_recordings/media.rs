@@ -174,6 +174,7 @@ pub(super) fn native_pairs(recording: &Recording, expectations: &Sdk) {
     super::preview::assert_same_selected_pair(&pair, &reference);
     drop(playback);
     drop(reader);
+    check_scaled_lens_colors(&sequence, reference, expectations);
 
     // Compare forward selection and an independent seek on the host decoder.
     // A prefetched pair and the selected pair can each transfer two lenses.
@@ -202,6 +203,74 @@ pub(super) fn native_pairs(recording: &Recording, expectations: &Sdk) {
     assert!(after.hardware_transfer_attempts - before.hardware_transfer_attempts <= 4);
     let sought = reader.frame_at(time(last), cancel).unwrap();
     super::preview::assert_same_selected_pair(&selected, &sought);
+}
+
+// Independent FFmpeg reference using the capture's catalogued layout and range.
+fn check_scaled_lens_colors(
+    sequence: &insta360_rs::RecordingSequence,
+    mut pair: insta360_rs::FramePair,
+    expectations: &Sdk,
+) {
+    use ffmpeg_next::{
+        format::Pixel,
+        frame::Video,
+        software::scaling::{Context, Flags},
+    };
+    use insta360_rs::{media::NativeColorProcessor, ColorConversion};
+    let mut processor = NativeColorProcessor::new(
+        sequence.clone(),
+        ColorConversion::Preserve,
+        Default::default(),
+    )
+    .unwrap();
+    let images = processor
+        .process(&pair, Some(128), &Default::default())
+        .unwrap();
+    let matrix = match expectations.color_space.as_str() {
+        "bt709" => ffmpeg_next::ffi::SWS_CS_ITU709,
+        "bt470bg" | "smpte170m" => ffmpeg_next::ffi::SWS_CS_ITU601,
+        "bt2020nc" => ffmpeg_next::ffi::SWS_CS_BT2020,
+        "smpte240m" => ffmpeg_next::ffi::SWS_CS_SMPTE240M,
+        "fcc" => ffmpeg_next::ffi::SWS_CS_FCC,
+        other => panic!("no independent scaler reference for {other}"),
+    };
+    let layout: Pixel = expectations.pixel_format.parse().unwrap();
+    for (source, actual) in [&mut pair.a, &mut pair.b].into_iter().zip(images) {
+        // Both labels describe the same plane storage, already checked above.
+        source.set_format(layout);
+        let mut scaler = Context::get(
+            layout,
+            source.width(),
+            source.height(),
+            Pixel::RGB24,
+            actual.width(),
+            actual.height(),
+            Flags::BILINEAR,
+        )
+        .unwrap();
+        // SAFETY: the scaler is exclusively borrowed and FFmpeg owns the static matrix.
+        let status = unsafe {
+            let matrix = ffmpeg_next::ffi::sws_getCoefficients(matrix);
+            ffmpeg_next::ffi::sws_setColorspaceDetails(
+                scaler.as_mut_ptr(),
+                matrix,
+                i32::from(expectations.color_range == "full"),
+                matrix,
+                1,
+                0,
+                1 << 16,
+                1 << 16,
+            )
+        };
+        assert!(status >= 0);
+        let mut rgb = Video::new(Pixel::RGB24, actual.width(), actual.height());
+        scaler.run(source, &mut rgb).unwrap();
+        for (expected, actual) in super::preview::visible_rows(&rgb)
+            .zip(actual.as_rgb8().chunks_exact(actual.width() as usize * 3))
+        {
+            assert_eq!(actual, expected);
+        }
+    }
 }
 
 fn check_streams(base: &Path, streams: &Value, expected: &[CorpusStream]) {

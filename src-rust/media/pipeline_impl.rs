@@ -25,7 +25,9 @@ use super::stabilization::FileStabilizer;
 use super::{temporary_output_path, ExportContext, ExportEvent, ExportPhase, ExportProgress};
 use crate::motion::FrameMotion;
 use crate::stitch::{PreparedStitchPlan, StitchPlanner, StitchSource};
-use crate::stream::{allocate_video_frame, scale_video_frame};
+use crate::stream::{
+    allocate_video_frame, convert_scaled_rgb, scale_video_frame, set_scaler_color, RgbScaler,
+};
 
 #[path = "render.rs"]
 mod render;
@@ -1146,8 +1148,7 @@ fn gpu_failure_from_error(error: Error) -> Box<GpuFailure> {
 
 #[derive(Default)]
 struct RgbFrameConverter {
-    scaler: Option<ffmpeg::software::scaling::Context>,
-    color: Option<VideoColorInfo>,
+    scaler: Option<RgbScaler>,
 }
 
 impl RgbFrameConverter {
@@ -1162,87 +1163,13 @@ impl RgbFrameConverter {
         height: u32,
     ) -> Result<LensFrame> {
         decoded.validate_layout()?;
-        let format = &decoded.format;
-        let needs_scaler = self.color != Some(format.color)
-            || self.scaler.as_ref().is_none_or(|scaler| {
-                let input = scaler.input();
-                input.format != format.pixel_format
-                    || input.width != format.width
-                    || input.height != format.height
-                    || scaler.output().width != width
-                    || scaler.output().height != height
-            });
-        if needs_scaler {
-            let mut scaler = ffmpeg::software::scaling::Context::get(
-                format.pixel_format,
-                format.width,
-                format.height,
-                ffmpeg::format::Pixel::RGB24,
-                width,
-                height,
-                ffmpeg::software::scaling::Flags::BILINEAR,
-            )
-            .map_err(|error| media_error("creating the RGB conversion context", error))?;
-            let source_matrix = match format.color.matrix {
-                ffmpeg::util::color::Space::BT709 | ffmpeg::util::color::Space::Unspecified => {
-                    ffmpeg::ffi::SWS_CS_ITU709
-                }
-                space => crate::stream::preview_matrix(space)?,
-            };
-            let full_range = match format.color.range {
-                ffmpeg::util::color::Range::JPEG => true,
-                ffmpeg::util::color::Range::MPEG => false,
-                ffmpeg::util::color::Range::Unspecified => matches!(
-                    format.pixel_format,
-                    ffmpeg::format::Pixel::YUVJ420P
-                        | ffmpeg::format::Pixel::YUVJ422P
-                        | ffmpeg::format::Pixel::YUVJ444P
-                ),
-            };
-            set_scaler_color(&mut scaler, source_matrix, full_range, true)?;
-            self.scaler = Some(scaler);
-            self.color = Some(format.color);
-        }
-
-        let mut rgb = allocate_video_frame(ffmpeg::format::Pixel::RGB24, width, height)?;
-        scale_video_frame(
-            self.scaler.as_mut().expect("scaler initialized above"),
-            &decoded.frame,
-            &mut rgb,
-        )?;
-        LensFrame::new(rgb.width(), rgb.height(), copy_tightly_packed_rgb(&rgb)?)
+        let matrix = match decoded.format.color.matrix {
+            ffmpeg::color::Space::Unspecified => ffmpeg::color::Space::BT709,
+            space => space,
+        };
+        let rgb = convert_scaled_rgb(&mut self.scaler, &decoded.frame, width, height, matrix)?;
+        LensFrame::new(width, height, rgb)
     }
-}
-
-fn set_scaler_color(
-    scaler: &mut ffmpeg::software::scaling::Context,
-    matrix: i32,
-    source_full_range: bool,
-    output_full_range: bool,
-) -> Result<()> {
-    // SAFETY: Context::get created a live, exclusively borrowed SwsContext.
-    // sws_getCoefficients returns FFmpeg's static four-coefficient table; this
-    // call copies it into the context and retains no Rust-owned pointers.
-    let status = unsafe {
-        let coefficients = ffmpeg::ffi::sws_getCoefficients(matrix);
-        ffmpeg::ffi::sws_setColorspaceDetails(
-            scaler.as_mut_ptr(),
-            coefficients,
-            i32::from(source_full_range),
-            coefficients,
-            i32::from(output_full_range),
-            0,
-            1 << 16,
-            1 << 16,
-        )
-    };
-    if status < 0 {
-        return Err(media_error(
-            "configuring the color conversion matrix",
-            ffmpeg::Error::from(status),
-        ));
-    }
-    Ok(())
 }
 
 fn rgb_to_yuv_scaler(
@@ -1549,38 +1476,6 @@ fn native_pair(pair: &crate::FramePair) -> SynchronizedPair<'_> {
             DecodedVideoFrame::borrow(&pair.b),
         ],
     }
-}
-
-fn copy_tightly_packed_rgb(frame: &ffmpeg::frame::Video) -> Result<Vec<u8>> {
-    let row_len = usize::try_from(frame.width())
-        .ok()
-        .and_then(|width| width.checked_mul(RGB_CHANNELS))
-        .ok_or_else(|| Error::InvalidMedia("RGB row size overflowed".into()))?;
-    let height = usize::try_from(frame.height())
-        .map_err(|_| Error::InvalidMedia("RGB frame height does not fit usize".into()))?;
-    if frame.stride(0) < row_len {
-        return Err(Error::InvalidMedia(format!(
-            "FFmpeg RGB stride {} is smaller than the {row_len}-byte row",
-            frame.stride(0)
-        )));
-    }
-    let output_len = row_len
-        .checked_mul(height)
-        .ok_or_else(|| Error::InvalidMedia("RGB frame size overflowed".into()))?;
-    let mut output = Vec::with_capacity(output_len);
-    for row in 0..height {
-        let start = row
-            .checked_mul(frame.stride(0))
-            .ok_or_else(|| Error::InvalidMedia("RGB source offset overflowed".into()))?;
-        let end = start
-            .checked_add(row_len)
-            .ok_or_else(|| Error::InvalidMedia("RGB source row overflowed".into()))?;
-        let source = frame.data(0).get(start..end).ok_or_else(|| {
-            Error::InvalidMedia("FFmpeg returned a truncated RGB frame plane".into())
-        })?;
-        output.extend_from_slice(source);
-    }
-    Ok(output)
 }
 
 fn video_projection(

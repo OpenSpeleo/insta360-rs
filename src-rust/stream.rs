@@ -628,10 +628,10 @@ impl VideoFrameReader {
     }
 }
 
-struct RgbScaler {
+pub(crate) struct RgbScaler {
     context: ffmpeg::software::scaling::Context,
     matrix: ffmpeg::util::color::Space,
-    range: ffmpeg::util::color::Range,
+    full_range: bool,
 }
 
 // SAFETY: this scaler owns its SwsContext, retains no borrowed frame pointers,
@@ -874,15 +874,52 @@ pub(crate) fn allocate_video_frame(
     Ok(frame)
 }
 
-pub(crate) fn scale_video_frame(
+/// Returns the plane layout and full-range flag for a software scaler input.
+/// Explicit range metadata takes priority. When it is absent, FFmpeg's JPEG
+/// aliases identify full-range samples in the corresponding planar YUV layout.
+pub fn scaler_input_format(
+    format: ffmpeg::format::Pixel,
+    range: ffmpeg::color::Range,
+) -> (ffmpeg::format::Pixel, bool) {
+    use ffmpeg::color::Range;
+    let layout = scaler_layout(format);
+    let full_range = match range {
+        Range::JPEG => true,
+        Range::MPEG => false,
+        Range::Unspecified => layout != format,
+    };
+    (layout, full_range)
+}
+
+fn scaler_layout(format: ffmpeg::format::Pixel) -> ffmpeg::format::Pixel {
+    use ffmpeg::format::Pixel::*;
+    match format {
+        YUVJ411P => YUV411P,
+        YUVJ420P => YUV420P,
+        YUVJ422P => YUV422P,
+        YUVJ440P => YUV440P,
+        YUVJ444P => YUV444P,
+        other => other,
+    }
+}
+
+/// Scales between FFmpeg-allocated software frames using their original planes
+/// and strides. The context must match both geometries, the source plane layout
+/// and the destination format. Configure the source range when creating the
+/// context. A shared output buffer is made writable before it is filled.
+pub fn scale_video_frame(
     scaler: &mut ffmpeg::software::scaling::Context,
     source: &ffmpeg::frame::Video,
     destination: &mut ffmpeg::frame::Video,
 ) -> Result<()> {
     let input = scaler.input();
     let output = scaler.output();
-    if (input.format, input.width, input.height)
-        != (source.format(), source.width(), source.height())
+    if (scaler_layout(input.format), input.width, input.height)
+        != (
+            scaler_layout(source.format()),
+            source.width(),
+            source.height(),
+        )
         || (output.format, output.width, output.height)
             != (
                 destination.format(),
@@ -891,7 +928,18 @@ pub(crate) fn scale_video_frame(
             )
     {
         return Err(Error::InvalidMedia(
-            "video dimensions changed during conversion".into(),
+            "video format or dimensions do not match the scaler".into(),
+        ));
+    }
+    check_scaler_planes(source)?;
+    check_scaler_planes(destination)?;
+    // SAFETY: the destination header is exclusively borrowed and its planes
+    // are validated. FFmpeg retains its allocation when it is already writable.
+    let status = unsafe { ffmpeg::ffi::av_frame_make_writable(destination.as_mut_ptr()) };
+    if status < 0 {
+        return Err(media_error(
+            "making the scaler output writable",
+            ffmpeg::Error::from(status),
         ));
     }
     // SAFETY: source is a live decoder/allocated frame, destination owns its
@@ -918,68 +966,117 @@ pub(crate) fn scale_video_frame(
     Ok(())
 }
 
+// A Video header's geometry and format can be changed independently of its
+// allocations. Check the visible rows against their AVBufferRefs before passing
+// the plane pointers to swscale, including bottom-up frames with negative pitch.
+fn check_scaler_planes(frame: &ffmpeg::frame::Video) -> Result<()> {
+    let invalid =
+        || Error::InvalidMedia("video plane storage does not cover the scaler geometry".into());
+    let mut widths = [0; 4];
+    let mut sizes = [0; 4];
+    let format = frame.format().into();
+    // SAFETY: FFmpeg writes four plane entries to each array. The first call
+    // gives the minimum row widths and the second the corresponding packed sizes.
+    unsafe {
+        if ffmpeg::ffi::av_image_fill_linesizes(widths.as_mut_ptr(), format, frame.width() as i32)
+            < 0
+            || ffmpeg::ffi::av_image_fill_plane_sizes(
+                sizes.as_mut_ptr(),
+                format,
+                frame.height() as i32,
+                widths.map(|n| n as isize).as_ptr(),
+            ) < 0
+        {
+            return Err(invalid());
+        }
+    }
+    for (plane, (width, size)) in widths.into_iter().zip(sizes).enumerate() {
+        if size == 0 {
+            continue;
+        }
+        // SAFETY: the live frame owns this buffer reference when a plane is
+        // allocated. Neither the reference nor the plane escapes this check.
+        let buffer = unsafe {
+            ffmpeg::ffi::av_frame_get_plane_buffer(frame.as_ptr().cast_mut(), plane as i32).as_ref()
+        }
+        .ok_or_else(invalid)?;
+        let header = unsafe { &*frame.as_ptr() };
+        let stride = header.linesize[plane] as isize;
+        let (row_bytes, rows) = if width == 0 {
+            (size, 1)
+        } else {
+            (width as usize, size / width as usize)
+        };
+        if rows > 1 && stride.unsigned_abs() < row_bytes {
+            return Err(invalid());
+        }
+        let first = header.data[plane] as usize;
+        let offset = stride
+            .checked_mul((rows - 1) as isize)
+            .ok_or_else(invalid)?;
+        let last = first.checked_add_signed(offset).ok_or_else(invalid)?;
+        let end = first.max(last).checked_add(row_bytes).ok_or_else(invalid)?;
+        let base = buffer.data as usize;
+        if first.min(last) < base || end - base > buffer.size {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
 fn convert_rgb(scaler: &mut Option<RgbScaler>, frame: &ffmpeg::frame::Video) -> Result<Vec<u8>> {
-    let size = rgb_size(frame.width(), frame.height())?;
+    convert_scaled_rgb(
+        scaler,
+        frame,
+        frame.width(),
+        frame.height(),
+        frame.color_space(),
+    )
+}
+
+pub(crate) fn convert_scaled_rgb(
+    scaler: &mut Option<RgbScaler>,
+    frame: &ffmpeg::frame::Video,
+    width: u32,
+    height: u32,
+    matrix: ffmpeg::color::Space,
+) -> Result<Vec<u8>> {
+    let size = rgb_size(width, height)?;
+    let (layout, full_range) = scaler_input_format(frame.format(), frame.color_range());
     if scaler.as_ref().is_none_or(|scaler| {
         let input = scaler.context.input();
-        input.format != frame.format()
+        let output = scaler.context.output();
+        input.format != layout
             || input.width != frame.width()
             || input.height != frame.height()
-            || scaler.matrix != frame.color_space()
-            || scaler.range != frame.color_range()
+            || output.width != width
+            || output.height != height
+            || scaler.matrix != matrix
+            || scaler.full_range != full_range
     }) {
         let mut context = ffmpeg::software::scaling::Context::get(
-            frame.format(),
+            layout,
             frame.width(),
             frame.height(),
             ffmpeg::format::Pixel::RGB24,
-            frame.width(),
-            frame.height(),
+            width,
+            height,
             ffmpeg::software::scaling::Flags::BILINEAR,
         )
         .map_err(|error| media_error("creating RGB preview converter", error))?;
-        let matrix = preview_matrix(frame.color_space())?;
-        let full_range = frame.color_range() == ffmpeg::util::color::Range::JPEG
-            || matches!(
-                frame.format(),
-                ffmpeg::format::Pixel::YUVJ420P
-                    | ffmpeg::format::Pixel::YUVJ422P
-                    | ffmpeg::format::Pixel::YUVJ444P
-            );
-        // SAFETY: context is uniquely owned; FFmpeg copies the static coefficient
-        // tables and retains no frame or Rust buffer pointers during this call.
-        let status = unsafe {
-            let coefficients = ffmpeg::ffi::sws_getCoefficients(matrix);
-            ffmpeg::ffi::sws_setColorspaceDetails(
-                context.as_mut_ptr(),
-                coefficients,
-                i32::from(full_range),
-                coefficients,
-                1,
-                0,
-                1 << 16,
-                1 << 16,
-            )
-        };
-        if status < 0 {
-            return Err(media_error(
-                "configuring RGB preview color",
-                ffmpeg::Error::from(status),
-            ));
-        }
+        set_scaler_color(&mut context, preview_matrix(matrix)?, full_range, true)?;
         *scaler = Some(RgbScaler {
             context,
-            matrix: frame.color_space(),
-            range: frame.color_range(),
+            matrix,
+            full_range,
         });
     }
-    let mut rgb =
-        allocate_video_frame(ffmpeg::format::Pixel::RGB24, frame.width(), frame.height())?;
+    let mut rgb = allocate_video_frame(ffmpeg::format::Pixel::RGB24, width, height)?;
     let scaler = scaler
         .as_mut()
         .ok_or_else(|| Error::Media("RGB preview converter was not initialized".into()))?;
     scale_video_frame(&mut scaler.context, frame, &mut rgb)?;
-    let row_bytes = frame.width() as usize * 3;
+    let row_bytes = width as usize * 3;
     let stride = rgb.stride(0);
     if stride < row_bytes {
         return Err(Error::InvalidMedia(
@@ -989,11 +1086,7 @@ fn convert_rgb(scaler: &mut Option<RgbScaler>, frame: &ffmpeg::frame::Video) -> 
     let mut data = Vec::new();
     data.try_reserve_exact(size)
         .map_err(|_| Error::Media("allocating packed RGB preview".into()))?;
-    for row in rgb
-        .data(0)
-        .chunks_exact(stride)
-        .take(frame.height() as usize)
-    {
+    for row in rgb.data(0).chunks_exact(stride).take(height as usize) {
         data.extend_from_slice(&row[..row_bytes]);
     }
     if data.len() != size {
@@ -1002,7 +1095,38 @@ fn convert_rgb(scaler: &mut Option<RgbScaler>, frame: &ffmpeg::frame::Video) -> 
     Ok(data)
 }
 
-pub(crate) fn preview_matrix(space: ffmpeg::util::color::Space) -> Result<i32> {
+pub(crate) fn set_scaler_color(
+    scaler: &mut ffmpeg::software::scaling::Context,
+    matrix: i32,
+    source_full_range: bool,
+    output_full_range: bool,
+) -> Result<()> {
+    // SAFETY: Context::get created a live, exclusively borrowed SwsContext.
+    // sws_getCoefficients returns FFmpeg's static four-coefficient table; this
+    // call copies it into the context and retains no Rust-owned pointers.
+    let status = unsafe {
+        let coefficients = ffmpeg::ffi::sws_getCoefficients(matrix);
+        ffmpeg::ffi::sws_setColorspaceDetails(
+            scaler.as_mut_ptr(),
+            coefficients,
+            i32::from(source_full_range),
+            coefficients,
+            i32::from(output_full_range),
+            0,
+            1 << 16,
+            1 << 16,
+        )
+    };
+    if status < 0 {
+        return Err(media_error(
+            "configuring the color conversion matrix",
+            ffmpeg::Error::from(status),
+        ));
+    }
+    Ok(())
+}
+
+fn preview_matrix(space: ffmpeg::util::color::Space) -> Result<i32> {
     use ffmpeg::util::color::Space;
     match space {
         Space::BT709 => Ok(ffmpeg::ffi::SWS_CS_ITU709),
@@ -1098,6 +1222,41 @@ mod tests {
     }
 
     #[test]
+    fn scaler_uses_canonical_layouts_and_caches_the_effective_range() {
+        use ffmpeg::color::Range::{Unspecified, JPEG, MPEG};
+        use ffmpeg::format::Pixel::{
+            YUV411P, YUV420P, YUV422P, YUV440P, YUV444P, YUVJ411P, YUVJ420P, YUVJ422P, YUVJ440P,
+            YUVJ444P,
+        };
+        for (alias, planar) in [
+            (YUVJ411P, YUV411P),
+            (YUVJ420P, YUV420P),
+            (YUVJ422P, YUV422P),
+            (YUVJ440P, YUV440P),
+            (YUVJ444P, YUV444P),
+        ] {
+            assert_eq!(scaler_input_format(alias, Unspecified), (planar, true));
+            assert_eq!(scaler_input_format(alias, MPEG), (planar, false));
+            assert_eq!(scaler_input_format(planar, JPEG), (planar, true));
+        }
+        let mut frame = allocate_video_frame(YUVJ420P, 32, 32).unwrap();
+        frame.set_color_range(Unspecified);
+        frame.data_mut(0).fill(32);
+        frame.data_mut(1).fill(128);
+        frame.data_mut(2).fill(128);
+        let mut scaler = None;
+        let full = convert_rgb(&mut scaler, &frame).unwrap();
+        assert_eq!(scaler.as_ref().unwrap().context.input().format, YUV420P);
+        assert_eq!(frame.format(), YUVJ420P);
+        frame.set_format(YUV420P);
+        let limited = convert_rgb(&mut scaler, &frame).unwrap();
+        frame.set_color_range(JPEG);
+        assert_eq!(convert_rgb(&mut scaler, &frame).unwrap(), full);
+        assert!(full.iter().all(|&x| x.abs_diff(32) <= 1));
+        assert!(limited.iter().all(|&x| x.abs_diff(19) <= 2));
+    }
+
+    #[test]
     fn scaling_rejects_mismatched_frames_before_accessing_planes() {
         let mut scaler = ffmpeg::software::scaling::Context::get(
             ffmpeg::format::Pixel::RGB24,
@@ -1115,6 +1274,78 @@ mod tests {
             scale_video_frame(&mut scaler, &rgb, &mut wrong_size),
             Err(Error::InvalidMedia(_))
         ));
+    }
+
+    #[test]
+    fn scaling_checks_source_layout_and_backing_buffers() {
+        use ffmpeg::format::Pixel::{RGB24, YUV420P, YUVJ422P};
+        let mut scaler = ffmpeg::software::scaling::Context::get(
+            YUV420P,
+            32,
+            32,
+            RGB24,
+            32,
+            32,
+            ffmpeg::software::scaling::Flags::BILINEAR,
+        )
+        .unwrap();
+        let mut rgb = allocate_video_frame(RGB24, 32, 32).unwrap();
+        let mut yuv = allocate_video_frame(YUVJ422P, 32, 32).unwrap();
+        assert!(matches!(
+            scale_video_frame(&mut scaler, &yuv, &mut rgb),
+            Err(Error::InvalidMedia(_))
+        ));
+        yuv = ffmpeg::frame::Video::empty();
+        yuv.set_format(YUV420P);
+        yuv.set_width(32);
+        yuv.set_height(32);
+        assert!(matches!(
+            scale_video_frame(&mut scaler, &yuv, &mut rgb),
+            Err(Error::InvalidMedia(_))
+        ));
+    }
+
+    #[test]
+    fn scaling_flipped_rows_preserves_a_shared_output() {
+        use ffmpeg::format::Pixel::RGB24;
+        let mut source = allocate_video_frame(RGB24, 32, 4).unwrap();
+        let mut output = allocate_video_frame(RGB24, 32, 4).unwrap();
+        let stride = source.stride(0);
+        for (index, row) in source.data_mut(0).chunks_exact_mut(stride).enumerate() {
+            row.fill(30 + index as u8);
+        }
+        output.data_mut(0).fill(123);
+        let mut retained = ffmpeg::frame::Video::empty();
+        // SAFETY: the last row is inside the original allocation. Negative
+        // stride walks those same four rows backwards. The retained frame
+        // acquires an independent reference to the original output buffer.
+        unsafe {
+            let raw = &mut *source.as_mut_ptr();
+            raw.data[0] = raw.data[0].add(3 * stride);
+            raw.linesize[0] = -raw.linesize[0];
+            assert_eq!(
+                ffmpeg::ffi::av_frame_ref(retained.as_mut_ptr(), output.as_ptr()),
+                0
+            );
+        }
+        let mut scaler = ffmpeg::software::scaling::Context::get(
+            RGB24,
+            32,
+            4,
+            RGB24,
+            32,
+            4,
+            ffmpeg::software::scaling::Flags::POINT,
+        )
+        .unwrap();
+        scale_video_frame(&mut scaler, &source, &mut output).unwrap();
+        for (index, row) in output.data(0).chunks_exact(output.stride(0)).enumerate() {
+            assert!(row[..32 * 3].iter().all(|x| *x == 33 - index as u8));
+        }
+        assert!(retained.data(0).iter().all(|x| *x == 123));
+        // Increasing the declared height points past the same bottom-up buffer.
+        source.set_height(2048);
+        assert!(check_scaler_planes(&source).is_err());
     }
 
     #[test]
