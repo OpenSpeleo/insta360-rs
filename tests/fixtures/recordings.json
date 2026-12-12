@@ -300,6 +300,7 @@
       },
       "desktop": {
         "first_frame": 300,
+        "restoration_profile": "legacy",
         "lens_patch_means": [
           [
             216,
@@ -675,6 +676,7 @@
       },
       "desktop": {
         "first_frame": 15,
+        "restoration_profile": "ai",
         "lens_patch_means": [
           [
             166,
@@ -1044,6 +1046,7 @@
       },
       "desktop": {
         "first_frame": 15,
+        "restoration_profile": "ai",
         "lens_patch_means": [
           [
             99,
