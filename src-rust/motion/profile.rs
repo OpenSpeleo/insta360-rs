@@ -601,4 +601,12 @@ mod tests {
             });
         assert!(profile.readout_profile(&metadata).is_err());
     }
+
+    #[test]
+    fn x4_air_resolves_recorded_motion_profile() {
+        let mut value = metadata();
+        value.camera_name = Some("Insta360 X4 Air".into());
+        let profile = CameraMotionProfile::from_metadata(&value).unwrap();
+        assert_eq!(profile.model, CameraModel::X4Air);
+    }
 }

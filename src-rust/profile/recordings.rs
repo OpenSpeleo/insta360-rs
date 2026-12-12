@@ -177,6 +177,13 @@ const X6_AUXILIARY: AuxiliaryLayout = AuxiliaryLayout {
 impl CameraProfile {
     pub(crate) fn recording_formats(&self) -> RecordingFormats {
         match self.camera {
+            CameraModel::X4Air => RecordingFormats {
+                motion: Some(X5_MOTION),
+                #[cfg(feature = "media")]
+                auxiliary: None,
+                #[cfg(feature = "media")]
+                ilog_rec709_lut: None,
+            },
             CameraModel::X4 => RecordingFormats {
                 motion: Some(X4_MOTION),
                 #[cfg(feature = "media")]
