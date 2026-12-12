@@ -37,6 +37,8 @@ details are intentionally omitted.
 
 ### Platform support
 
+- Python wheels now support free-threaded CPython 3.15 and require CPython 3.11
+  or later.
 - macOS releases now require Apple Silicon.
 
 ## v0.2.1 - 2026-10-28
