@@ -12,6 +12,12 @@ details are intentionally omitted.
   guards, resume preview at intact frames after video damage, and export
   playable clips from intact sections. 526b227
 
+- Export gravity and motion observations for photogrammetry, retaining usable
+  observations around telemetry gaps, gravity support across continuous
+  chapters, and accumulated motion through direction reversals. Provide
+  refinable camera initialization when strict calibration transfer is
+  unavailable.
+
 - Consolidate recording metadata alongside continuous camera streams.
 
 - Use available graphics hardware for AI underwater color restoration and
