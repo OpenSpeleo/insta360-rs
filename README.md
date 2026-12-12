@@ -63,8 +63,8 @@ use hardware decoding with software fallback. The optional `ai-stitching`
 feature enables AI seam inference. Stitched output uses 8-bit color. Explicit
 HDR/PQ/HLG/Dolby stitched input is rejected until tone mapping is supported.
 Qualified X4, X5 and X6 recordings support gravity-referenced stabilization. The
-X4 and X5 sensor modes also support rolling-shutter correction. See
-[stabilization](docs/stabilization.md).
+recorded sensor modes of all three cameras also support rolling-shutter
+correction. See [stabilization](docs/stabilization.md).
 
 ## Camera support
 
@@ -79,7 +79,7 @@ conversion, and real-recording qualification are separate contracts.
 | CPU/GPU stitching and image/video export | Registered V1/V2/V3/V6 calibrations; validated dual-track, two-file, or metadata-proven horizontal packed panorama | X4 guard, X5 Pro underwater and X6 dual-track recording tests                                     |
 | Housing and guards                       | Automatic recorded-state detection and independent explicit overrides                                              | Only registered profiles and evidence-backed conversions; see the complete catalog                |
 | X5 Pro correction                        | State 10/11 selects lens 119/120, native physical curves and distinct radial masks                                 | Corrected geometry supersedes earlier results using 117/118                                       |
-| Stabilization/readout                    | Gravity-referenced motion for qualified X4/X5/X6 inputs; readout on qualified X4/X5 modes                          | X6 uses one pose per lens at its exposure center; mandatory readout reports a capability error    |
+| Stabilization/readout                    | Gravity-referenced motion and rolling-shutter correction for qualified X4/X5/X6 modes                              | X6 qualification covers the recorded dual 1920×1920 mode with separate exposure clocks            |
 | I-Log conversion                         | Identified X5 I-Log to Rec.709; explicit low-level LUT APIs                                                        | No HDR tone mapping or 10-bit stitched output                                                     |
 | Underwater restoration                   | Opt-in scalar Legacy; optional independent MNN AI engine                                                           | Formula/resource/inference tests, without Studio pixel-equivalence or scene-quality qualification |
 

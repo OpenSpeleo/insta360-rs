@@ -47,7 +47,6 @@ impl NativeCapture {
 pub(crate) enum ReadoutPolicy {
     Recorded,
     Native(NativeCapture),
-    Unqualified,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -137,16 +136,18 @@ const X5_AUXILIARY: AuxiliaryLayout = AuxiliaryLayout {
     ae_flicker: true,
 };
 
+const X6_NATIVE: NativeCapture = NativeCapture {
+    firmware: "v1.2.36",
+    sensor: (7744, 7744),
+    crop: (7680, 7680),
+    #[cfg(feature = "media")]
+    lens_width: 1920,
+    strict_layout: true,
+};
+
 const X6_MOTION: MotionRules = MotionRules {
-    capture: Some(NativeCapture {
-        firmware: "v1.2.36",
-        sensor: (7744, 7744),
-        crop: (7680, 7680),
-        #[cfg(feature = "media")]
-        lens_width: 1920,
-        strict_layout: true,
-    }),
-    readout: ReadoutPolicy::Unqualified,
+    capture: Some(X6_NATIVE),
+    readout: ReadoutPolicy::Native(X6_NATIVE),
     #[cfg(feature = "media")]
     scoped_gravity_window_secs: None,
 };

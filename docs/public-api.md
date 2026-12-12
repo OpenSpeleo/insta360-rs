@@ -113,6 +113,14 @@ Packed sources retain one decoder. Export may use the single-demux
 `PairedPreviewReader` used for seeking. See
 [recording sequences](recording-sequences.md).
 
+For interactive playback of separate lens tracks,
+`PairedPreviewReader::for_playback` can cross an invalid compressed picture.
+Each affected decoder restarts at its next keyframe and the reader resumes at
+the next common presentation timestamp. This can leave a gap in the displayed
+timeline. A timestamp mismatch in otherwise decodable tracks still raises an
+error. Packed media uses the strict single-decoder path. Use
+`PairedPreviewReader::new` for exact selection and export workflows.
+
 On macOS, automatic preview decoding uses
 `hardware::videotoolbox_decode_supported` to query `VTIsHardwareDecodeSupported`
 before selecting VideoToolbox. Media hosts can use the same helper before

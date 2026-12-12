@@ -727,7 +727,7 @@
       "trailer_offset": 123241227,
       "source_lens": 193,
       "target_lens": 193,
-      "motion": "global_only",
+      "motion": "global_readout",
       "streams": [
         {
           "kind": "video",
@@ -1067,8 +1067,7 @@
         ],
         "housing": "none",
         "lens_accessory": "none",
-        "optical_evidence": "recordedState",
-        "required_readout_error": "X6 rolling-shutter timing"
+        "optical_evidence": "recordedState"
       },
       "bindings": {
         "frame_index": 15,
@@ -1076,7 +1075,8 @@
       },
       "reference_tests": {
         "media": [
-          "lfs_x6_gravity_axes_and_capture_times_match_both_native_fisheyes"
+          "lfs_x6_gravity_axes_and_capture_times_match_both_native_fisheyes",
+          "lfs_x6_readout_matches_held_out_image_rays_in_both_native_tracks"
         ]
       }
     }

@@ -93,6 +93,6 @@ the enclosing box. Lossless unpack preserves the whole box, including its header
 and padding. The twelve active records include 11,881 gyro rows, two channels of
 324 exposure samples each, and an indexed, zero-length anchor record. Global
 stabilization uses the measured raw IMU orientation. Both lenses have
-frame-level exposure timestamps. Rolling-shutter correction requires additional
-per-lens timing evidence.
+independent exposure timestamps. The measured 19.52 ms top-to-bottom sweep
+qualifies rolling-shutter correction on both physical lenses in this mode.
 [Motion qualification](../../../docs/stabilization.md).

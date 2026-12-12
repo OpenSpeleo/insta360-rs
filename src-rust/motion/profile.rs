@@ -175,7 +175,7 @@ impl CameraMotionProfile {
     ///
     /// Tag 25 spans the recorded active image, so the interval is `[0, 1]`.
     /// Applying the firmware destination/source ratio again would shorten the
-    /// recorded sweep. The qualified X4 mode requires identity native track
+    /// recorded sweep. The qualified X4 and X6 modes require identity native track
     /// matrices, which a metadata-only profile cannot establish. Use the media
     /// motion support inspection API for file-level qualification. X5 uses the
     /// resolution-specific sweep reported by the camera.
@@ -184,12 +184,6 @@ impl CameraMotionProfile {
         metadata: &InsvMetadata,
     ) -> Result<(ReadoutDirection, [f64; 2], f64)> {
         let verified_unrotated = match self.rules.readout {
-            ReadoutPolicy::Unqualified => {
-                return Err(Error::MissingCapability(format!(
-                    "{:?} rolling-shutter timing has not been verified for both lenses",
-                    self.model
-                )))
-            }
             ReadoutPolicy::Native(mode) => {
                 if !self.native_readout || !mode.matches_metadata(metadata) {
                     return Err(Error::MissingCapability(format!(

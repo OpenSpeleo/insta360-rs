@@ -144,6 +144,35 @@ pub(super) fn native_pairs(recording: &Recording, expectations: &Sdk) {
         );
         assert_eq!(pair.a_pts, pair.b_pts);
     }
+    // Start playback at the damaged packet (or at the origin of a healthy
+    // recording). Verify that recovery lands on an original simultaneous pair
+    // and eventually presents the same pixels as an independent strict seek.
+    let mut playback =
+        PairedPreviewReader::for_playback(&sequence, PreviewAcceleration::Software).unwrap();
+    let time = |n| Duration::from_micros(micros(n, recording.fps));
+    let (start, clean) = expectations
+        .damage
+        .as_ref()
+        .map_or((0, expectations.native_frames[0].ordinal), |damage| {
+            (damage.damaged_video_ordinal, damage.clean_ordinals[0])
+        });
+    let mut pair = playback.frame_at(time(start), cancel.clone()).unwrap();
+    if expectations.damage.is_some() {
+        assert!(reader.frame_at(time(start), cancel.clone()).is_err());
+        assert!(pair.timestamp_micros > time(start).as_micros() as i64);
+    } else {
+        assert_eq!(pair.timestamp_micros, 0);
+    }
+    let reference = reader.frame_at(time(clean), cancel.clone()).unwrap();
+    while pair.timestamp_micros < reference.timestamp_micros {
+        let previous = pair.timestamp_micros;
+        assert_eq!(pair.a_pts, pair.b_pts);
+        playback.prefetch_next(cancel.clone()).unwrap();
+        pair = playback.next_pair(cancel.clone()).unwrap().unwrap();
+        assert!(pair.timestamp_micros > previous);
+    }
+    super::preview::assert_same_selected_pair(&pair, &reference);
+    drop(playback);
     drop(reader);
 
     // Compare forward selection and an independent seek on the host decoder.
@@ -151,7 +180,6 @@ pub(super) fn native_pairs(recording: &Recording, expectations: &Sdk) {
     let first = expectations.native_frames[0].ordinal;
     let last = expectations.native_frames[1].ordinal;
     let advance = u32::try_from(last - first).unwrap().try_into().unwrap();
-    let time = |n| Duration::from_micros(micros(n, recording.fps));
     let mut reader = PairedPreviewReader::new(&sequence, PreviewAcceleration::Auto).unwrap();
     reader.frame_at(time(first), cancel.clone()).unwrap();
     let before = reader.decode_stats();

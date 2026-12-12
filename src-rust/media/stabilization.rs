@@ -1122,11 +1122,10 @@ mod tests {
         let motion = FileStabilizer::from_reader(&mut reader, &inspection, &config)
             .unwrap()
             .unwrap();
-        assert!(motion.readout.is_none());
-        assert!(motion
-            .warnings()
-            .iter()
-            .any(|warning| warning.contains("X6 rolling-shutter")));
+        let readout = motion.readout.expect("qualified X6 native sensor sweep");
+        assert_eq!(readout.direction, ReadoutDirection::TopToBottom);
+        assert_eq!(readout.sensor_fraction, [0.0, 1.0]);
+        assert!((readout.seconds - 0.01952).abs() < 1e-6);
         // Recorded ordering maps primary exposure to physical lens 1. The two
         // shutters and clocks differ even in the first synchronized frame.
         for (lens, expected_center) in [
@@ -1181,13 +1180,13 @@ mod tests {
             );
         }
         config.rolling_shutter = RollingShutterCorrection::Required;
-        let error = FileStabilizer::from_reader(&mut reader, &inspection, &config)
-            .err()
+        let required = FileStabilizer::from_reader(&mut reader, &inspection, &config)
+            .unwrap()
             .unwrap();
-        assert!(
-            matches!(error, Error::MissingCapability(ref message) if message.contains("X6 rolling-shutter"))
-        );
-        config.rolling_shutter = RollingShutterCorrection::Off;
+        for ordinal in [0, times[0].len() / 2, times[0].len() - 1] {
+            let frame = required.frame_motion(times[0][ordinal]).unwrap();
+            assert!(frame.readout().iter().all(Option::is_some));
+        }
         use crate::container::{
             FileCategory, FileRotation, PanoRecordTrackOrder, PanoRecordType, StreamType,
             UnknownMetadataField, UnknownMetadataValue,
@@ -1444,7 +1443,32 @@ mod tests {
     #[test]
     #[ignore = "real camera qualification"]
     fn lfs_x4_readout_matches_held_out_image_rays_in_both_native_tracks() {
-        let path = crate::recording_corpus::recording_path("x4");
+        verify_readout_vectors(
+            "x4",
+            include_bytes!("../../tests/fixtures/x4-readout-vectors.bin"),
+            12,
+            Some((84, 399)),
+        );
+    }
+
+    #[test]
+    #[ignore = "real camera qualification"]
+    fn lfs_x6_readout_matches_held_out_image_rays_in_both_native_tracks() {
+        verify_readout_vectors(
+            "x6",
+            include_bytes!("../../tests/fixtures/x6-readout-vectors.bin"),
+            15,
+            None,
+        );
+    }
+
+    fn verify_readout_vectors(
+        camera: &str,
+        mut data: &[u8],
+        window_count: usize,
+        range: Option<(usize, usize)>,
+    ) {
+        let path = crate::recording_corpus::recording_path(camera);
         let mut reader = InsvReader::new(std::fs::File::open(path).unwrap()).unwrap();
         let inspection = reader.inspect().unwrap();
         let pts = reader.video_presentation_timestamps().unwrap();
@@ -1453,10 +1477,13 @@ mod tests {
             rolling_shutter: RollingShutterCorrection::Required,
             ..Default::default()
         };
-        let range = Some((
-            Duration::from_micros(pts[0][84] as u64),
-            Duration::from_micros(pts[0][399] as u64),
-        ));
+        let range = range.map(|(first, last)| {
+            (
+                Duration::from_micros(pts[0][first] as u64),
+                Duration::from_micros(pts[0][last] as u64),
+            )
+        });
+        let width = inspection.video_tracks[0].width;
         let mut motion =
             FileStabilizer::from_reader_in_range(&mut reader, &inspection, &config, None, range)
                 .unwrap()
@@ -1473,7 +1500,6 @@ mod tests {
             Some(Duration::from_secs(4)),
         )
         .unwrap();
-        let mut data: &[u8] = include_bytes!("../../tests/fixtures/x4-readout-vectors.bin");
         fn triple(data: &mut &[u8]) -> [f64; 3] {
             std::array::from_fn(|_| number(data))
         }
@@ -1491,7 +1517,7 @@ mod tests {
         }
         let mut ratios: [[Vec<f64>; 5]; 2] =
             std::array::from_fn(|_| std::array::from_fn(|_| Vec::new()));
-        for _ in 0..12 {
+        for _ in 0..window_count {
             let ordinal = usize::from(u16::from_le_bytes(data[..2].try_into().unwrap()));
             data = &data[2..];
             let timestamps = [pts[0][ordinal], pts[0][ordinal + 3]];
@@ -1519,8 +1545,8 @@ mod tests {
                                 pose(centers[i])
                                     * table
                                         .rotation_at_source(
-                                            [0.0, rows[i] * 2880.0 - 0.5],
-                                            [2880, 2880],
+                                            [0.0, rows[i] * f64::from(width) - 0.5],
+                                            [width, width],
                                         )
                                         .inverse()
                             }

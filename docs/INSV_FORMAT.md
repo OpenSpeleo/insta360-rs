@@ -618,7 +618,7 @@ is not necessarily equivalent to the enum's `Unknown` value.
 |    19 | 2, vector   | File/image dimensions                                                                                                                                        |
 |    20 | 0, `int32`  | Nominal frame rate; actual track timing takes precedence                                                                                                     |
 |    24 | 0, `int64`  | First-frame camera timestamp; apply the recording's time unit                                                                                                |
-|    25 | 1, `f64`    | Rolling-shutter readout in milliseconds for qualified X4/X5 sensor modes                                                                                     |
+|    25 | 1, `f64`    | Rolling-shutter readout in milliseconds for qualified X4/X5/X6 sensor modes                                                                                  |
 |    26 | 2, message  | Recording group information, defined below                                                                                                                   |
 |    27 | 2, message  | Crop window, defined below                                                                                                                                   |
 |    28 | 1, `f64`    | Gyro timestamp adjustment; interpreted as milliseconds by the project                                                                                        |
@@ -1196,7 +1196,7 @@ and end-to-end media export are separate support levels.
 | Exposure                                       | Flat V3 primary and secondary payload decoders                                                                                                                  |
 | Frame PTS, GPS, secondary IMU, other telemetry | Raw record access; no complete typed processing path                                                                                                            |
 | Calibrated panorama image/video export         | Registered V1/V2/V3/V6 calibration with validated dual-track, two-file or metadata-proven packed panoramas; see the housing catalog and decoded-layout contract |
-| Stabilization                                  | Qualified X4/X5/X6 compact-raw IMU, gravity fusion and exposure/PTS alignment; readout correction in qualified X4/X5 sensor modes                               |
+| Stabilization                                  | Qualified X4/X5/X6 compact-raw IMU, gravity fusion and exposure/PTS alignment; readout correction in qualified X4/X5/X6 sensor modes                            |
 | Audio in video export                          | Optional AAC/ALAC packet copy preserving video-relative timing, with complete-packet cuts                                                                       |
 | Tail rewriting                                 | No complete preserving writer                                                                                                                                   |
 

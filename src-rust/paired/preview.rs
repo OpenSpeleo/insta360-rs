@@ -65,6 +65,7 @@ struct NativePair {
 
 #[derive(Clone)]
 struct Chapter {
+    skip_damaged_gops: bool,
     paths: Vec<PathBuf>,
     layout: DecodedLayout,
     start: Duration,
@@ -85,8 +86,13 @@ struct LensFrame {
     origin_pts: i64,
 }
 
+struct LensRead {
+    frame: Option<LensFrame>,
+    skipped_damage: bool,
+}
+
 struct WorkerReply {
-    result: Result<Option<LensFrame>>,
+    result: Result<LensRead>,
     hardware_transfer_attempts: u64,
 }
 
@@ -105,11 +111,7 @@ struct Worker {
     thread: Option<JoinHandle<()>>,
 }
 
-fn receive_lens(
-    worker: &Worker,
-    index: usize,
-    stats: &mut PreviewDecodeStats,
-) -> Result<Option<LensFrame>> {
+fn receive_lens(worker: &Worker, index: usize, stats: &mut PreviewDecodeStats) -> Result<LensRead> {
     let reply = worker
         .receiver
         .recv()
@@ -124,11 +126,15 @@ fn receive_lenses(
     workers: &[Worker; 2],
     stats: &mut PreviewDecodeStats,
     speculative: bool,
-) -> [Result<Option<LensFrame>>; 2] {
+) -> [Result<LensRead>; 2] {
     // Never short-circuit: the other reply belongs to this request even on error.
-    let results: [Result<Option<LensFrame>>; 2] =
+    let results: [Result<LensRead>; 2] =
         std::array::from_fn(|index| receive_lens(&workers[index], index, stats));
-    if speculative && results.iter().all(|result| matches!(result, Ok(Some(_)))) {
+    if speculative
+        && results
+            .iter()
+            .all(|result| result.as_ref().is_ok_and(|read| read.frame.is_some()))
+    {
         stats.speculative_pairs = stats.speculative_pairs.saturating_add(1);
     }
     results
@@ -212,7 +218,12 @@ impl Worker {
                     }
                     if results
                         .send(WorkerReply {
-                            result,
+                            result: result.map(|frame| LensRead {
+                                frame,
+                                skipped_damage: worker.session.as_mut().is_some_and(
+                                    |(_, reader)| std::mem::take(&mut reader.skipped_damage),
+                                ),
+                            }),
                             hardware_transfer_attempts: worker
                                 .hardware_transfer_attempts
                                 .saturating_sub(before),
@@ -403,12 +414,31 @@ impl PairedPreviewReader {
     /// Prepares an inspected recording; opening media is lazy. Recordings with
     /// packed chapters use the serial software path for every request.
     pub fn new(sequence: &RecordingSequence, acceleration: PreviewAcceleration) -> Result<Self> {
+        Self::with_damage_policy(sequence, acceleration, false)
+    }
+
+    /// Opens an interactive preview. After an invalid video packet, skip dependent
+    /// pictures until random access resumes. Only equal-PTS, intact pairs are presented.
+    /// Use `new` for operations that require every requested source frame.
+    pub fn for_playback(
+        sequence: &RecordingSequence,
+        acceleration: PreviewAcceleration,
+    ) -> Result<Self> {
+        Self::with_damage_policy(sequence, acceleration, true)
+    }
+
+    fn with_damage_policy(
+        sequence: &RecordingSequence,
+        acceleration: PreviewAcceleration,
+        skip_damaged_gops: bool,
+    ) -> Result<Self> {
         ffmpeg::init().map_err(media)?;
         let chapters = sequence
             .chapters
             .iter()
             .map(|chapter| {
                 Ok(Chapter {
+                    skip_damaged_gops,
                     paths: chapter.inputs.paths().to_vec(),
                     layout: DecodedLayout::inspect(chapter)?,
                     start: chapter.timeline_start,
@@ -543,10 +573,12 @@ impl PairedPreviewReader {
                 &mut self.stats,
             )?;
             let [a, b] = receive_lenses(workers, &mut self.stats, false);
-            let a =
-                a?.ok_or_else(|| invalid("selected camera A frame disappeared during transfer"))?;
-            let b =
-                b?.ok_or_else(|| invalid("selected camera B frame disappeared during transfer"))?;
+            let a = a?
+                .frame
+                .ok_or_else(|| invalid("selected camera A frame disappeared during transfer"))?;
+            let b = b?
+                .frame
+                .ok_or_else(|| invalid("selected camera B frame disappeared during transfer"))?;
             if a.frame.pts() != Some(pair.a_pts)
                 || b.frame.pts() != Some(pair.b_pts)
                 || a.time_base != pair.a_time_base
@@ -685,8 +717,46 @@ impl PairedPreviewReader {
                 }
             };
             let [a, b] = receive_lenses(workers, &mut self.stats, speculative);
-            let a = a?;
-            let b = b?;
+            let [a, b] = [a?, b?];
+            let recover = a.skipped_damage || b.skipped_damage;
+            let mut lenses = [a.frame, b.frame];
+            if recover {
+                // One eye may lose an entire GOP while the other remains valid.
+                // Consume the earlier eye until a real simultaneous pair exists.
+                while let [Some(a), Some(b)] = &lenses {
+                    let order = compare_pts(
+                        a.frame
+                            .pts()
+                            .ok_or_else(|| invalid("camera A preview timestamp missing"))?,
+                        a.time_base,
+                        b.frame
+                            .pts()
+                            .ok_or_else(|| invalid("camera B preview timestamp missing"))?,
+                        b.time_base,
+                    );
+                    if order == 0 {
+                        break;
+                    }
+                    check_cancel(&cancel)?;
+                    let earlier = usize::from(order > 0);
+                    let next = ReadRequest {
+                        time: None,
+                        ..request.clone()
+                    };
+                    workers[earlier]
+                        .sender
+                        .as_ref()
+                        .ok_or_else(|| invalid("preview worker stopped"))?
+                        .send(WorkerRequest::Read(next))
+                        .map_err(|_| invalid("preview worker stopped"))?;
+                    lenses[earlier] =
+                        receive_lens(&workers[earlier], earlier, &mut self.stats)?.frame;
+                }
+                if lenses.iter().any(Option::is_none) {
+                    lenses = [None, None];
+                }
+            }
+            let [a, b] = lenses;
             check_cancel(&request.cancel)?;
             check_cancel(&cancel)?;
             if request.chapter != chapter_index {
@@ -751,6 +821,8 @@ impl Drop for PairedPreviewReader {
 }
 
 struct LensReader {
+    skip_damaged_gops: bool,
+    skipped_damage: bool,
     input: ffmpeg::format::context::Input,
     decoder: ffmpeg::codec::decoder::Video,
     index: usize,
@@ -788,22 +860,13 @@ impl LensReader {
         let origin_pts = stream.start_time();
         let origin_micros = origin_pts.rescale(time_base, (1, 1_000_000));
         let index = stream.index();
-        let mut context =
-            ffmpeg::codec::context::Context::from_parameters(stream.parameters()).map_err(media)?;
-        if acceleration == PreviewAcceleration::Auto {
-            initialize_hardware(&mut context);
-        }
-        context.set_threading(ffmpeg::codec::threading::Config {
-            kind: ffmpeg::codec::threading::Type::Frame,
-            count: 4,
-        });
-        unsafe {
-            (*context.as_mut_ptr()).max_pixels = crate::stream::MAX_FRAME_PIXELS as i64;
-        }
-        let decoder = crate::stream::checked_video_decoder(context)
-            .video()
-            .map_err(media)?;
+        let recover = chapter.skip_damaged_gops && acceleration == PreviewAcceleration::Software;
+        let decoder = Self::decoder(stream.parameters(), acceleration, recover)?;
         Ok(Self {
+            // Give the portable decoder a chance to recover a hardware failure
+            // at the same PTS before declaring any source pictures unusable.
+            skip_damaged_gops: recover,
+            skipped_damage: false,
             input,
             decoder,
             index,
@@ -813,6 +876,47 @@ impl LensReader {
             last_pts: None,
             eof: false,
         })
+    }
+
+    fn decoder(
+        parameters: ffmpeg::codec::Parameters,
+        acceleration: PreviewAcceleration,
+        recover: bool,
+    ) -> Result<ffmpeg::codec::decoder::Video> {
+        let mut context =
+            ffmpeg::codec::context::Context::from_parameters(parameters).map_err(media)?;
+        if acceleration == PreviewAcceleration::Auto {
+            initialize_hardware(&mut context);
+        }
+        // Keep strict HEVC errors on the submitting decoder thread. FFmpeg's
+        // threaded output can expose a concealed picture before a later error.
+        context.set_threading(if recover {
+            ffmpeg::codec::threading::Config::count(1)
+        } else {
+            ffmpeg::codec::threading::Config {
+                kind: ffmpeg::codec::threading::Type::Frame,
+                count: 4,
+            }
+        });
+        unsafe {
+            (*context.as_mut_ptr()).max_pixels = crate::stream::MAX_FRAME_PIXELS as i64;
+        }
+        crate::stream::checked_video_decoder(context)
+            .video()
+            .map_err(media)
+    }
+
+    fn discard_damaged_gop(&mut self) -> Result<()> {
+        // Some HEVC decoders emit a concealed picture with the damaged packet's
+        // PTS after avcodec_flush_buffers. Drop the entire codec context so
+        // neither that picture nor its reference surfaces can be presented.
+        let stream = self
+            .input
+            .stream(self.index)
+            .ok_or_else(|| invalid("preview stream disappeared"))?;
+        self.decoder = Self::decoder(stream.parameters(), PreviewAcceleration::Software, true)?;
+        self.skipped_damage = true;
+        Ok(())
     }
 
     fn read_frame(
@@ -834,6 +938,7 @@ impl LensReader {
                 self.seek(target)?;
             }
         }
+        let mut need_keyframe = false;
         loop {
             check_cancel(cancel)?;
             let mut frame = ffmpeg::frame::Video::empty();
@@ -843,12 +948,15 @@ impl LensReader {
                         invalid("lens frame has no original presentation timestamp")
                     })?;
                     if frame.is_corrupt() || frame.has_decode_errors() {
-                        return Err(invalid("a decoded lens frame is corrupt"));
+                        if self.skip_damaged_gops {
+                            self.discard_damaged_gop()?;
+                            need_keyframe = true;
+                            continue;
+                        }
+                        return Err(media(ffmpeg::Error::InvalidData));
                     }
-                    if self.last_pts.is_some_and(|last| pts <= last) {
-                        return Err(invalid(
-                            "lens presentation timestamps are duplicated or nonmonotonic",
-                        ));
+                    if let Some(last) = self.last_pts.filter(|&last| pts <= last) {
+                        return Err(invalid(format!("lens presentation timestamps are duplicated or nonmonotonic ({last} then {pts})")));
                     }
                     self.last_pts = Some(pts);
                     if time.is_some_and(|time| {
@@ -864,6 +972,10 @@ impl LensReader {
                     }));
                 }
                 Err(ffmpeg::Error::Eof) => return Ok(None),
+                Err(ffmpeg::Error::InvalidData) if self.skip_damaged_gops => {
+                    self.discard_damaged_gop()?;
+                    need_keyframe = true;
+                }
                 Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::ffi::EAGAIN => {}
                 Err(error) => return Err(media(error)),
             }
@@ -875,6 +987,15 @@ impl LensReader {
                         if packet.stream() != self.index {
                             continue;
                         }
+                        if self.skip_damaged_gops && packet.is_corrupt() {
+                            self.discard_damaged_gop()?;
+                            need_keyframe = true;
+                            continue;
+                        }
+                        if need_keyframe && !packet.is_key() {
+                            continue;
+                        }
+                        need_keyframe = false;
                         // Non-reference pictures before the target cannot contribute
                         // pixels to that target or any later picture. Keep every
                         // reference picture and all pictures at/after target, using
@@ -889,7 +1010,14 @@ impl LensReader {
                             ffmpeg::Discard::None
                         };
                         self.decoder.skip_frame(discard);
-                        self.decoder.send_packet(&packet).map_err(media)?;
+                        match self.decoder.send_packet(&packet) {
+                            Err(ffmpeg::Error::InvalidData) if self.skip_damaged_gops => {
+                                self.discard_damaged_gop()?;
+                                need_keyframe = true;
+                                continue;
+                            }
+                            result => result.map_err(media)?,
+                        }
                         break;
                     }
                     Err(ffmpeg::Error::Eof) => {
@@ -1161,6 +1289,7 @@ mod tests {
             String::from_utf8_lossy(&output.stderr)
         );
         Arc::new(vec![Chapter {
+            skip_damaged_gops: false,
             paths: vec![path],
             layout: DecodedLayout {
                 lenses: [
@@ -1306,8 +1435,8 @@ mod tests {
         for read in [seek, request] {
             request_lenses(&workers, read, &mut stats).unwrap();
             let [a, b] = receive_lenses(&workers, &mut stats, false);
-            let a = a.unwrap().unwrap();
-            let b = b.unwrap().unwrap();
+            let a = a.unwrap().frame.unwrap();
+            let b = b.unwrap().frame.unwrap();
             assert_eq!(a.frame.pts(), b.frame.pts());
             timestamps.push(a.frame.pts().unwrap());
         }

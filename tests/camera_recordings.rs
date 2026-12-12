@@ -48,7 +48,7 @@ struct Sdk {
     color_transfer: String,
     #[cfg(feature = "cli")]
     movie: Movie,
-    #[cfg(feature = "cli")]
+    #[cfg(feature = "media")]
     damage: Option<Damage>,
 }
 
@@ -103,11 +103,12 @@ struct Movie {
     start_us: i64,
     duration_us: i64,
 }
-#[cfg(feature = "cli")]
+#[cfg(feature = "media")]
 #[derive(Deserialize)]
 struct Damage {
     clean_ordinals: Vec<u64>,
     damaged_video_ordinal: u64,
+    #[cfg(feature = "cli")]
     motion_gap_ordinals: Vec<u64>,
 }
 

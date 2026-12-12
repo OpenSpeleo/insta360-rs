@@ -478,41 +478,43 @@ fn prefetched_mismatched_lenses_are_drained_before_recovery() {
     let dir = tempfile::tempdir().unwrap();
     let path = original(dir.path(), "lookahead-missing", true, true);
     let sequence = RecordingSequence::single(InputSet::new(vec![path]).unwrap()).unwrap();
-    let mut preview = PairedPreviewReader::new(&sequence, PreviewAcceleration::Software).unwrap();
-    preview
-        .frame_at(Duration::from_millis(100), cancel())
-        .unwrap();
-    preview.prefetch_next(cancel()).unwrap();
-    assert_eq!(
+    for open in [PairedPreviewReader::new, PairedPreviewReader::for_playback] {
+        let mut preview = open(&sequence, PreviewAcceleration::Software).unwrap();
         preview
+            .frame_at(Duration::from_millis(100), cancel())
+            .unwrap();
+        preview.prefetch_next(cancel()).unwrap();
+        assert_eq!(
+            preview
+                .next_pair(cancel())
+                .unwrap()
+                .unwrap()
+                .timestamp_micros,
+            133_333
+        );
+        preview.prefetch_next(cancel()).unwrap();
+        let error = preview
             .next_pair(cancel())
-            .unwrap()
-            .unwrap()
-            .timestamp_micros,
-        133_333
-    );
-    preview.prefetch_next(cancel()).unwrap();
-    let error = preview
-        .next_pair(cancel())
-        .err()
-        .expect("missing partner fails");
-    assert!(error.to_string().contains("not simultaneous"), "{error}");
-    assert_eq!(
-        preview
-            .frame_at(Duration::from_millis(200), cancel())
-            .unwrap()
-            .timestamp_micros,
-        200_000
-    );
-    preview.prefetch_next(cancel()).unwrap();
-    assert_eq!(
-        preview
-            .next_pair(cancel())
-            .unwrap()
-            .unwrap()
-            .timestamp_micros,
-        233_333
-    );
+            .err()
+            .expect("missing partner fails");
+        assert!(error.to_string().contains("not simultaneous"), "{error}");
+        assert_eq!(
+            preview
+                .frame_at(Duration::from_millis(200), cancel())
+                .unwrap()
+                .timestamp_micros,
+            200_000
+        );
+        preview.prefetch_next(cancel()).unwrap();
+        assert_eq!(
+            preview
+                .next_pair(cancel())
+                .unwrap()
+                .unwrap()
+                .timestamp_micros,
+            233_333
+        );
+    }
 }
 
 #[test]

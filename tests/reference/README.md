@@ -148,6 +148,23 @@ independently of the SDK's motion implementation.
    normals estimates vertical. Choose its sign towards the top endpoints. This
    calculation uses only image coordinates and camera calibration.
 
+For row timing, strictly decode both tracks at 1440×1440 grayscale. Use pairs
+(i, i+3) beginning at i = 4, 9, …, 314. Track up to 1300 corners in a
+550-pixel-radius circle with quality 0.012, minimum separation 14 pixels and a
+31×31 tracking window. Retain round trips within 0.8 pixel. Within each
+alternating set of pairs, rank the windows by the change in measured gyro
+velocity and retain the upper half. Use the recorded exposure clock for each
+physical lens. Fit an independent translation direction on the even-indexed
+features for each timing hypothesis, then score spherical epipolar residuals on
+the odd-indexed features.
+
+The [X6 binary reference](../fixtures/x6-readout-vectors.bin) stores 15 held-out
+windows using the X4 little-endian layout. Each contains the starting ordinal,
+five fitted translation vectors per lens and 96 evenly sampled held-out feature
+pairs per lens. The regression reads the original X6 exposure and gyro records
+to compare the production row rotations with the zero-sweep, reversed and
+half-sweep-shifted hypotheses.
+
 ## Recording catalog reference measurements
 
 Use the original Git LFS object to measure a new entry in the

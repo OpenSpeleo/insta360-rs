@@ -72,13 +72,19 @@ image measurements.
 [Image measurements](../tests/fixtures/x6_optical_motion.json) and
 [reproduction steps](../tests/reference/README.md#x6-image-derived-motion).
 
-The recorded 19.52 ms sweep produced different results across the two lenses. On
-15 held-out high-motion windows, the centered top-to-bottom model reduced the
-median per-window, translation-compensated feature error to 0.80 times the
-uncorrected error on physical lens 1. Physical lens 0 gave 1.03 across the same
-windows. Its result was sensitive to the foreground mask and exposure
-assignment. Automatic mode therefore prepares global stabilization and reports
-that readout was omitted. Required readout reports a capability error.
+The camera reports a 19.52 ms active-image sweep. Each physical lens scans top
+to bottom around its own exposure center. The initial 720-pixel measurements
+were inconclusive for lens 0. An independent 1440-pixel decode sampled different
+frame pairs. On 15 held-out high-motion windows the centered sweep reduced
+median feature error to 0.874 of the global-pose baseline on physical lens 0 and
+0.751 on lens 1. Reversing the sweep raised those ratios to 1.222 and 1.385.
+Clock assignment follows the recorded track order. The optical comparison alone
+does not distinguish the two exposure clocks.
+
+Auto and Required both apply the measured sweep in this capture mode. The
+firmware, crop, lens dimensions and track transforms constrain qualification.
+See the
+[reference measurements](../tests/reference/README.md#x6-image-derived-motion).
 
 ## X4 motion qualification
 
