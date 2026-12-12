@@ -8,10 +8,17 @@ details are intentionally omitted.
 
 ### Features
 
+- Stitch and stabilize supported Insta360 X4 footage with the recorded lens
+  guards and export playable clips from intact sections.
+
 - Consolidate recording metadata alongside continuous camera streams.
 
 - Use available graphics hardware for AI underwater color restoration and
   stitching. f97b7fa
+
+### Fixes
+
+- Improve compatibility of exported HEVC videos with macOS players.
 
 ### Platform support
 
