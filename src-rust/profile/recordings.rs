@@ -115,6 +115,13 @@ const X4_AUXILIARY: AuxiliaryLayout = AuxiliaryLayout {
     ae_flicker: false,
 };
 
+const X4_AIR_MOTION: MotionRules = MotionRules {
+    capture: None,
+    readout: ReadoutPolicy::Recorded,
+    #[cfg(feature = "media")]
+    scoped_gravity_window_secs: Some(4),
+};
+
 const X5_MOTION: MotionRules = MotionRules {
     capture: None,
     readout: ReadoutPolicy::Recorded,
@@ -178,7 +185,7 @@ impl CameraProfile {
     pub(crate) fn recording_formats(&self) -> RecordingFormats {
         match self.camera {
             CameraModel::X4Air => RecordingFormats {
-                motion: Some(X5_MOTION),
+                motion: Some(X4_AIR_MOTION),
                 #[cfg(feature = "media")]
                 auxiliary: None,
                 #[cfg(feature = "media")]
