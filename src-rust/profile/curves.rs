@@ -1,5 +1,5 @@
 //! Vendor physical curves used for accessory conversion, not per-unit calibration.
-use super::{android_binary_provenance, binary_provenance, ProfileProvenance};
+use super::{android_binary_provenance, binary_provenance, studio_provenance, ProfileProvenance};
 
 /// Generic angle-in-degrees to physical-radius polynomial from the SDK.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -381,6 +381,13 @@ const CURVES: &[PhysicalCurve] = &[
         ),
     },
     PhysicalCurve {
+        lens_id: 156,
+        coefficients: [0.0, 0.0319439907, -9.41567e-05, 2.5305e-06, -1.47e-08],
+        provenance: studio_provenance(
+            "ins::Lens::getCoeff arm64 0x417a34, dispatch table 0x43c9124",
+        ),
+    },
+    PhysicalCurve {
         lens_id: 193,
         coefficients: [
             0.0,
@@ -391,6 +398,19 @@ const CURVES: &[PhysicalCurve] = &[
         ],
         provenance: binary_provenance(
             "ins::Lens::getCoeff arm64 0x1fabc0; dispatch table0x5073430",
+        ),
+    },
+    PhysicalCurve {
+        lens_id: 196,
+        coefficients: [
+            0.0,
+            0.023690503074,
+            -3.0558236e-05,
+            1.492252e-06,
+            -1.2154e-08,
+        ],
+        provenance: studio_provenance(
+            "ins::Lens::getCoeff arm64 0x4183f0, dispatch table 0x43c9124",
         ),
     },
     PhysicalCurve {

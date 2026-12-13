@@ -1,7 +1,10 @@
 //! Bounded readers for the ISO-BMFF portion and proprietary trailer of INSV files.
 
 mod capture;
-pub use capture::{CaptureDetail, CaptureEnum, ContinueRecordInfo};
+pub use capture::{
+    CaptureDetail, CaptureEnum, ContinueRecordInfo, EisCrop, FrameRate, OffsetCalibration,
+    ShootingLut,
+};
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -177,6 +180,78 @@ pub struct RecordInfo {
     pub size: u64,
 }
 
+/// Studio ExtraType descriptor for an indexed payload. Names identify records,
+/// without asserting that the payload encoding or version is supported.
+pub fn record_type_name(id: u8) -> Option<&'static str> {
+    Some(match id {
+        1 => "EXTRA_TYPE_METADATA",
+        2 => "EXTRA_TYPE_THUMBNAIL",
+        3 => "EXTRA_TYPE_GYRO",
+        4 => "EXTRA_TYPE_EXPOSURE",
+        5 => "EXTRA_TYPE_EXT_THUMBNAIL",
+        6 => "EXTRA_TYPE_FRAME_PTS",
+        7 => "EXTRA_TYPE_GPS",
+        8 => "EXTRA_TYPE_STAR_NUM",
+        9 => "EXTRA_TYPE_AAA_DATA",
+        10 => "EXTRA_TYPE_HIGHLIGHT",
+        11 => "EXTRA_TYPE_AAA_SIM",
+        12 => "EXTRA_TYPE_EXPOTIME_VIN1",
+        13 => "EXTRA_TYPE_MAGNETIC",
+        14 => "EXTRA_TYPE_EULER",
+        15 => "EXTRA_TYPE_SECGYRO",
+        16 => "EXTRA_TYPE_SPEED",
+        17 => "EXTRA_TYPE_TBOX",
+        18 => "EXTRA_TYPE_EDITOR",
+        19 => "EXTRA_TYPE_HEARTRATE",
+        20 => "EXTRA_TYPE_FORWARD_DIRECTION",
+        21 => "EXTRA_TYPE_UPVIEW",
+        22 => "EXTRA_TYPE_SHELL_RECOGNITION_DATA",
+        23 => "EXTRA_TYPE_POS",
+        24 => "EXTRA_TYPE_TIMELAPSE_QUAT",
+        25 => "EXTRA_TYPE_QUATERNION",
+        26 => "EXTRA_TYPE_APEI",
+        27 => "EXTRA_TYPE_BEISP_DYNAMICDATA",
+        28 => "EXTRA_TYPE_BEISP_STATICDATA",
+        29 => "EXTRA_TYPE_AEFLICKER",
+        30 => "EXTRA_TYPE_VEHICAL_INFO",
+        31 => "EXTRA_TYPE_TRAJECTORYSEGMENT",
+        32 => "EXTRA_TYPE_PLANEVIEW",
+        33 => "EXTRA_TYPE_AUTOEDIT_META",
+        34 => "EXTRA_TYPE_ADVANCEFUNC_META",
+        35 => "EXTRA_TYPE_DGMAG_DATA",
+        36 => "EXTRA_TYPE_TM_DATA",
+        37 => "EXTRA_TYPE_UAV_QUAT_VEL",
+        38 => "EXTRA_TYPE_TEMP_COMPENSATION",
+        39 => "EXTRA_TYPE_3A_DESCRIPTION",
+        40 => "EXTRA_TYPE_TRACK_INFO",
+        41 => "EXTRA_TYPE_EISSUBTITLE",
+        42 => "EXTRA_TYPE_RECIPE",
+        48 => "EXTRA_TYPE_UAV_TRACK_STAT",
+        49 => "EXTRA_TYPE_UAV_STATUS",
+        50 => "EXTRA_TYPE_TRACK_BOX",
+        51 => "EXTRA_TYPE_ONLINE_QUATERNION",
+        52 => "EXTRA_TYPE_SUB_STREAM_EXPOSURE",
+        53 => "EXTRA_TYPE_SENSOR_MODULE_TEMPER",
+        54 => "EXTRA_TYPE_SUB_STREAM_EXPOTIME_VIN1",
+        55 => "EXTRA_TYPE_PANO_EDITOR_RESULT",
+        56 => "EXTRA_TYPE_PLANEVIEW_V2",
+        57 => "EXTRA_TYPE_PANO_STILL_ROT",
+        58 => "EXTRA_TYPE_TM01_DATA",
+        59 => "EXTRA_TYPE_FLIGHT_INFO",
+        60 => "EXTRA_TYPE_THUMBNAIL_SMALL",
+        61 => "EXTRA_TYPE_TRIM_EXPOSURE_OFFSET",
+        _ => return None,
+    })
+}
+
+impl RecordInfo {
+    /// Preview or recognition images omitted from photogrammetry sidecars.
+    /// Full archive extraction preserves these records.
+    pub fn is_image_record(&self) -> bool {
+        matches!(self.id, 2 | 5 | 22 | 60)
+    }
+}
+
 /// A factory calibration string embedded in an INSV recording.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct EmbeddedOffset {
@@ -275,10 +350,12 @@ protobuf_enum! {
 protobuf_enum! {
     /// Video codec recorded in `INSPBExtraMetadata.codecType` (tag 132).
     pub enum CodecType {
-        Unknown = 1,
-        H264 = 2,
-        H265 = 3,
-        Mjpeg = 4,
+        Unknown = 0,
+        H264 = 1,
+        H265 = 2,
+        Mjpeg = 3,
+        H264Intra = 4,
+        H265Intra = 5,
     }
 }
 
@@ -290,6 +367,7 @@ protobuf_enum! {
         V2 = 2,
         V3 = 3,
         V6 = 4,
+        V8 = 5,
     }
 }
 
@@ -331,6 +409,8 @@ protobuf_enum! {
         DiveCaseProUnderwater = 10,
         DiveCaseProAboveWater = 11,
         Nd128 = 12,
+        FilterJoystick = 13,
+        G01Protect = 14,
     }
 }
 
@@ -383,7 +463,46 @@ protobuf_enum! {
         MicroLens11_6Cm = 10,
         MicroLens21_5Cm = 11,
         MicroLens38Cm = 12,
+        Telephoto50Mm = 13,
+        WideAngle180 = 14,
+        Telephoto85Mm = 15,
+        Nd16 = 16,
+        Nd32 = 17,
+        Nd64 = 18,
+        Telephoto200Mm = 19,
+        UvFilter = 20,
+        DivingHousing = 21,
+        WideAngleSoftFocus = 22,
+        WideAngleNd16 = 23,
+        WideAngleNd32 = 24,
+        WideAngleNd64 = 25,
+        WideAngleDivingHousing = 26,
+        UvFilterSoftFocus = 27,
+        UvFilterNd16 = 28,
+        UvFilterNd32 = 29,
+        UvFilterNd64 = 30,
+        UvFilterDivingHousing = 31,
     }
+}
+
+protobuf_enum! {
+    /// EVO fold state in tag 32.
+    pub enum EvoStatusMode { Unknown = 0, Degrees180 = 1, Degrees360 = 2 }
+}
+
+protobuf_enum! {
+    /// Capture recommendation (157), independent of the recorded AI switch (107).
+    pub enum StitchRecommendation { Unknown = 0, Ai2 = 1 }
+}
+
+protobuf_enum! {
+    /// Recorded video depth declaration for the main or optional stream.
+    pub enum VideoBitDepth { Unknown = 0, Bits8 = 1, Bits10 = 2, Bits12 = 3, Bits16 = 4 }
+}
+
+protobuf_enum! {
+    /// Recorded color space (205), separate from transfer and capture mode.
+    pub enum VideoColorSpace { Unknown = 0, Bt709 = 1, DisplayP3 = 2, Bt2020Hlg = 3, DolbyVision84 = 4 }
 }
 
 /// A validated sensor-to-encoded-frame crop from the nested tag-27 message.
@@ -449,9 +568,43 @@ pub enum FileSplitType {
     Other(u32),
 }
 
+/// Processing evidence from the simultaneous companion of a two-file chapter.
+/// The original files retain independent metadata and record inventories.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CompanionMetadata {
+    pub(crate) offset_state: Option<OffsetState>,
+    pub(crate) guard_detected_type: Option<GuardDetectedType>,
+    pub(crate) lens_accessory_type: Option<LensAccessoryType>,
+    pub(crate) recorded_color_mode: Option<RecordedColorMode>,
+    pub(crate) recorded_color_mode_invalid: bool,
+    hdr: bool,
+    unsupported_projection: bool,
+    realtime_clock: bool,
+}
+
+impl From<&InsvInspection> for CompanionMetadata {
+    fn from(inspection: &InsvInspection) -> Self {
+        let metadata = &inspection.metadata;
+        Self {
+            offset_state: metadata.offset_state,
+            guard_detected_type: metadata.guard_detected_type,
+            lens_accessory_type: metadata.lens_accessory_type,
+            recorded_color_mode: metadata.recorded_color_mode,
+            recorded_color_mode_invalid: metadata.recorded_color_mode_invalid,
+            hdr: metadata.has_hdr_declaration(),
+            unsupported_projection: metadata.has_unsupported_projection(),
+            realtime_clock: inspection.supports_realtime_clock(),
+        }
+    }
+}
+
 /// Metadata required by calibration and motion processing.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct InsvMetadata {
+    /// Available on paired chapters only. Never attribute companion fields
+    /// to the primary file in per-input metadata exports.
+    #[serde(skip)]
+    pub companion: Option<CompanionMetadata>,
     /// Recording identity and raw submedia position from protobuf field 26.
     pub recording_group: Option<RecordingGroup>,
     /// Temporal split declaration from protobuf field 88.
@@ -464,8 +617,7 @@ pub struct InsvMetadata {
     pub camera_name: Option<String>,
     /// Camera firmware version.
     pub firmware: Option<String>,
-    /// Raw gamma label (tag 22). Studio identifies I-Log by the exact `"I_Log"`
-    /// value; legacy `"log"` alone does not identify that transfer curve.
+    /// Raw gamma label (tag 22) for inspection. Automatic conversion uses tag 212.
     /// Conflicting duplicates or invalid values leave this unset.
     pub gamma_mode: Option<String>,
     /// Explicit capture color mode (tag 212, nested tag 8), when unambiguous.
@@ -478,6 +630,8 @@ pub struct InsvMetadata {
     /// Consumers must not treat this as an absent mode and fall back to gamma
     /// metadata for a color conversion. Valid empty messages leave this false.
     pub recorded_color_mode_invalid: bool,
+    /// A valid Dolby declaration was present even if tag 212 was ambiguous.
+    pub recorded_dolby: bool,
     /// Embedded base and original calibration offsets.
     pub offsets: Vec<EmbeddedOffset>,
     /// Embedded optical/accessory profiles.
@@ -499,7 +653,7 @@ pub struct InsvMetadata {
     /// Number of primary and secondary exposure samples.
     pub exposure_sample_count: u64,
     /// Integer nominal frame rate from metadata, when present.
-    pub nominal_frame_rate: Option<u32>,
+    pub nominal_frame_rate: Option<i32>,
     /// Sensor-to-encoded-frame crop. Invalid zero-sized crop messages are retained
     /// in [`Self::unknown_fields`] instead of being applied.
     pub crop_window: Option<CropWindow>,
@@ -507,10 +661,10 @@ pub struct InsvMetadata {
     pub rolling_shutter_time: Option<f64>,
     /// Whether the recording declares a gyro timestamp adjustment (tag 29).
     pub has_gyro_timestamp_adjust: Option<bool>,
-    /// Legacy timelapse frame interval from tag 30, in seconds unless
+    /// Timelapse frame interval from tag 30, in seconds unless
     /// [`Self::timelapse_interval_is_milliseconds`] is true.
-    pub timelapse_interval: Option<f64>,
-    /// Firmware marker indicating that the legacy timelapse interval uses
+    pub timelapse_interval: Option<u32>,
+    /// Firmware marker indicating that the timelapse interval uses
     /// milliseconds instead of seconds (tag 59).
     pub timelapse_interval_is_milliseconds: Option<bool>,
     /// Direct millisecond timelapse interval used by recent cameras (tag 133).
@@ -554,6 +708,121 @@ pub struct InsvMetadata {
     pub unknown_fields: Vec<UnknownMetadataField>,
 }
 
+impl InsvMetadata {
+    /// The capture mode for the whole chapter. Keep ambiguous declarations
+    /// distinct from absent metadata when comparing chapters or selecting a LUT.
+    pub(crate) fn capture_color_mode(&self) -> std::result::Result<Option<RecordedColorMode>, ()> {
+        let other = self.companion.as_ref();
+        let companion_mode = other.and_then(|other| other.recorded_color_mode);
+        if self.recorded_color_mode_invalid
+            || other.is_some_and(|other| other.recorded_color_mode_invalid)
+            || self
+                .recorded_color_mode
+                .zip(companion_mode)
+                .is_some_and(|(a, b)| a != b)
+        {
+            Err(())
+        } else {
+            Ok(self.recorded_color_mode.or(companion_mode))
+        }
+    }
+
+    /// All color declarations, so a duplicate SDR tag cannot mask an HDR declaration.
+    pub fn video_color_spaces(&self) -> impl Iterator<Item = VideoColorSpace> + '_ {
+        self.unknown_fields
+            .iter()
+            .filter_map(|field| match (&field.value, field.number) {
+                (UnknownMetadataValue::Varint(value), 205) => {
+                    Some(VideoColorSpace::from_raw(u32::try_from(*value).ok()?))
+                }
+                _ => None,
+            })
+    }
+
+    /// Whether the camera explicitly declared a stereo 180-degree recording.
+    pub fn is_evo_180(&self) -> bool {
+        self.unknown_fields.iter().any(|field| {
+            field.number == 32
+                && field.value
+                    == UnknownMetadataValue::Varint(u64::from(
+                        EvoStatusMode::Degrees180.raw_value(),
+                    ))
+        })
+    }
+
+    /// Whether either lens explicitly declares an incompatible projection.
+    pub fn has_unsupported_projection(&self) -> bool {
+        self.is_evo_180()
+            || matches!(
+                self.file_category,
+                Some(
+                    FileCategory::Plane
+                        | FileCategory::WideAngle
+                        | FileCategory::EquirectangularPanorama
+                        | FileCategory::DoubleHalfFisheyePanorama
+                        | FileCategory::Other(_)
+                )
+            )
+            || matches!(self.pano_record_type, Some(PanoRecordType::Other(_)))
+            || self
+                .companion
+                .as_ref()
+                .is_some_and(|other| other.unsupported_projection)
+    }
+
+    /// Whether either lens declares HDR, including conflicting capture modes.
+    pub fn has_hdr_declaration(&self) -> bool {
+        self.recorded_dolby
+            || self.recorded_color_mode == Some(RecordedColorMode::Dolby)
+            || self.video_color_spaces().any(|space| {
+                matches!(
+                    space,
+                    VideoColorSpace::Bt2020Hlg | VideoColorSpace::DolbyVision84
+                )
+            })
+            || self.companion.as_ref().is_some_and(|other| other.hdr)
+    }
+
+    /// Positive capture interval. Tag 133 supplies milliseconds directly.
+    pub fn timelapse_duration(&self) -> Option<Duration> {
+        if let Some(ms) = self.timelapse_interval_ms.filter(|ms| *ms > 0) {
+            return Some(Duration::from_millis(ms));
+        }
+        let interval = u64::from(self.timelapse_interval.filter(|value| *value > 0)?);
+        Some(if self.timelapse_interval_is_milliseconds == Some(true) {
+            Duration::from_millis(interval)
+        } else {
+            Duration::from_secs(interval)
+        })
+    }
+
+    /// Whether ordinary real-time motion alignment is unsafe for this capture.
+    pub fn has_timelapse(&self) -> bool {
+        self.timelapse_duration().is_some()
+            || self.recording_group.as_ref().is_some_and(|group| {
+                // LiveStabilization groups TimeShift with moving and static time-lapse.
+                matches!(group.capture_type, 2 | 8 | 9)
+            })
+    }
+
+    pub(crate) fn malformed_clock_tag(&self) -> Option<u32> {
+        self.unknown_fields
+            .iter()
+            .map(|field| field.number)
+            .find(|tag| matches!(tag, 24 | 28 | 29 | 30 | 59 | 62 | 64 | 133))
+    }
+
+    pub(crate) fn supports_realtime_clock(&self) -> bool {
+        !self.sequence_metadata_invalid
+            && !self.has_timelapse()
+            && self.malformed_clock_tag().is_none()
+            && self
+                .companion
+                .as_ref()
+                .is_none_or(|other| other.realtime_clock)
+    }
+}
+
 /// Structural and metadata inspection result for one INSV file.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InsvInspection {
@@ -573,6 +842,18 @@ pub struct InsvInspection {
     pub duration: Option<Duration>,
     /// Frame rate derived from sample timing.
     pub fps: Option<f64>,
+}
+
+impl InsvInspection {
+    /// Whether ordinary video-clock alignment is permitted by both inputs.
+    /// Callers must still validate the required anchors, units and samples.
+    pub fn supports_realtime_clock(&self) -> bool {
+        self.metadata.supports_realtime_clock()
+            && !self
+                .records
+                .iter()
+                .any(|record| matches!(record.id, 6 | 128))
+    }
 }
 
 /// A bounded `Read + Seek` INSV parser.
@@ -612,7 +893,10 @@ impl<R: Read + Seek> InsvReader<R> {
         if !movie.video_tracks.is_empty() {
             metadata.video_track_count = u32::try_from(movie.video_tracks.len()).ok();
         }
-        let fps = movie.fps.or(metadata.nominal_frame_rate.map(f64::from));
+        let fps = movie.fps.or(metadata
+            .nominal_frame_rate
+            .filter(|rate| *rate > 0)
+            .map(f64::from));
 
         Ok(InsvInspection {
             boxes,
@@ -1595,7 +1879,7 @@ impl<R: Read + Seek> InsvReader<R> {
         })
     }
 
-    fn read_exact_at(&mut self, offset: u64, length: usize) -> Result<Vec<u8>> {
+    pub(crate) fn read_exact_at(&mut self, offset: u64, length: usize) -> Result<Vec<u8>> {
         let length_u64 = u64::try_from(length)
             .map_err(|_| Error::InvalidMedia("requested read length overflows".into()))?;
         if offset > self.file_size || length_u64 > self.file_size - offset {
@@ -1626,10 +1910,13 @@ pub fn probe(inputs: &InputSet) -> Result<MediaInfo> {
         inspections.push(inspection);
     }
 
+    validate_pair_inspections(&inspections)?;
+    if let [primary, secondary] = inspections.as_mut_slice() {
+        primary.metadata.companion = Some(CompanionMetadata::from(&*secondary));
+    }
     let primary = inspections
         .first()
         .ok_or_else(|| Error::InvalidMedia("input set is empty".into()))?;
-    validate_pair_inspections(&inspections)?;
 
     let mut tracks = Vec::new();
     for inspection in &inspections {
@@ -1836,13 +2123,11 @@ pub fn decode_metadata_record(data: &[u8]) -> Result<InsvMetadata> {
 
 pub(crate) fn parse_metadata(data: &[u8]) -> Result<InsvMetadata> {
     let fields = protobuf_fields(data)?;
-    let recorded_color_mode = parse_recorded_color_mode(&fields);
     let mut metadata = InsvMetadata {
         gamma_mode: parse_gamma_mode(&fields),
-        recorded_color_mode_invalid: recorded_color_mode.is_err(),
-        recorded_color_mode: recorded_color_mode.ok().flatten(),
         ..InsvMetadata::default()
     };
+    parse_recorded_color_mode(&fields, &mut metadata);
     match parse_sequence_metadata(&fields) {
         Ok((group, split)) => {
             metadata.recording_group = group;
@@ -1867,7 +2152,7 @@ pub(crate) fn parse_metadata(data: &[u8]) -> Result<InsvMetadata> {
             (5, ProtobufValue::Bytes(value)) => push_offset(&mut metadata, 1, false, value),
             (17, ProtobufValue::Bytes(value)) => push_offset(&mut metadata, 1, true, value),
             (20, ProtobufValue::Varint(value)) => {
-                metadata.nominal_frame_rate = u32::try_from(*value).ok();
+                metadata.nominal_frame_rate = capture::signed32(*value);
                 metadata.nominal_frame_rate.is_some()
             }
             (24, ProtobufValue::Varint(value)) => {
@@ -1897,15 +2182,9 @@ pub(crate) fn parse_metadata(data: &[u8]) -> Result<InsvMetadata> {
                 metadata.has_gyro_timestamp_adjust = Some(*value != 0);
                 true
             }
-            (30, ProtobufValue::Fixed32(value)) => {
-                let interval = f32::from_bits(*value);
-                if interval.is_finite() && interval >= 0.0 {
-                    metadata.timelapse_interval = Some(f64::from(interval));
-                    true
-                } else {
-                    false
-                }
-            }
+            (30, ProtobufValue::Varint(value)) => u32::try_from(*value)
+                .map(|interval| metadata.timelapse_interval = Some(interval))
+                .is_ok(),
             (53, ProtobufValue::Bytes(value)) => push_offset(&mut metadata, 2, false, value),
             (54, ProtobufValue::Bytes(value)) => push_offset(&mut metadata, 3, false, value),
             (55, ProtobufValue::Bytes(value)) => push_offset(&mut metadata, 2, true, value),
@@ -2099,31 +2378,41 @@ fn parse_gamma_mode(fields: &[ProtobufField<'_>]) -> Option<String> {
     gamma.map(str::to_owned)
 }
 
-fn parse_recorded_color_mode(
-    fields: &[ProtobufField<'_>],
-) -> std::result::Result<Option<RecordedColorMode>, ()> {
-    // iOS SDK 1.10.4's embedded ExtraMetadata descriptor declares message 212,
+fn parse_recorded_color_mode(fields: &[ProtobufField<'_>], metadata: &mut InsvMetadata) {
+    // Studio's embedded ExtraMetadata descriptor declares message 212,
     // nested enum field 8: UNKNOWN=0, STANDARD=1, ILOG=2, DOLBY=3.
     let mut color_mode = None;
     for field in fields.iter().filter(|field| field.number == 212) {
         let ProtobufValue::Bytes(bytes) = field.value else {
-            return Err(());
+            metadata.recorded_color_mode_invalid = true;
+            continue;
         };
-        for nested in protobuf_fields(bytes).map_err(|_| ())? {
+        // Retain valid declarations before a malformed suffix and keep reading
+        // independent messages. Never resynchronize inside a damaged field.
+        let result = visit_protobuf_fields(bytes, |nested| {
             if nested.number != 8 {
-                continue;
+                return;
             }
             let ProtobufValue::Varint(value) = nested.value else {
-                return Err(());
+                metadata.recorded_color_mode_invalid = true;
+                return;
             };
-            let value = RecordedColorMode::from_raw(u32::try_from(value).map_err(|_| ())?);
+            let Ok(value) = u32::try_from(value) else {
+                metadata.recorded_color_mode_invalid = true;
+                return;
+            };
+            let value = RecordedColorMode::from_raw(value);
+            metadata.recorded_dolby |= value == RecordedColorMode::Dolby;
             if color_mode.is_some_and(|previous| previous != value) {
-                return Err(());
+                metadata.recorded_color_mode_invalid = true;
             }
             color_mode = Some(value);
-        }
+        });
+        metadata.recorded_color_mode_invalid |= result.is_err();
     }
-    Ok(color_mode)
+    if !metadata.recorded_color_mode_invalid {
+        metadata.recorded_color_mode = color_mode;
+    }
 }
 
 fn push_offset(metadata: &mut InsvMetadata, version: u8, original: bool, value: &[u8]) -> bool {
@@ -2318,8 +2607,17 @@ enum ProtobufValue<'a> {
 }
 
 fn protobuf_fields(data: &[u8]) -> Result<Vec<ProtobufField<'_>>> {
-    let mut cursor = 0_usize;
     let mut fields = Vec::new();
+    visit_protobuf_fields(data, |field| fields.push(field))?;
+    Ok(fields)
+}
+
+fn visit_protobuf_fields<'a>(
+    data: &'a [u8],
+    mut visit: impl FnMut(ProtobufField<'a>),
+) -> Result<()> {
+    let mut cursor = 0_usize;
+    let mut count = 0;
     while cursor < data.len() {
         let key = read_varint(data, &mut cursor)?;
         let number = key >> 3;
@@ -2362,17 +2660,18 @@ fn protobuf_fields(data: &[u8]) -> Result<Vec<ProtobufField<'_>>> {
                 )))
             }
         };
-        if fields.len() == MAX_PROTOBUF_FIELDS {
+        if count == MAX_PROTOBUF_FIELDS {
             return Err(Error::InvalidMedia(
                 "protobuf metadata field count exceeds the parser limit".into(),
             ));
         }
-        fields.push(ProtobufField {
+        count += 1;
+        visit(ProtobufField {
             number: u32::try_from(number).expect("protobuf field number was range checked"),
             value,
         });
     }
-    Ok(fields)
+    Ok(())
 }
 
 fn retain_unknown_field(field: &ProtobufField<'_>) -> UnknownMetadataField {

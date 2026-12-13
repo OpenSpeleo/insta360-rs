@@ -1,9 +1,9 @@
-//! Housing conversion routes traced in iOS SDK 1.10.4 and Android SDK 2.1.5 ARM64.
+//! Panoramic V6 conversion from Studio 6.1.2 arm64 libstudio_worker.dylib.
 //!
-//! Generic physical curves describe lens behavior, while the converter prefers
-//! the seven-coefficient tables below when `get6thOrderPolynomialCoeffs`
-//! succeeds. C9 water additionally uses a measured native target model and a
-//! 90-degree source scale. Keep these decisions at calibration preparation.
+//! OffsetConvert::convertOffset (0x2ff8354) dispatches selectors through
+//! 0x48a53bc and the secondary tables 0x48a545c, 0x48a5472 and 0x48a5a98.
+//! Fitting a physical curve is only the fallback when getV6distort fails.
+//! All conversion runs once during calibration preparation.
 
 use super::*;
 
@@ -15,23 +15,53 @@ pub(super) fn apply(
     let Some(camera) = camera else {
         return Ok(false);
     };
+    let source_id = calibration.lenses[0].lens_type;
     let target = match (&camera.camera, requested) {
         (CameraModel::X4, OpticalProfile::InvisibleDiveCaseUnderwater) => 86,
         (CameraModel::X4, OpticalProfile::InvisibleDiveCaseAir) => 87,
-        // The X4 can record the plastic guard state with its bare factory
-        // calibration. apply_registered_setup already verified both lens IDs.
-        (CameraModel::X4, OpticalProfile::ProtectorA) if calibration.lenses[0].lens_type == 71 => {
-            107
+        (CameraModel::X4, OpticalProfile::ProtectorS) if source_id == 71 => 106,
+        (CameraModel::X4, OpticalProfile::ProtectorA) if source_id == 71 => 107,
+        (CameraModel::X4, OpticalProfile::ProtectorAS) if source_id == 71 => 108,
+        (CameraModel::X5, OpticalProfile::BareAir) => 113,
+        // ResolveOffsetShell 0x14e679c returns selector 53 even for X5 ND.
+        // Selector 59 (156) is accepted when already encoded.
+        (CameraModel::X5, accessory)
+            if source_id == 113 && accessory.accepts_accessory_lens(115) =>
+        {
+            115
+        }
+        (CameraModel::X5, OpticalProfile::InvisibleDiveCaseUnderwater) => 117,
+        (CameraModel::X5, OpticalProfile::InvisibleDiveCaseAir) => 118,
+        (CameraModel::X5, OpticalProfile::DiveCaseProUnderwater) => 119,
+        (CameraModel::X5, OpticalProfile::DiveCaseProAir) => 120,
+        (CameraModel::X6, accessory)
+            if source_id == 193 && accessory.accepts_accessory_lens(197) =>
+        {
+            197
         }
         (CameraModel::X6, OpticalProfile::InvisibleDiveCaseUnderwater) => 198,
         (CameraModel::X6, OpticalProfile::InvisibleDiveCaseAir) => 199,
+        // ResolveOffsetShell 0x14e603c/0x14e611c and 0x14e67c8. No LG ND
+        // selector exists. Never switch bare suppliers to fit an accessory.
+        (CameraModel::X4Air, accessory)
+            if source_id == 131 && accessory.accepts_accessory_lens(140) =>
+        {
+            140
+        }
+        (CameraModel::X4Air, accessory)
+            if source_id == 142 && accessory.accepts_accessory_lens(141) =>
+        {
+            141
+        }
+        (CameraModel::X4Air, accessory)
+            if source_id == 131 && accessory.accepts_accessory_lens(196) =>
+        {
+            196
+        }
         (CameraModel::X4Air, OpticalProfile::InvisibleDiveCaseUnderwater)
         | (CameraModel::X4Air, OpticalProfile::InvisibleDiveCaseAir) => {
-            // Android ResolveOffsetShell at 0x5416d50/0x5416e84 and
-            // 0x5416eb8/0x5417014 select supplier from bare 131 or 142.
-            // Matching encoded housings already returned before this helper.
             let water = matches!(requested, OpticalProfile::InvisibleDiveCaseUnderwater);
-            match (calibration.lenses[0].lens_type, water) {
+            match (source_id, water) {
                 (131, true) => 147,
                 (142, true) => 148,
                 (131, false) => 149,
@@ -59,34 +89,29 @@ pub(super) fn apply(
         .lens(calibration.lenses[0].lens_type)
         .expect("caller validated source");
     let source_curve = conversion_curve(source.lens_id)?;
-    let target_curve = conversion_curve(target)?;
-    // All fitted routes compute one target model using the first lens xi:
-    // Android normal 0x5b96614..62c, iOS X4 0x1e32140..154 and C9 air
-    // 0x1e2e18c..a8. Source pixel scales remain per-lens. X4 alone preserves
-    // each source xi after sharing the radial fit (no target-xi store).
-    let target_model = if target == 198 {
-        // iOS getV6distort at 0x1e2cfd4, doubles 0x529dc40 and
-        // literal stores 0x1e2cff0..d014. Tail coefficients stay per-unit.
-        (
-            2.45543,
-            9.2635,
-            [2.799666, -19.355603, 32.47295, 92.466926, 0.0],
-        )
-    } else {
-        let xi = calibration.lenses[0]
-            .xi
-            .ok_or_else(|| Error::MissingCalibration("V6 housing conversion requires xi".into()))?;
-        let (focal, radial) =
-            fit_v6_radial_profile(xi, target_curve, target_profile.fallback.full_fov_degrees)?;
-        (xi, focal, radial)
+    // Normal routes share one target model. The X4 routes only write focal
+    // lengths and radial coefficients, retaining each source mirror parameter.
+    let target_model = match fixed_target(target) {
+        Some(model) => model,
+        None => {
+            let xi = calibration.lenses[0].xi.ok_or_else(|| {
+                Error::MissingCalibration("V6 housing conversion requires xi".into())
+            })?;
+            let (focal, radial) = fit_v6_radial_profile(
+                xi,
+                conversion_curve(target)?,
+                target_profile.fallback.full_fov_degrees,
+            )?;
+            (xi, focal, radial)
+        }
     };
     for lens in &mut calibration.lenses {
         let xi = lens
             .xi
             .ok_or_else(|| Error::MissingCalibration("V6 housing conversion requires xi".into()))?;
         let source_focal = (lens.fx * lens.fy).sqrt();
-        let scale = if target == 198 {
-            // convertOffset at 0x1e2e218 selects getPhysical2Pixel90DegScale for
+        let scale = if matches!(target, 197 | 198) {
+            // convertOffset at 0x2ff8e78 selects getPhysical2Pixel90DegScale for
             // targets 197/198 only. Its physical polynomial is evaluated at 90°.
             physical_scale_at_90(
                 xi,
@@ -107,7 +132,13 @@ pub(super) fn apply(
         if camera.camera == CameraModel::X4 {
             target_xi = xi;
         }
-        let pixel_focal = scale * focal;
+        // The X4 guard branch uses a separate divisor at 0x2ffc710..71c
+        // and 0x2ffc7a0..7a8. Housing profiles 86/87 skip this correction.
+        let pixel_focal = if matches!(target, 106..=108) {
+            scale * focal / 1.002
+        } else {
+            scale * focal
+        };
         if !pixel_focal.is_finite() || pixel_focal <= 0.0 {
             return Err(Error::MissingCalibration(
                 "housing conversion produced an invalid focal length".into(),
@@ -126,6 +157,99 @@ pub(super) fn apply(
     calibration.raw_offset = encode_v6_offset(calibration);
     calibration.validate()?;
     Ok(true)
+}
+
+// getV6distort, arm64 jump table 0x48a535a. Returns the mirror parameter,
+// physical focal length and first five radial terms. Lens 197 has a nonzero
+// fifth term. The remaining eight coefficients belong to the recorded unit.
+pub(super) fn fixed_target(target: u32) -> Option<(f64, f64, [f64; 5])> {
+    Some(match target {
+        // 0x2ff797c, 0x2ff79bc, 0x2ff79fc
+        106 => (
+            1.94817,
+            3.74310154,
+            [
+                0.7377793719939669,
+                -2.7700429891419356,
+                14.11492830084103,
+                -28.163174893027904,
+                0.0,
+            ],
+        ),
+        107 => (
+            1.94817,
+            3.722975,
+            [
+                0.7473497562653975,
+                -2.695390171029795,
+                13.804811192979784,
+                -27.48301543810945,
+                0.0,
+            ],
+        ),
+        108 => (
+            1.94817,
+            3.7320177,
+            [
+                0.7445693636692373,
+                -2.7578923238022948,
+                14.14045211835957,
+                -28.195049183064445,
+                0.0,
+            ],
+        ),
+        // 0x2ff7a54, 0x2ff7aa0, 0x2ff78c4, 0x2ff7ae0
+        115 => (
+            2.,
+            5.327691706,
+            [0.2701227043, 1.213889541, 1.572668844, -10.02050387, 0.0],
+        ),
+        140 => (
+            2.314935,
+            4.421110029437531,
+            [
+                1.1213350827564104,
+                -4.049363617500001,
+                17.340993832564102,
+                -35.07600902878205,
+                0.0,
+            ],
+        ),
+        141 => (
+            2.,
+            5.262023322,
+            [0.386003144, -0.041679286, 7.877410593, -19.38430049, 0.0],
+        ),
+        196 => (
+            2.314935,
+            4.43978343050571,
+            [
+                1.0378480951666667,
+                -2.452682449833333,
+                7.962634787500002,
+                -18.78608565116668,
+                0.0,
+            ],
+        ),
+        // 0x2ff7b38, 0x2ff7ba0
+        197 => (
+            2.455428,
+            8.994672,
+            [
+                1.2522707627500003,
+                4.338202020899998,
+                -85.27257251719995,
+                578.8499748226499,
+                -1330.5107531735002,
+            ],
+        ),
+        198 => (
+            2.45543,
+            9.2635,
+            [2.799666, -19.355603, 32.47295, 92.466926, 0.0],
+        ),
+        _ => return None,
+    })
 }
 
 fn physical_scale_at_90(xi: f64, focal: f64, radial: &[f64], curve: [f64; 7]) -> Result<f64> {

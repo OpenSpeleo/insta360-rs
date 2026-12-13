@@ -1,5 +1,8 @@
 //! Mapping actual video presentation times onto the camera exposure clock.
 
+#[cfg(feature = "media")]
+pub(crate) mod exposure;
+
 use std::time::Duration;
 
 use crate::telemetry::CameraExposureSample;
@@ -19,7 +22,7 @@ pub(crate) fn validate_camera_timestamp(timestamp_micros: i64) -> Result<()> {
 /// Frame exposure times paired with actual presentation timestamps.
 ///
 /// The first video frame corresponds to the exposure nearest the recorded
-/// first-frame camera timestamp (the earlier entry wins ties). Subsequent
+/// first-frame camera timestamp (the later entry wins ties). Subsequent
 /// exposures follow presentation order. Extra exposure records after the last
 /// video frame are allowed. No nominal frame rate is used.
 /// Camera timestamps and the first-frame anchor must be within ±2^53
@@ -35,6 +38,20 @@ impl ExposureTimeline {
         samples: &[CameraExposureSample],
         first_frame_timestamp_micros: i64,
         presentation_timestamps_micros: &[i64],
+    ) -> Result<Self> {
+        Self::with_trim(
+            samples,
+            first_frame_timestamp_micros,
+            presentation_timestamps_micros,
+            None,
+        )
+    }
+
+    pub(crate) fn with_trim(
+        samples: &[CameraExposureSample],
+        first_frame_timestamp_micros: i64,
+        presentation_timestamps_micros: &[i64],
+        trim_offset: Option<usize>,
     ) -> Result<Self> {
         validate_camera_timestamp(first_frame_timestamp_micros)?;
         for sample in samples {
@@ -58,13 +75,13 @@ impl ExposureTimeline {
         }
         let insertion = samples
             .partition_point(|sample| sample.timestamp_micros < first_frame_timestamp_micros);
-        let anchor = if insertion == 0 {
+        let nearest = if insertion == 0 {
             0
         } else if insertion == samples.len()
             || samples[insertion - 1]
                 .timestamp_micros
                 .abs_diff(first_frame_timestamp_micros)
-                <= samples[insertion]
+                < samples[insertion]
                     .timestamp_micros
                     .abs_diff(first_frame_timestamp_micros)
         {
@@ -72,6 +89,13 @@ impl ExposureTimeline {
         } else {
             insertion
         };
+        // Studio adds the segment-zero trim to the nearest exposure index,
+        // preserving pre-roll. This is applied once, before any seeking.
+        let anchor = nearest
+            .checked_add(trim_offset.unwrap_or_default())
+            .ok_or_else(|| {
+                Error::InvalidMedia("trim exposure offset overflows the frame index".into())
+            })?;
         let end = anchor
             .checked_add(presentation_timestamps_micros.len())
             .ok_or_else(|| Error::InvalidMedia("exposure mapping sample count overflows".into()))?;

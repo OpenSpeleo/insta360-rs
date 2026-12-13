@@ -313,7 +313,9 @@ fn extract_impl(
                     )
                 })
                 .transpose()?;
-            if let (Some(metadata), Some(references)) = (metadata.as_mut(), references.as_ref()) {
+            if let (Some(sequence), Some(metadata), Some(references)) =
+                (sequence, metadata.as_mut(), references.as_ref())
+            {
                 let input_metadata = File::open(&source)
                     .map_err(|error| io_error(&source, error))
                     .and_then(crate::InsvReader::new)
@@ -327,10 +329,7 @@ fn extract_impl(
                 metadata.append(
                     chapter_index,
                     input_index,
-                    *timeline_start,
-                    sequence
-                        .map(|s| s.chapters[chapter_index].duration)
-                        .unwrap_or_default(),
+                    &sequence.chapters[chapter_index],
                     &source,
                     &destination,
                     references,

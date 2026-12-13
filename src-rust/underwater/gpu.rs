@@ -162,8 +162,8 @@ mod tests {
             let mut frame = gpu.prepare_gpu_frame(pts, continuous).unwrap().unwrap();
             assert_eq!(frame.needs_analysis(), inference, "frame{index}");
             update(&mut frame, &actual);
-            let lut =
-                super::super::ilut::IntegerLut::from_grid(16, 17, frame.lut().to_vec()).unwrap();
+            let mut lut = super::super::ilut::IntegerLut::new();
+            lut.update_grid(|index| frame.lut()[index]);
             lut.apply_rgb8(&mut actual);
             frame.commit();
             drop(frame);

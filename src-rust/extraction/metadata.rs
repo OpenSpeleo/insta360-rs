@@ -11,6 +11,7 @@ use super::archive::ArtifactReferences;
 use super::{ComponentExtraction, ProgressTracker};
 use crate::container::{InsvMetadata, VideoPtsMapType};
 use crate::error::io_error;
+use crate::timing::exposure::ExposureTracks;
 use crate::timing::{gyro_adjustment_micros, ExposureTimeline};
 use crate::{Error, RecordingSequence, Result};
 
@@ -79,8 +80,7 @@ impl SequenceMetadata {
         &mut self,
         chapter_index: usize,
         input_index: usize,
-        timeline_start: Duration,
-        duration: Duration,
+        chapter: &crate::RecordingChapter,
         input_path: &Path,
         source_root: &Path,
         references: &ArtifactReferences,
@@ -90,6 +90,8 @@ impl SequenceMetadata {
         progress: &mut ProgressTracker<'_>,
     ) -> Result<()> {
         progress.check()?;
+        let duration = chapter.duration;
+        let timeline_start = chapter.timeline_start;
         let mut parsed = serde_json::to_value(metadata)
             .map_err(|error| Error::Media(format!("serializing recording metadata: {error}")))?;
         parsed["capture_details"] = json!(metadata.capture_details());
@@ -102,13 +104,14 @@ impl SequenceMetadata {
         let mut decoded = Vec::new();
         let empty = Vec::new();
         let records = container["records"].as_array().unwrap_or(&empty);
-        let explicit_time_map = records
-            .iter()
-            .any(|record| matches!(record["id"].as_u64(), Some(6 | 128)));
+        let realtime_clock = chapter.inspection.supports_realtime_clock()
+            && metadata.supports_realtime_clock()
+            && !records
+                .iter()
+                .any(|record| matches!(record["id"].as_u64(), Some(6 | 128)));
         let uses_exposure_clock = metadata.video_pts_map_type
             == Some(VideoPtsMapType::ReadingInExposureFile)
-            && !explicit_time_map
-            && !has_timelapse(metadata);
+            && realtime_clock;
         let exposure_clocks = if uses_exposure_clock {
             match archive_exposure_clocks(input_path, metadata) {
                 Ok(clocks) => Some(clocks),
@@ -158,7 +161,7 @@ impl SequenceMetadata {
                 id,
                 timeline_start,
                 metadata,
-                explicit_time_map,
+                realtime_clock,
                 exposure_clocks.as_ref().and_then(|clocks| {
                     if id == 12 {
                         clocks.1.as_ref()
@@ -191,7 +194,7 @@ impl SequenceMetadata {
         id: u64,
         timeline_start: Duration,
         metadata: &InsvMetadata,
-        explicit_time_map: bool,
+        realtime_clock: bool,
         exposure_clock: Option<&ExposureTimeline>,
         progress: &mut ProgressTracker<'_>,
     ) -> Result<()> {
@@ -213,10 +216,9 @@ impl SequenceMetadata {
             return Ok(());
         }
         let multiplier = if raw { 1_000_i128 } else { 1_000_000_i128 };
-        let mapping = !explicit_time_map
+        let mapping = realtime_clock
             && metadata.first_frame_timestamp.is_some()
-            && metadata.video_pts_map_type == Some(VideoPtsMapType::DecoderWithFirstFrameTimestamp)
-            && !has_timelapse(metadata);
+            && metadata.video_pts_map_type == Some(VideoPtsMapType::DecoderWithFirstFrameTimestamp);
         let adjustment = metadata.gyro_timestamp_adjust_ms.unwrap_or(0.0) * 1_000_000.0;
         let adjustment = if id != 3 {
             Some(0_i128)
@@ -267,8 +269,10 @@ impl SequenceMetadata {
             let timestamp =
                 i64::from_le_bytes(sample[..8].try_into().expect("eight-byte timestamp"));
             let camera_ns = i128::from(timestamp) * multiplier;
-            if previous_timestamp.is_some_and(|previous| timestamp <= previous) && !ordering_warning
-            {
+            let exposure_mapping = id != 3 && exposure_clock.is_some();
+            let non_increasing = previous_timestamp.is_some_and(|previous| timestamp <= previous)
+                || (exposure_mapping && timestamp == i64::MIN);
+            if non_increasing && !ordering_warning {
                 self.warnings.push(format!("Chapter {chapter_index} input {input_index} record {record_index}: telemetry timestamps are not strictly increasing; original sample order is retained."));
                 ordering_warning = true;
             }
@@ -286,7 +290,12 @@ impl SequenceMetadata {
                 && exposure_clock.is_some()
                 && !previous_timestamp.is_some_and(|t| nearby(t, timestamp))
                 && !next_timestamp.is_some_and(|t| nearby(timestamp, t));
-            previous_timestamp = Some(timestamp);
+            // Preserve every archived row, but only assign video times to the
+            // observations that survived exposure-clock normalization.
+            let discarded = exposure_mapping && non_increasing;
+            if !discarded {
+                previous_timestamp = Some(timestamp);
+            }
             let timeline_ns = if mapping {
                 Some(
                     (timeline_start.as_nanos() as i128 + camera_ns
@@ -295,7 +304,7 @@ impl SequenceMetadata {
                         - adjustment.expect("validated adjustment"))
                     .to_string(),
                 )
-            } else if isolated {
+            } else if isolated || discarded {
                 None
             } else {
                 adjustment
@@ -406,13 +415,6 @@ impl SequenceMetadata {
     }
 }
 
-fn has_timelapse(metadata: &InsvMetadata) -> bool {
-    metadata.timelapse_interval.is_some_and(|value| value > 0.0)
-        || metadata
-            .timelapse_interval_ms
-            .is_some_and(|value| value > 0)
-}
-
 /// Resolve the primary and optional secondary clocks in original track order,
 /// the same association used by file stabilization before optical lens reversal.
 fn archive_exposure_clocks(
@@ -438,23 +440,25 @@ fn archive_exposure_clocks(
         })?,
         None => return Err(Error::MissingCapability("unknown camera clock unit".into())),
     };
-    let mut clock = |id, pts: &[i64]| -> Result<Option<ExposureTimeline>> {
-        let mut matched = records.iter().filter(|record| record.id == id);
-        let Some(record) = matched.next() else {
-            return Ok(None);
-        };
-        if matched.next().is_some() || record.format != 0 {
-            return Err(Error::MissingCapability(
-                "ambiguous exposure record or encoding".into(),
-            ));
-        }
-        let bytes = reader.read_record_payload(record, 10_000_000 * 16)?;
-        let samples = crate::telemetry::decode_camera_exposure_record(&bytes, metadata)?;
-        ExposureTimeline::new(&samples, anchor, pts).map(Some)
-    };
-    let primary = clock(4, first_pts)?
-        .ok_or_else(|| Error::MissingCapability("no primary exposure record".into()))?;
-    let secondary = clock(12, tracks.get(1).unwrap_or(first_pts))?;
+    let exposures = ExposureTracks::read(&mut reader, &records, metadata, true)?;
+    let primary = ExposureTimeline::with_trim(
+        &exposures.primary,
+        anchor,
+        first_pts,
+        exposures.trim.primary,
+    )?;
+    let secondary = exposures
+        .secondary
+        .as_ref()
+        .map(|samples| {
+            ExposureTimeline::with_trim(
+                samples,
+                anchor,
+                tracks.get(1).unwrap_or(first_pts),
+                exposures.trim.secondary,
+            )
+        })
+        .transpose()?;
     Ok((primary, secondary))
 }
 

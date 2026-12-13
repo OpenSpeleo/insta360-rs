@@ -33,49 +33,98 @@ pub fn decode_camera_exposure_record(
     data: &[u8],
     metadata: &InsvMetadata,
 ) -> Result<Vec<CameraExposureSample>> {
-    if !data.len().is_multiple_of(EXPOSURE_SAMPLE_SIZE) {
-        return Err(Error::InvalidMedia(
-            "exposure record has a truncated sample".into(),
-        ));
+    ExposureClockDecoder::new(metadata)?.decode(data, true)
+}
+
+/// Incremental exposure clock for one physical record, including pre-roll.
+///
+/// Studio accepts an observation only when its signed timestamp exceeds the
+/// last accepted timestamp. Create a new decoder for each record. The strict
+/// [`decode_camera_exposure_record`] remains available for raw validation.
+pub struct ExposureClockDecoder {
+    multiplier: i64,
+    last_timestamp: i64,
+    observed: usize,
+    discarded: usize,
+}
+
+impl ExposureClockDecoder {
+    /// Select the timestamp unit from the recording's gyro layout.
+    pub fn new(metadata: &InsvMetadata) -> Result<Self> {
+        let multiplier = match metadata.is_raw_gyro {
+            Some(true) => 1,
+            Some(false) => 1_000,
+            None => {
+                return Err(Error::InvalidMedia(
+                    "metadata does not declare the exposure clock unit".into(),
+                ))
+            }
+        };
+        Ok(Self {
+            multiplier,
+            last_timestamp: i64::MIN,
+            observed: 0,
+            discarded: 0,
+        })
     }
-    let count = data.len() / EXPOSURE_SAMPLE_SIZE;
-    if count > MAX_EXPOSURE_SAMPLES {
-        return Err(Error::InvalidMedia(
-            "exposure record exceeds the sample limit".into(),
-        ));
+
+    /// Decode complete 16-byte rows. Failed chunks leave decoder state unchanged.
+    pub fn decode_chunk(&mut self, data: &[u8]) -> Result<Vec<CameraExposureSample>> {
+        self.decode(data, false)
     }
-    let multiplier = match metadata.is_raw_gyro {
-        Some(true) => 1_i64,
-        Some(false) => 1_000_i64,
-        None => {
+
+    /// Number of non-increasing timestamps omitted across successful chunks.
+    pub fn discarded(&self) -> usize {
+        self.discarded
+    }
+
+    fn decode(&mut self, data: &[u8], strict: bool) -> Result<Vec<CameraExposureSample>> {
+        if !data.len().is_multiple_of(EXPOSURE_SAMPLE_SIZE) {
             return Err(Error::InvalidMedia(
-                "metadata does not declare the exposure clock unit".into(),
-            ))
-        }
-    };
-    let mut samples = Vec::with_capacity(count);
-    for chunk in data.chunks_exact(EXPOSURE_SAMPLE_SIZE) {
-        let timestamp = i64::from_le_bytes(chunk[..8].try_into().expect("timestamp width"));
-        let timestamp_micros = timestamp.checked_mul(multiplier).ok_or_else(|| {
-            Error::InvalidMedia("exposure camera timestamp overflows microseconds".into())
-        })?;
-        let shutter_seconds = f64::from_le_bytes(chunk[8..16].try_into().expect("shutter width"));
-        let shutter_speed = Duration::try_from_secs_f64(shutter_seconds).map_err(|_| {
-            Error::InvalidMedia("exposure record contains an invalid shutter speed".into())
-        })?;
-        if samples.last().is_some_and(|sample: &CameraExposureSample| {
-            sample.timestamp_micros >= timestamp_micros
-        }) {
-            return Err(Error::InvalidMedia(
-                "exposure camera timestamps must be strictly increasing".into(),
+                "exposure record has a truncated sample".into(),
             ));
         }
-        samples.push(CameraExposureSample {
-            timestamp_micros,
-            shutter_speed,
-        });
+        let count = data.len() / EXPOSURE_SAMPLE_SIZE;
+        if count > MAX_EXPOSURE_SAMPLES - self.observed {
+            return Err(Error::InvalidMedia(
+                "exposure record exceeds the sample limit".into(),
+            ));
+        }
+        let mut samples = Vec::with_capacity(count);
+        let mut last = self.last_timestamp;
+        for chunk in data.chunks_exact(EXPOSURE_SAMPLE_SIZE) {
+            let timestamp = i64::from_le_bytes(chunk[..8].try_into().expect("timestamp width"));
+            // Studio initializes the signed lower bound to INT64_MIN. A strict
+            // one-shot decode preserves the first row even at this sentinel.
+            if timestamp <= last {
+                if !strict {
+                    continue;
+                }
+                if !samples.is_empty() {
+                    return Err(Error::InvalidMedia(
+                        "exposure camera timestamps must be strictly increasing".into(),
+                    ));
+                }
+            }
+            let timestamp_micros = timestamp.checked_mul(self.multiplier).ok_or_else(|| {
+                Error::InvalidMedia("exposure camera timestamp overflows microseconds".into())
+            })?;
+            let shutter_seconds =
+                f64::from_le_bytes(chunk[8..16].try_into().expect("shutter width"));
+            let shutter_speed = Duration::try_from_secs_f64(shutter_seconds).map_err(|_| {
+                Error::InvalidMedia("exposure record contains an invalid shutter speed".into())
+            })?;
+            samples.push(CameraExposureSample {
+                timestamp_micros,
+                shutter_speed,
+            });
+            last = timestamp;
+        }
+        self.last_timestamp = last;
+        self.observed += count;
+        self.discarded += count - samples.len();
+        Ok(samples)
     }
-    Ok(samples)
 }
 
 /// Decodes INSV exposure records (`4` and, when present, `12`).

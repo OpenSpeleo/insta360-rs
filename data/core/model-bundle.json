@@ -1,168 +1,8 @@
 {
   "schema_version": 2,
   "bundle_id": "insta360-rs-data-core",
-  "bundle_version": "2026-09-11.1",
+  "bundle_version": "2026-12-13.2",
   "assets": [
-    {
-      "id": "ai-seam-coreml-v22-analytics-coremldata-bin",
-      "kind": "ai_stitch",
-      "path": "models/ai-seam-coreml-v22/analytics/coremldata.bin",
-      "sha256": "c59650c106f830bc269a6797772b80a753c2d5209f06ef28069acd042c2921b7",
-      "byte_length": 482,
-      "compatibility": {
-        "qualification": "unqualified",
-        "source_sdk": {
-          "minimum": "iOS-SDK-1.10.4",
-          "maximum": "iOS-SDK-1.10.4"
-        }
-      },
-      "provenance": {
-        "sdk_release": "iOS-SDK-1.10.4",
-        "source_path": "iOS_v1.10.4/INSCameraSDKSample-bluetooth/INSCameraSDKSample-bluetooth/models/model_export_v22_d7c49187.mlmodelc/analytics/coremldata.bin",
-        "source_sha256": "c59650c106f830bc269a6797772b80a753c2d5209f06ef28069acd042c2921b7",
-        "normalization": "identity"
-      }
-    },
-    {
-      "id": "ai-seam-coreml-v22-coremldata-bin",
-      "kind": "ai_stitch",
-      "path": "models/ai-seam-coreml-v22/coremldata.bin",
-      "sha256": "64aac91e8ef9b055246bbb0e94e20d56d203d743583258bbfe1830efde042fec",
-      "byte_length": 436,
-      "compatibility": {
-        "qualification": "unqualified",
-        "source_sdk": {
-          "minimum": "iOS-SDK-1.10.4",
-          "maximum": "iOS-SDK-1.10.4"
-        }
-      },
-      "provenance": {
-        "sdk_release": "iOS-SDK-1.10.4",
-        "source_path": "iOS_v1.10.4/INSCameraSDKSample-bluetooth/INSCameraSDKSample-bluetooth/models/model_export_v22_d7c49187.mlmodelc/coremldata.bin",
-        "source_sha256": "64aac91e8ef9b055246bbb0e94e20d56d203d743583258bbfe1830efde042fec",
-        "normalization": "identity"
-      }
-    },
-    {
-      "id": "ai-seam-coreml-v22-metadata-json",
-      "kind": "ai_stitch",
-      "path": "models/ai-seam-coreml-v22/metadata.json",
-      "sha256": "2811a0a97dfd57e3739477dc3951be43267270ed31df2872f46df50e95e49698",
-      "byte_length": 2897,
-      "compatibility": {
-        "qualification": "unqualified",
-        "source_sdk": {
-          "minimum": "iOS-SDK-1.10.4",
-          "maximum": "iOS-SDK-1.10.4"
-        }
-      },
-      "provenance": {
-        "sdk_release": "iOS-SDK-1.10.4",
-        "source_path": "iOS_v1.10.4/INSCameraSDKSample-bluetooth/INSCameraSDKSample-bluetooth/models/model_export_v22_d7c49187.mlmodelc/metadata.json",
-        "source_sha256": "2811a0a97dfd57e3739477dc3951be43267270ed31df2872f46df50e95e49698",
-        "normalization": "identity"
-      }
-    },
-    {
-      "id": "ai-seam-coreml-v22-model-coremldata-bin",
-      "kind": "ai_stitch",
-      "path": "models/ai-seam-coreml-v22/model/coremldata.bin",
-      "sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
-      "byte_length": 64,
-      "compatibility": {
-        "qualification": "unqualified",
-        "source_sdk": {
-          "minimum": "iOS-SDK-1.10.4",
-          "maximum": "iOS-SDK-1.10.4"
-        }
-      },
-      "provenance": {
-        "sdk_release": "iOS-SDK-1.10.4",
-        "source_path": "iOS_v1.10.4/INSCameraSDKSample-bluetooth/INSCameraSDKSample-bluetooth/models/model_export_v22_d7c49187.mlmodelc/model/coremldata.bin",
-        "source_sha256": "f5a5fd42d16a20302798ef6ed309979b43003d2320d9f0e8ea9831a92759fb4b",
-        "normalization": "identity"
-      }
-    },
-    {
-      "id": "ai-seam-coreml-v22-model-espresso-net",
-      "kind": "ai_stitch",
-      "path": "models/ai-seam-coreml-v22/model.espresso.net",
-      "sha256": "643fa90d0ae5e2637c97472e3a817575465fec75d7049870214793c4dd302174",
-      "byte_length": 33130,
-      "compatibility": {
-        "qualification": "unqualified",
-        "source_sdk": {
-          "minimum": "iOS-SDK-1.10.4",
-          "maximum": "iOS-SDK-1.10.4"
-        }
-      },
-      "provenance": {
-        "sdk_release": "iOS-SDK-1.10.4",
-        "source_path": "iOS_v1.10.4/INSCameraSDKSample-bluetooth/INSCameraSDKSample-bluetooth/models/model_export_v22_d7c49187.mlmodelc/model.espresso.net",
-        "source_sha256": "643fa90d0ae5e2637c97472e3a817575465fec75d7049870214793c4dd302174",
-        "normalization": "identity"
-      }
-    },
-    {
-      "id": "ai-seam-coreml-v22-model-espresso-shape",
-      "kind": "ai_stitch",
-      "path": "models/ai-seam-coreml-v22/model.espresso.shape",
-      "sha256": "5b45affdc5b54817930d5dcab60400db348d7cc83ddc99038f0fcb84113bc5b8",
-      "byte_length": 7268,
-      "compatibility": {
-        "qualification": "unqualified",
-        "source_sdk": {
-          "minimum": "iOS-SDK-1.10.4",
-          "maximum": "iOS-SDK-1.10.4"
-        }
-      },
-      "provenance": {
-        "sdk_release": "iOS-SDK-1.10.4",
-        "source_path": "iOS_v1.10.4/INSCameraSDKSample-bluetooth/INSCameraSDKSample-bluetooth/models/model_export_v22_d7c49187.mlmodelc/model.espresso.shape",
-        "source_sha256": "5b45affdc5b54817930d5dcab60400db348d7cc83ddc99038f0fcb84113bc5b8",
-        "normalization": "identity"
-      }
-    },
-    {
-      "id": "ai-seam-coreml-v22-model-espresso-weights",
-      "kind": "ai_stitch",
-      "path": "models/ai-seam-coreml-v22/model.espresso.weights",
-      "sha256": "021f9aedeb4b8e3107d26b1a9763e32b7edb7a20874f958c8b97a1af62627113",
-      "byte_length": 2004352,
-      "compatibility": {
-        "qualification": "unqualified",
-        "source_sdk": {
-          "minimum": "iOS-SDK-1.10.4",
-          "maximum": "iOS-SDK-1.10.4"
-        }
-      },
-      "provenance": {
-        "sdk_release": "iOS-SDK-1.10.4",
-        "source_path": "iOS_v1.10.4/INSCameraSDKSample-bluetooth/INSCameraSDKSample-bluetooth/models/model_export_v22_d7c49187.mlmodelc/model.espresso.weights",
-        "source_sha256": "021f9aedeb4b8e3107d26b1a9763e32b7edb7a20874f958c8b97a1af62627113",
-        "normalization": "identity"
-      }
-    },
-    {
-      "id": "ai-seam-coreml-v22-neural-network-optionals-coremldata-bin",
-      "kind": "ai_stitch",
-      "path": "models/ai-seam-coreml-v22/neural_network_optionals/coremldata.bin",
-      "sha256": "5931bd536c4550294a212c6fc8d3c1bee75da817980ba0b671c8603dafb36238",
-      "byte_length": 40,
-      "compatibility": {
-        "qualification": "unqualified",
-        "source_sdk": {
-          "minimum": "iOS-SDK-1.10.4",
-          "maximum": "iOS-SDK-1.10.4"
-        }
-      },
-      "provenance": {
-        "sdk_release": "iOS-SDK-1.10.4",
-        "source_path": "iOS_v1.10.4/INSCameraSDKSample-bluetooth/INSCameraSDKSample-bluetooth/models/model_export_v22_d7c49187.mlmodelc/neural_network_optionals/coremldata.bin",
-        "source_sha256": "5931bd536c4550294a212c6fc8d3c1bee75da817980ba0b671c8603dafb36238",
-        "normalization": "identity"
-      }
-    },
     {
       "id": "camera-accessory-svm-0db3a7a0-xml",
       "kind": "accessory_detector_svm",
@@ -304,13 +144,13 @@
       "compatibility": {
         "qualification": "unqualified",
         "source_sdk": {
-          "minimum": "CameraSDK-2.1.8",
-          "maximum": "CameraSDK-2.1.8"
+          "minimum": "CameraSDK-2.2.4",
+          "maximum": "CameraSDK-2.2.4"
         }
       },
       "provenance": {
-        "sdk_release": "CameraSDK-2.1.8",
-        "source_path": "Linux_CameraSDK-2.1.8_MediaSDK-3.1.5/CameraSDK-2.1.8-20260828_171805-linux-x86_64/bin/jsons/camera_conf_Insta360_ONE_X2.json",
+        "sdk_release": "CameraSDK-2.2.4",
+        "source_path": "CameraSDK-2.2.4-20261104_140905-linux-x86_64/bin/jsons/camera_conf_Insta360_ONE_X2.json",
         "source_sha256": "058a31c1cc15539b4466452caa6f653c8ad9255fd4a7681d2877fe87463c7260",
         "normalization": "identity"
       }
@@ -324,13 +164,13 @@
       "compatibility": {
         "qualification": "unqualified",
         "source_sdk": {
-          "minimum": "CameraSDK-2.1.8",
-          "maximum": "CameraSDK-2.1.8"
+          "minimum": "CameraSDK-2.2.4",
+          "maximum": "CameraSDK-2.2.4"
         }
       },
       "provenance": {
-        "sdk_release": "CameraSDK-2.1.8",
-        "source_path": "Linux_CameraSDK-2.1.8_MediaSDK-3.1.5/CameraSDK-2.1.8-20260828_171805-linux-x86_64/bin/jsons/camera_conf_Insta360_One2.json",
+        "sdk_release": "CameraSDK-2.2.4",
+        "source_path": "CameraSDK-2.2.4-20261104_140905-linux-x86_64/bin/jsons/camera_conf_Insta360_One2.json",
         "source_sha256": "76b0c9b9c331237ce69129c91629345ff91c5658e7c06cf3842cbf72556dab43",
         "normalization": "identity"
       }
@@ -344,13 +184,13 @@
       "compatibility": {
         "qualification": "unqualified",
         "source_sdk": {
-          "minimum": "CameraSDK-2.1.8",
-          "maximum": "CameraSDK-2.1.8"
+          "minimum": "CameraSDK-2.2.4",
+          "maximum": "CameraSDK-2.2.4"
         }
       },
       "provenance": {
-        "sdk_release": "CameraSDK-2.1.8",
-        "source_path": "Linux_CameraSDK-2.1.8_MediaSDK-3.1.5/CameraSDK-2.1.8-20260828_171805-linux-x86_64/bin/jsons/camera_conf_Insta360_OneR.json",
+        "sdk_release": "CameraSDK-2.2.4",
+        "source_path": "CameraSDK-2.2.4-20261104_140905-linux-x86_64/bin/jsons/camera_conf_Insta360_OneR.json",
         "source_sha256": "0b74225f146aeda161a68eddae63e83bc9012989f533d935166e22044474095a",
         "normalization": "identity"
       }
@@ -359,19 +199,19 @@
       "id": "camera-config-camera-conf-insta360-oners-283-json",
       "kind": "camera_config",
       "path": "camera-config/camera_conf_Insta360_OneRS_283.json",
-      "sha256": "7260649cb20caf3f42ed604220f4c0209db41a4ecbf7cd82350d38cbc2c1fd47",
-      "byte_length": 12297,
+      "sha256": "88112f1d7ac168a950fd484612c2b7610dd2430864a15e67fb35fb6c1a54efb4",
+      "byte_length": 12239,
       "compatibility": {
         "qualification": "unqualified",
         "source_sdk": {
-          "minimum": "CameraSDK-2.1.8",
-          "maximum": "CameraSDK-2.1.8"
+          "minimum": "CameraSDK-2.2.4",
+          "maximum": "CameraSDK-2.2.4"
         }
       },
       "provenance": {
-        "sdk_release": "CameraSDK-2.1.8",
-        "source_path": "Linux_CameraSDK-2.1.8_MediaSDK-3.1.5/CameraSDK-2.1.8-20260828_171805-linux-x86_64/bin/jsons/camera_conf_Insta360_OneRS_283.json",
-        "source_sha256": "7260649cb20caf3f42ed604220f4c0209db41a4ecbf7cd82350d38cbc2c1fd47",
+        "sdk_release": "CameraSDK-2.2.4",
+        "source_path": "CameraSDK-2.2.4-20261104_140905-linux-x86_64/bin/jsons/camera_conf_Insta360_OneRS_283.json",
+        "source_sha256": "88112f1d7ac168a950fd484612c2b7610dd2430864a15e67fb35fb6c1a54efb4",
         "normalization": "identity"
       }
     },
@@ -384,13 +224,13 @@
       "compatibility": {
         "qualification": "unqualified",
         "source_sdk": {
-          "minimum": "CameraSDK-2.1.8",
-          "maximum": "CameraSDK-2.1.8"
+          "minimum": "CameraSDK-2.2.4",
+          "maximum": "CameraSDK-2.2.4"
         }
       },
       "provenance": {
-        "sdk_release": "CameraSDK-2.1.8",
-        "source_path": "Linux_CameraSDK-2.1.8_MediaSDK-3.1.5/CameraSDK-2.1.8-20260828_171805-linux-x86_64/bin/jsons/camera_conf_Insta360_OneRS_577.json",
+        "sdk_release": "CameraSDK-2.2.4",
+        "source_path": "CameraSDK-2.2.4-20261104_140905-linux-x86_64/bin/jsons/camera_conf_Insta360_OneRS_577.json",
         "source_sha256": "0b74225f146aeda161a68eddae63e83bc9012989f533d935166e22044474095a",
         "normalization": "identity"
       }
@@ -404,13 +244,13 @@
       "compatibility": {
         "qualification": "unqualified",
         "source_sdk": {
-          "minimum": "CameraSDK-2.1.8",
-          "maximum": "CameraSDK-2.1.8"
+          "minimum": "CameraSDK-2.2.4",
+          "maximum": "CameraSDK-2.2.4"
         }
       },
       "provenance": {
-        "sdk_release": "CameraSDK-2.1.8",
-        "source_path": "Linux_CameraSDK-2.1.8_MediaSDK-3.1.5/CameraSDK-2.1.8-20260828_171805-linux-x86_64/bin/jsons/camera_conf_Insta360_X3.json",
+        "sdk_release": "CameraSDK-2.2.4",
+        "source_path": "CameraSDK-2.2.4-20261104_140905-linux-x86_64/bin/jsons/camera_conf_Insta360_X3.json",
         "source_sha256": "cf756d9155e3d4829e66f34e81d71731913366a4f0aa3677323c9663f112039c",
         "normalization": "identity"
       }
@@ -419,19 +259,19 @@
       "id": "camera-config-camera-conf-insta360-x4-air-json",
       "kind": "camera_config",
       "path": "camera-config/camera_conf_Insta360_X4_Air.json",
-      "sha256": "da0f7048c3125e1e1e11b20e641f04db4b65e9a23b51558a9ea85f99cff4097b",
-      "byte_length": 115749,
+      "sha256": "95eefbccb6e883ef03e232fd25a5e2d8991c6976001206f3f55531d081ef9a6b",
+      "byte_length": 110384,
       "compatibility": {
         "qualification": "unqualified",
         "source_sdk": {
-          "minimum": "CameraSDK-2.1.8",
-          "maximum": "CameraSDK-2.1.8"
+          "minimum": "CameraSDK-2.2.4",
+          "maximum": "CameraSDK-2.2.4"
         }
       },
       "provenance": {
-        "sdk_release": "CameraSDK-2.1.8",
-        "source_path": "Linux_CameraSDK-2.1.8_MediaSDK-3.1.5/CameraSDK-2.1.8-20260828_171805-linux-x86_64/bin/jsons/camera_conf_Insta360_X4_Air.json",
-        "source_sha256": "da0f7048c3125e1e1e11b20e641f04db4b65e9a23b51558a9ea85f99cff4097b",
+        "sdk_release": "CameraSDK-2.2.4",
+        "source_path": "CameraSDK-2.2.4-20261104_140905-linux-x86_64/bin/jsons/camera_conf_Insta360_X4_Air.json",
+        "source_sha256": "95eefbccb6e883ef03e232fd25a5e2d8991c6976001206f3f55531d081ef9a6b",
         "normalization": "identity"
       }
     },
@@ -444,13 +284,13 @@
       "compatibility": {
         "qualification": "unqualified",
         "source_sdk": {
-          "minimum": "CameraSDK-2.1.8",
-          "maximum": "CameraSDK-2.1.8"
+          "minimum": "CameraSDK-2.2.4",
+          "maximum": "CameraSDK-2.2.4"
         }
       },
       "provenance": {
-        "sdk_release": "CameraSDK-2.1.8",
-        "source_path": "Linux_CameraSDK-2.1.8_MediaSDK-3.1.5/CameraSDK-2.1.8-20260828_171805-linux-x86_64/bin/jsons/camera_conf_Insta360_X4.json",
+        "sdk_release": "CameraSDK-2.2.4",
+        "source_path": "CameraSDK-2.2.4-20261104_140905-linux-x86_64/bin/jsons/camera_conf_Insta360_X4.json",
         "source_sha256": "b88b647847096dcb012f21255e3dfeaff15dc6f701f257c89c484337ecdb2104",
         "normalization": "identity"
       }
@@ -464,13 +304,13 @@
       "compatibility": {
         "qualification": "unqualified",
         "source_sdk": {
-          "minimum": "CameraSDK-2.1.8",
-          "maximum": "CameraSDK-2.1.8"
+          "minimum": "CameraSDK-2.2.4",
+          "maximum": "CameraSDK-2.2.4"
         }
       },
       "provenance": {
-        "sdk_release": "CameraSDK-2.1.8",
-        "source_path": "Linux_CameraSDK-2.1.8_MediaSDK-3.1.5/CameraSDK-2.1.8-20260828_171805-linux-x86_64/bin/jsons/camera_conf_Insta360_X5.json",
+        "sdk_release": "CameraSDK-2.2.4",
+        "source_path": "CameraSDK-2.2.4-20261104_140905-linux-x86_64/bin/jsons/camera_conf_Insta360_X5.json",
         "source_sha256": "1a7a016439fca88928ad86844e7b4902b3153d9f2553719eb4a81aed98d314c7",
         "normalization": "identity"
       }
@@ -479,19 +319,19 @@
       "id": "camera-config-camera-conf-insta360-x6-json",
       "kind": "camera_config",
       "path": "camera-config/camera_conf_Insta360_X6.json",
-      "sha256": "9325937d5c4a60555f4c556c2e0f69ac0b89012232e4a6022f50c29bbd308aa0",
-      "byte_length": 237283,
+      "sha256": "2ad2d4649a0705e2b6cdbfb821e5e2be8316c01249ed4f5f7ff913c15c1bd697",
+      "byte_length": 270369,
       "compatibility": {
         "qualification": "unqualified",
         "source_sdk": {
-          "minimum": "CameraSDK-2.1.8",
-          "maximum": "CameraSDK-2.1.8"
+          "minimum": "CameraSDK-2.2.4",
+          "maximum": "CameraSDK-2.2.4"
         }
       },
       "provenance": {
-        "sdk_release": "CameraSDK-2.1.8",
-        "source_path": "Linux_CameraSDK-2.1.8_MediaSDK-3.1.5/CameraSDK-2.1.8-20260828_171805-linux-x86_64/bin/jsons/camera_conf_Insta360_X6.json",
-        "source_sha256": "9325937d5c4a60555f4c556c2e0f69ac0b89012232e4a6022f50c29bbd308aa0",
+        "sdk_release": "CameraSDK-2.2.4",
+        "source_path": "CameraSDK-2.2.4-20261104_140905-linux-x86_64/bin/jsons/camera_conf_Insta360_X6.json",
+        "source_sha256": "2ad2d4649a0705e2b6cdbfb821e5e2be8316c01249ed4f5f7ff913c15c1bd697",
         "normalization": "identity"
       }
     },
@@ -596,42 +436,22 @@
       }
     },
     {
-      "id": "desktop-ai-stitcher",
-      "kind": "ai_stitch",
-      "path": "models/ai_stitcher.ins",
-      "sha256": "c737532cc40757435ff395de0e82dfd45c603d9320b5447c96139cc6d2c36869",
-      "byte_length": 2034051,
-      "compatibility": {
-        "qualification": "unqualified",
-        "source_sdk": {
-          "minimum": "MediaSDK-3.1.5",
-          "maximum": "MediaSDK-3.1.5"
-        }
-      },
-      "provenance": {
-        "sdk_release": "MediaSDK-3.1.5",
-        "source_path": "Linux_CameraSDK-2.1.8_MediaSDK-3.1.5/MediaSDK-3.1.5-20260819-linux64/models/ai_stitcher.ins",
-        "source_sha256": "c737532cc40757435ff395de0e82dfd45c603d9320b5447c96139cc6d2c36869",
-        "normalization": "identity"
-      }
-    },
-    {
-      "id": "inscoremedia-model-catalog",
+      "id": "studio-model-catalog",
       "kind": "model_catalog",
       "path": "catalog/model_info.json",
-      "sha256": "fa43241339beff3a745fce9e6e14a9f60f1f50e36a81f889e65dcd92bb3a2a30",
-      "byte_length": 85505,
+      "sha256": "e7feee6407b1b376366f8c29c20b4e46e16f55afcff5f7c0f87d5506b342ba09",
+      "byte_length": 38829,
       "compatibility": {
         "qualification": "unqualified",
         "source_sdk": {
-          "minimum": "iOS-SDK-1.10.4",
-          "maximum": "iOS-SDK-1.10.4"
+          "minimum": "Insta360-Studio-6.1.2",
+          "maximum": "Insta360-Studio-6.1.2"
         }
       },
       "provenance": {
-        "sdk_release": "iOS-SDK-1.10.4",
-        "source_path": "iOS_v1.10.4/INSCameraSDKSample-bluetooth/Frameworks/INSCoreMedia.xcframework/ios-arm64/INSCoreMedia.framework/model_info.json",
-        "source_sha256": "fa43241339beff3a745fce9e6e14a9f60f1f50e36a81f889e65dcd92bb3a2a30",
+        "sdk_release": "Insta360-Studio-6.1.2",
+        "source_path": "Insta360 Studio.app/Contents/Frameworks/libstudio_worker.dylib#model_config",
+        "source_sha256": "e7feee6407b1b376366f8c29c20b4e46e16f55afcff5f7c0f87d5506b342ba09",
         "normalization": "identity"
       }
     },
@@ -690,6 +510,25 @@
       }
     },
     {
+      "id": "studio-i-log-x6-rec709",
+      "kind": "color_lut",
+      "path": "color-luts/X6_I-Log_To_Rec.709_V1.4.cube",
+      "sha256": "40212d9e61782afca53e691d4f277b010aab86d3846348b9b17573663637dc1d",
+      "byte_length": 10710437,
+      "compatibility": {
+        "qualification": "unqualified",
+        "camera_models": [
+          "X6"
+        ]
+      },
+      "provenance": {
+        "sdk_release": "Insta360-Studio-6.1.2",
+        "source_path": "Insta360 Studio.app/Contents/data/i_log/X6_I-Log_To_Rec.709_V1.4.cube",
+        "source_sha256": "40212d9e61782afca53e691d4f277b010aab86d3846348b9b17573663637dc1d",
+        "normalization": "identity"
+      }
+    },
+    {
       "id": "studio-sharpen-parameters",
       "kind": "other",
       "path": "image-processing/sharpen_param.json",
@@ -706,27 +545,5 @@
       }
     }
   ],
-  "groups": [
-    {
-      "id": "ai-seam-coreml-v22",
-      "kind": "ai_stitch",
-      "members": [
-        "ai-seam-coreml-v22-analytics-coremldata-bin",
-        "ai-seam-coreml-v22-coremldata-bin",
-        "ai-seam-coreml-v22-metadata-json",
-        "ai-seam-coreml-v22-model-espresso-net",
-        "ai-seam-coreml-v22-model-espresso-shape",
-        "ai-seam-coreml-v22-model-espresso-weights",
-        "ai-seam-coreml-v22-model-coremldata-bin",
-        "ai-seam-coreml-v22-neural-network-optionals-coremldata-bin"
-      ],
-      "compatibility": {
-        "qualification": "unqualified",
-        "source_sdk": {
-          "minimum": "iOS-SDK-1.10.4",
-          "maximum": "iOS-SDK-1.10.4"
-        }
-      }
-    }
-  ]
+  "groups": []
 }

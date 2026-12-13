@@ -130,7 +130,6 @@ impl OpticalSelection {
 pub enum UnderwaterColorMode {
     #[default]
     Off,
-    Legacy,
     Ai,
 }
 
@@ -141,7 +140,6 @@ pub struct UnderwaterColorOptions {
     #[serde(default)]
     pub mode: UnderwaterColorMode,
     pub strength: Option<f32>,
-    pub balance: Option<f32>,
     pub style: Option<u32>,
 }
 
@@ -407,6 +405,28 @@ impl SeamMode {
         }
     }
 
+    /// Check the build first and then the camera declaration in every chapter.
+    pub fn unavailable_for(self, sequence: &crate::RecordingSequence) -> Option<&'static str> {
+        self.unavailable_reason().or_else(|| {
+            (self == Self::Ai
+                && sequence
+                    .chapters
+                    .iter()
+                    .any(|chapter| !chapter.inspection.metadata.supports_ai_stitching()))
+            .then_some(
+                "AI stitching requires X3, X4, X4 Air, X5 or X6 panoramic video in every part",
+            )
+        })
+    }
+
+    /// Rejects an unsupported selection before model preparation or file creation.
+    pub fn validate_for(self, sequence: &crate::RecordingSequence) -> crate::Result<()> {
+        match self.unavailable_for(sequence) {
+            Some(reason) => Err(crate::Error::MissingCapability(reason.into())),
+            None => Ok(()),
+        }
+    }
+
     /// Rejects unavailable algorithms before media preparation or output creation.
     pub fn validate_capabilities(self) -> crate::Result<()> {
         match self.unavailable_reason() {
@@ -632,12 +652,10 @@ impl Default for VideoExportOptions {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportResult {
     /// Effective optical choices and corrections used by the stitched export.
-    #[serde(default)]
     pub optics: Option<crate::optics::OpticalResolution>,
     pub outputs: Vec<PathBuf>,
     pub frames_written: u64,
     pub elapsed: Duration,
     /// Backend selection used for every frame in this result.
-    #[serde(default)]
     pub backend: BackendReport,
 }

@@ -45,7 +45,7 @@ pub fn fit_metashape(
         .lenses
         .get(lens_index)
         .ok_or_else(|| Error::InvalidMedia("invalid lens index".into()))?;
-    calibration.validate()?;
+    calibration.validate_for_stitching()?;
     // The legacy synthetic renderer reverses image Y, unlike native lens
     // projections. It cannot be transferred as a positive-focal Metashape
     // calibration without also changing the camera-axis convention.

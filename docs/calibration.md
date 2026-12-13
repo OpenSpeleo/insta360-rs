@@ -47,6 +47,27 @@ source-mask recipes. Every value retains header or static-binary provenance.
 Shared lens identifiers remain camera-scoped; when a camera name is absent, a
 value is accepted only when all matching registry records agree.
 
+Studio 6.1.2 takes precedence when its projection or conversion code differs
+from older SDKs. Addresses in the Studio sections refer to the arm64 slice of
+`Contents/Frameworks/libstudio_worker.dylib`. The
+[generated catalog](housing-catalog.md) records the full binary hash. The camera
+constructor table at `0x4f142f8` maps One2 to ONE X, Akiko to ONE R, OneXS to
+ONE X2, X4Air to X4 Air and C9 to X6. The registry also accepts B2 for X4 Air
+and A3 for X5.
+
+`profile::inspection_camera` exposes additional identities from a declared
+camera name. `profile::camera_references` lists the evidence, including Nano,
+Nano S, Air, 4K, Lite, ONE H, PC, DM and Antigravity A1. EVO requires tag 32 to
+declare 360 degrees consistently. Sphere guard 59 overlaps ONE R and RS, and PC
+lens 33 needs a lens-version discriminator. These additional names retain
+`CameraModel::Unknown` and fail calibration explicitly. A named camera never
+inherits a different family's geometry solely from a shared ID. No matching
+profile for Pro or Titan was established in this worker registry. ONE RS 63, X2
+spherical housings 53/54 and unregistered supplier variants also lack a
+qualified conversion path. An identity alone cannot establish that an individual
+file has two panoramic views or a supported offset. The capture declaration V8
+remains inspectable without a V8 projector.
+
 Optical inspection compares housing, environment and lens-accessory identities
 separately from render geometry. Shared lens IDs 86/87 identify the invisible
 dive housing in water/air without a camera name, while rendering still requires
@@ -89,12 +110,28 @@ environment, lens accessories and mounting are separate typed fields in
 or incompatible combinations fail explicitly. `MediaInfo.optics` reports bounded
 inspection without requiring a renderable model.
 
-| X5 lens ID | Housing             | Environment      |
-| ---------- | ------------------- | ---------------- |
-| 113        | None                | Air              |
-| 114        | None                | Underwater       |
-| 117 / 118  | Invisible Dive Case | Underwater / Air |
-| 119 / 120  | Dive Case Pro       | Underwater / Air |
+| X5 lens ID | Optical setup         | Medium           | Full FOV    |
+| ---------- | --------------------- | ---------------- | ----------- |
+| 113        | Bare                  | Air              | 200°        |
+| 114        | Bare, inspection only | Underwater       | 158°        |
+| 115        | Guard or ND filter    | Air              | 195°        |
+| 156        | Encoded ND filter     | Air              | 195°        |
+| 117 / 118  | Invisible Dive Case   | Underwater / Air | 190° / 200° |
+| 119 / 120  | Dive Case Pro         | Underwater / Air | 190° / 200° |
+
+The worker's projection pipeline calls `ins::Lens::getFov` at `0x417134` from
+`TemplateBlenderBase::setOffset` and the sphere-to-fisheye map. Its table at
+`0x43c9430` gives 158° for 114 and 195° for 115, correcting the former 190° and
+194° fallbacks. The similarly named stabilization lookup `Insta360Lens::GetFov`
+has different defaults. Two 158° fields cannot cover a sphere, so the resolver
+rejects 114 even with a recorded blend angle. Inspection still exposes its
+underwater selection and original offsets. Re-resolve previously serialized
+geometry from the recording before rendering. Stitching and Metashape fitting
+reject stale 114 and 194° 115 geometry. Both also check the fixed radial terms
+when the stored resolution identifies an X4 71→107 conversion. A stale
+conversion must be regenerated from its source offset. The converted offset
+alone lacks those factory coefficients. A factory-encoded 107 keeps its own
+per-unit coefficients.
 
 Standard and Pro conversion use the exact native physical curves selected by
 source and target lens IDs. Named embedded profile descriptors do not override
@@ -122,9 +159,9 @@ polynomial evaluated in degrees. Its native lens-ID curve lookup must remain
 separate from similarly named metadata descriptors; matching a descriptor name
 does not establish the native conversion coefficients.
 
-For X5 V6 conversion, the resolver first fits the recorded Omni model to the
-source physical curve to recover pixels per physical-radius unit. It then fits
-the target curve against `[u, u^3, u^5, u^7, u^9]`, where
+For X5 V6 dive housing conversion, the resolver first fits the recorded Omni
+model to the source physical curve to recover pixels per physical-radius unit.
+It then fits the target curve against `[u, u^3, u^5, u^7, u^9]`, where
 `u = sin(theta) / (cos(theta) + xi)`. The target fit uses the first lens's `xi`
 once; both converted lenses receive that `xi` and the same radial slots0–4.
 Their individual source scales still use each original lens's `xi`, radial terms
@@ -151,18 +188,22 @@ Conversion from supported V6 source optics is prepared once. Already encoded
 matching V2/V3/V6 housing offsets retain their per-unit data; converting a bare
 V3 offset through these new routes is not enabled.
 
-All native offsets below refer to the ARM64 image in **Insta360 iOS SDK
-1.10.4**, artifact
+The older supporting addresses in the polynomial table refer to the ARM64 image
+in **Insta360 iOS SDK 1.10.4**, artifact
 `iOS_v1.10.4/INSCameraSDKSample-bluetooth/Frameworks/INSCoreMedia.xcframework/ios-arm64/INSCoreMedia.framework/INSCoreMedia`
 (SHA256 `3b905b46e46053d9c426c4af8bb28e449666d3ddf1c03419ab564ed2b0a01409`).
 These are recovered equations and numeric parameters, implemented without a
 vendor runtime dependency.
 
-| Route              | Native evidence                                                                                                            | Prepared behavior                                                                                                                                   |
-| ------------------ | -------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
-| X4 water86 / air87 | `OffsetConvert::convertOffset` selectors 47/48, target stores 0x1e31d10/0x1e31d20; V6 branch 0x1e32000–0x1e3257c           | Source physical-scale least-squares fit, then target radial fit with recorded `xi`; preserve principal points, extrinsics and distortion slots 5–12 |
-| X6 water198        | `convertOffset` selector 76, target table 0x529e4d8; source-scale branch 0x1e2e218; `getPhysical2Pixel90DegScale`0x1e3d678 | Source scale at 90 degrees; apply the fixed target model below                                                                                      |
-| X6 air199          | `convertOffset` selector 77, same table; target model lookup 0x1e2e184 falls through to radial fit                         | Source physical-scale fit for each lens; shared target radial fit and `xi` from the first lens                                                      |
+Studio `OffsetConvert::convertOffset` at `0x2ff8354` uses the dispatch table at
+`0x48a53bc` and the target table at `0x48a5a98`. Selector 76 is the X6 guard.
+Water and air use 77 and 78.
+
+| Route                | Studio selectors | Prepared behavior                                      |
+| -------------------- | ---------------- | ------------------------------------------------------ |
+| X4 water 86 / air 87 | 47 / 48          | Fit target once, retain each lens's mirror parameter   |
+| X6 water 198         | 77               | Apply the fixed water model using the 90° source scale |
+| X6 air 199           | 78               | Fit the shared target model from the first lens        |
 
 The fitted target model is computed once from the first lens's `xi`. X4 shares
 its target radial coefficients and physical focal while retaining each source
@@ -171,11 +212,13 @@ also shares the first lens's target `xi` (fit 0x1e2e18c–0x1e2e1a8, `xi` stores
 0x1e2e34c–0x1e2e358). Every source lens contributes its own measured focal, `xi`
 and radial model to its physical-to-pixel scale.
 
-The converter first asks `ins::Lens::get6thOrderPolynomialCoeffs`0x1e4e650. The
-following seven coefficients, in ascending powers of an angle in degrees,
-override the generic five-coefficient `PhysicalCurve`. They are conversion data;
-the public generic-curve table keeps its separate meaning. Other verified lens
-IDs use the generic polynomial padded with zeros.
+For physical curve evaluation the converter asks
+`ins::Lens::get6thOrderPolynomialCoeffs` at `0x3018fa0` in Studio and
+`0x1e4e650` in the earlier iOS SDK. The seven tables agree. The following seven
+coefficients, in ascending powers of an angle in degrees, override the generic
+five-coefficient `PhysicalCurve`. They are conversion data; the public
+generic-curve table keeps its separate meaning. Other verified lens IDs use the
+generic polynomial padded with zeros.
 
 | Lens ID | Coefficients `[c0,c1,c2,c3,c4,c5,c6]`                                                         | Native case / first six doubles |
 | ------- | --------------------------------------------------------------------------------------------- | ------------------------------- |
@@ -194,9 +237,8 @@ comes from `getV6distort`0x1e2cfd4, data 0x529dc40 and literal stores
 are `f*R(u)/P(90)`, with `f=sqrt(fx*fy)`, `u=1/(xi+cos(pi/2))`, recorded radial
 polynomial `R(u)=u+k0*u^3+...+k4*u^11`, and the source conversion curve `P`. The
 new pixel focal is this scale times 9.2635. Recorded principal points,
-extrinsics and distortion slots 5–12 are preserved; `xi` changes to 2.45543.
-Lens197 is included as recovered conversion data, without claiming a complete
-registered X6 guard profile.
+extrinsics and distortion slots 5–12 are preserved; `xi` changes to 2.45543. The
+X6 guard uses the same 90° scale, with separate parameters below.
 
 X4 housing mask selection is at 0x16d4a14 in `calcFisheyeMaskONEX4AndProtector`;
 it loads eleven knots and calls `fisheyeCircleMaskFromOffsetErodeMethod2` at
@@ -212,19 +254,53 @@ Independent QR fit goldens, the analytic X6 water equation, serialized-offset
 idempotence, repeated preparation and CPU/GPU mask parity cover these routes.
 They do not establish physical-camera qualification for X4 or X6 housing media.
 
+## Studio guard and ND conversion
+
+`MetadataSDK::GetExtraInfoCameraAccessory` uses the table at `0x445477d`. States
+4 and 5 preserve A and S class, while 7, 8, 9 and 12 share the physical ND
+accessory. The original filter strength remains available in
+`OpticalResolution`. Studio maps accessory types to selectors at `0xd9634c`. The
+implementation uses one V6 conversion path for metadata, embedded offsets and
+selected calibration candidates.
+
+| Camera and source | A guard | S guard | ND         | Scale and mirror parameter                        |
+| ----------------- | ------- | ------- | ---------- | ------------------------------------------------- |
+| X4 71             | 107     | 106     | Unverified | Per-lens scale divided by 1.002, keep source `xi` |
+| X4 Air HJ 131     | 140     | 140     | 196        | Per-lens scale, `xi=2.314935`                     |
+| X4 Air LG 142     | 141     | 141     | Unverified | Per-lens scale, `xi=2`                            |
+| X5 113            | 115     | 115     | 115        | Per-lens scale, `xi=2`                            |
+| X6 193            | 197     | 197     | 197        | 90° source scale, `xi=2.455428`                   |
+
+The X4 mixed guard uses 108. The two X4 Air suppliers also accept the combined
+A/S selection. Studio identifies X5 156 as an ND shell but sends new ND
+selections to 115 at `0xd96b38`. A matching encoded 156 is retained. X4 Air ND
+conversion is restricted to HJ by the bare-ID check at `0x14e67c8`. A missing
+filter strength or guard class on a shared guard/ND ID requires recorded
+evidence or an explicit choice.
+
+`getV6distort` at the jump table `0x48a535a` supplies fixed focal and radial
+values for these guards and filters. These branches bypass radial fitting. The
+X6 guard uses physical focal 8.994672 and a nonzero fifth radial term of
+−1330.5107531735002. The housing and guard targets share the 90° branch at
+`0x2ff8e78` only for 197 and 198. Measured non-radial terms, centers and poses
+survive. The portable calculations retain double precision. Tests compare
+against independent projection calculations, including unequal source mirror
+parameters and encoded-offset round trips.
+
 ### X4 plastic lens guard
 
 The X4 recording in Git LFS declares the plastic guard in offset state 4. Both
 current and original V6 offsets contain the bare factory lens ID 71. Automatic
 selection resolves the recorded state to ProtectorA and converts both lenses to
-profile 107 using the sixth-order target curve above. The source-to-pixel scale
-is measured separately for each lens. Sensor-window normalization precedes
+profile 107 using the fixed model at Studio `0x2ff79bc`. Its physical focal is
+3.722975 with a divisor of 1.002 at `0x2ffc7a8`. The source-to-pixel scale is
+measured separately for each lens. Sensor-window normalization precedes
 conversion. The per-unit centers, rotations, translations, `xi` and distortion
 slots 5–12 survive the conversion. An explicit bare selection retains lens 71.
 Matching encoded guards use their own calibration directly.
 
 The regression compares both lenses' projected radii at 15°, 45°, 75°, 90° and
-94° to an independent rectangular QR fit using the recorded offsets. Agreement
+94° to an independent source-scale fit and fixed radial projection. Agreement
 within one millionth of a calibration pixel checks the numerical fit. Glass,
 mixed and dive-case accessories require separate real-recording evidence. The
 plastic guard also has a measured overlap-brightness correction on CPU and GPU.
@@ -323,6 +399,12 @@ length is `r*b1*S/Q(F/2)` and the radian coefficients are
 `[1, b2*S/b1, b3*S²/b1, b4*S³/b1]`. The reference FOV normalizes the encoded
 radius; it is separate from renderer clipping and blend settings.
 
+Studio arm64 `GetDegreeCoeffs` at `0x2b802ec` and its adjacent `GetFov` at
+`0x2b82e94` use dispatch tables `0x4774db0` and `0x4774f94`. All registered
+panoramic lens rows agree with the older polynomial tables. Differences in rows
+180, 186 and 200–203 concern unregistered lenses. These polynomial reference
+angles have a different role from the FOV used to clip projected rays.
+
 The recovered SDK 1.10.4 arm64 `INSCoreMedia` symbols are `GetDegreeCoeffs` at
 `0x19f2164`, `GetFov` at `0x19f4bd4`, and `PolyPinholeModelToInstrinsicParams`
 at `0x19f4da0`. V1 parsing calls that conversion at `0x19eff08`; V2 parsing
@@ -350,9 +432,9 @@ refresh preserves the previous parameters and does not make stale data valid.
 
 Independent high-precision degree-radius coordinates cover dedicated V1 rows and
 recorded V2 coefficients, including nonzero V1 constant terms. A digest of all
-242 native coefficient/FOV rows checks exact table transcription. CPU/GPU image
-comparisons cover V1 dedicated/default and V2 recorded paths with repeated frame
-reuse. Real-recording qualification remains limited to the supplied X5 V6
+242 earlier SDK coefficient/FOV rows checks exact table transcription. CPU/GPU
+image comparisons cover V1 dedicated/default and V2 recorded paths with repeated
+frame reuse. Real-recording qualification remains limited to the supplied X5 V6
 material.
 
 Calibration validation also applies to caller-built and deserialized values:
@@ -403,6 +485,6 @@ provenance, bounded cache ownership and sensor-window normalization.
 Other registered cameras now pass camera/lens/setup validation and share the
 same V1/V2/V3/V6 projection implementation when their recording carries those
 formats. This is an implementation boundary, not a blanket qualification claim:
-V1 sensor-crop conversion remains unsupported, and real-camera regression
-corpora are still required for ONE X, X2, X3, and X6 (including X6 10-bit
-media). The real X4 optical regression covers the V6 plastic-guard recording.
+V1 sensor-crop conversion remains unsupported. The real recording regressions
+cover X4 with a plastic guard, X5 Pro and X6 bare. X6 guard and housing
+profiles, X4 Air and the older camera families still require physical samples.

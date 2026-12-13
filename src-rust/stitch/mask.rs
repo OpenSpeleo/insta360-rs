@@ -214,11 +214,18 @@ fn build_mask(
         .collect::<Result<Vec<_>>>()?;
     // Native 0x16d601c..28 caps the circle FOV by the last recipe point and
     // the requested FOV, then projects that circle on the zero-azimuth axis.
+    // Studio's calcFisheyeMaskv supplies 96 degrees for the X4 standard
+    // guards (0x288d61c) and B2 guards and ND (0x288d6f4). The angular
+    // validity of the render itself still uses the calibrated full FOV.
+    let mask_limit = match lens.lens_type {
+        106 | 107 | 140 | 141 | 196 => 96.0,
+        _ => geometry.full_fov_degrees * 0.5,
+    };
     let outer_angle = points
         .last()
         .expect("nonempty recipe")
         .half_fov_degrees
-        .min(geometry.full_fov_degrees * 0.5);
+        .min(mask_limit);
     let outer = project_radius(0.0, outer_angle)?;
     let width = dimensions.0 as usize;
     let height = dimensions.1 as usize;

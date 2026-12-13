@@ -29,6 +29,7 @@ struct MetadataCapture {
 struct Sdk {
     boxes: Vec<String>,
     first_frame_us: i64,
+    codec_type: Option<String>,
     offset_versions: Vec<u8>,
     exposures: Vec<Exposure>,
     records: Vec<Record>,
@@ -201,6 +202,10 @@ fn lfs_recording_inventory() {
         let records = &inspection.records;
         assert_eq!(records.len(), expectations.records.len());
         let metadata = &inspection.metadata;
+        assert_eq!(
+            serde_json::to_value(metadata.codec_type).unwrap(),
+            serde_json::to_value(&expectations.codec_type).unwrap()
+        );
         assert_eq!(
             metadata.first_frame_timestamp,
             Some(expectations.first_frame_us)

@@ -414,7 +414,7 @@ fn resolved_render_geometry(
 fn mask_recipe(calibration: &ResolvedCalibration, lens_index: usize) -> Option<RadialMaskRecipe> {
     let camera = calibration.camera_model.as_ref()?;
     let lens_type = calibration.lenses.get(lens_index)?.lens_type;
-    lens_profile(camera, lens_type)?.mask_recipe
+    lens_profile(camera, lens_type)?.mask_for_lens(lens_index)
 }
 
 fn frame_buffer_len(width: u32, height: u32) -> Result<usize> {

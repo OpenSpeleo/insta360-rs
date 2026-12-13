@@ -1,0 +1,421 @@
+{
+  "source_trees": {
+    "CameraSDK-2.2.4-20261104_140905-linux-x86_64": {
+      "files": 29,
+      "inventory_sha256": "14567f363131db3f83b330fb256905970b3d9bdac712e59e7bbd48f303295293"
+    },
+    "InsMetaDataSDK-20260629_184813-2.0.2-linux64-default": {
+      "files": 6,
+      "inventory_sha256": "898490b5775818b351f56457852cb50665d9c52695f04f07d752ae50f89b779f"
+    },
+    "Insta360 Studio - App Contents": {
+      "files": 9785,
+      "inventory_sha256": "4cc430ee049c4527892c351f6eeccc28f5f1ab42bcd168e1d6a9b838e63ba812"
+    },
+    "MediaSDK-3.2.0-20261026-linux64": {
+      "files": 26,
+      "inventory_sha256": "7f1c2f0311ca46059f5628f7dbc4aefa35a01ac53c3d51c1cd80c0a80a9da3c0"
+    }
+  },
+  "model_catalog_sha256": "e7feee6407b1b376366f8c29c20b4e46e16f55afcff5f7c0f87d5506b342ba09",
+  "catalog_entries": 87,
+  "video_models": {
+    "197": {
+      "mnn_model": {
+        "name": "adM_RnbzoRM2MizsqIWbMdMiz3mz2iwz3M4zXW3Wd9znU4rUm4m.ins",
+        "platforms": [
+          "win",
+          "mac"
+        ],
+        "sha256": "53a24a86a41673adfbb56709cda53ec16584801d8918ad5ee0306f5027a92d5e",
+        "size": 15009214
+      }
+    },
+    "198": {
+      "mnn_model": {
+        "name": "aXMMoeMnizsqIWbMdMiz3Uz2snbbzYONzn_9zOVnZNQUn.ins",
+        "platforms": [
+          "win",
+          "mac"
+        ],
+        "sha256": "0d9998552303ed52e7da489e126d6ac0884e7990fda05c14ae0e7ebb62afaf52",
+        "size": 7574990
+      }
+    },
+    "213": {
+      "coreml_model": {
+        "name": "asqXMbz4bMndz3mzYzsn4VUzErnVN.mlmodelc",
+        "platforms": [
+          "mac"
+        ],
+        "files": {
+          "analytics/coremldata.bin": "d8d247414ac5a9f74eabc08ae1132d8373a54f268aa312c8658d370038da0ab7",
+          "coremldata.bin": "e51cb7be9f790f60f1a40481834bace0611e3c13293cb61aba66ded83712c779",
+          "ins_metadata.json": "0575cd6108d90381d38ff6d616fcddbf39a415ee2a27befa0475bf98c680c6de",
+          "ins_model.mil": "00a73586be51369093026be0bf2423c5547ae73d5d314bc187a6ed4266fac86c",
+          "metadata.json": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "model.mil": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+          "weights/weight.bin": "dcc2fd3a532b39136e9709fb9df13af9dbb73bdf5fa555a86df66d35f3198266"
+        }
+      },
+      "mnn_model": {
+        "name": "asqXMbz4bMndz3mzYzQUXIMQmM.ins",
+        "platforms": [
+          "win",
+          "mac"
+        ],
+        "sha256": "a855aa2106101edd5c28ed0922d21223c2e420c3520917cbd7d371b7437e0cce",
+        "size": 4002162
+      },
+      "onnx_model": {
+        "name": "asqXMbz4bMndz3mAYzeoVN.insnx",
+        "platforms": [
+          "win"
+        ],
+        "present": false
+      }
+    },
+    "8001": {
+      "xml_model": {
+        "name": "ONERBatteryClassifyModel_2d11374b.xml",
+        "platforms": [
+          "win",
+          "mac"
+        ],
+        "present": false
+      }
+    },
+    "8002": {
+      "xml_model": {
+        "name": "diveClassifyModel_X3Ver2_f2ed1811.xml",
+        "platforms": [
+          "win",
+          "mac"
+        ],
+        "present": false
+      }
+    },
+    "8003": {
+      "xml_model": {
+        "name": "diveClassifyModel_X5_2780de8f.xml",
+        "platforms": [
+          "win",
+          "mac"
+        ],
+        "present": false
+      }
+    },
+    "8004": {
+      "xml_model": {
+        "name": "diveClassifyModel_c6ddd9e6.xml",
+        "platforms": [
+          "win",
+          "mac"
+        ],
+        "present": false
+      }
+    },
+    "8005": {
+      "xml_model": {
+        "name": "heat57KBare_0810e5c7.xml",
+        "platforms": [
+          "win",
+          "mac"
+        ],
+        "present": false
+      }
+    },
+    "8006": {
+      "xml_model": {
+        "name": "heat57KProtector_0d7d8781.xml",
+        "platforms": [
+          "win",
+          "mac"
+        ],
+        "present": false
+      }
+    },
+    "8007": {
+      "xml_model": {
+        "name": "heat8KBare_e6e1de02.xml",
+        "platforms": [
+          "win",
+          "mac"
+        ],
+        "present": false
+      }
+    },
+    "8008": {
+      "xml_model": {
+        "name": "heat8KProtector_ebb3a394.xml",
+        "platforms": [
+          "win",
+          "mac"
+        ],
+        "present": false
+      }
+    },
+    "8009": {
+      "xml_model": {
+        "name": "heatX5_d1790022.xml",
+        "platforms": [
+          "win",
+          "mac"
+        ],
+        "present": false
+      }
+    },
+    "8010": {
+      "xml_model": {
+        "name": "floatyStickModel.xml",
+        "platforms": [
+          "win",
+          "mac"
+        ],
+        "present": false
+      }
+    },
+    "8011": {
+      "xml_model": {
+        "name": "diveClassifyModel_X5_torchmode_b43fd570.xml",
+        "platforms": [
+          "win",
+          "mac"
+        ],
+        "present": false
+      }
+    },
+    "13001": {
+      "coreml_model": {
+        "name": "asqXMbz4bMndz3WXMqz3mzYzVzmCmNCNVNzsn4VUzonbMiiMzrIWi.mlmodelc",
+        "platforms": [
+          "mac"
+        ],
+        "files": {
+          "analytics/coremldata.bin": "d8f32a3aa6c6ba93d943615e57f58ccc164867d95770a5fe8ac02674052ade5b",
+          "coremldata.bin": "cd9d4ed7d98e3d9e3418db606043a69bf2a70164104644e4d1ce1b4e36e4432a",
+          "ins_metadata.json": "fd7fb91e0e941939752b07ab78cdb977e8c765570be84716eacc68fd33fb9e56",
+          "ins_model.mil": "2743c482d2777f07226b6eb248c9aa39d31bc67bdc846d56f8acf6efd77c1448",
+          "weights/weight.bin": "663347df7ef718d7eb9b3b2c9158da25778b7d197dee7221bc004f920d4bf579"
+        }
+      },
+      "mnn_model": {
+        "name": "asqXMbz4bMndz3WXMqz3mzYzVzmCmNCNVN.ins",
+        "platforms": [
+          "win",
+          "mac"
+        ],
+        "sha256": "c737532cc40757435ff395de0e82dfd45c603d9320b5447c96139cc6d2c36869",
+        "size": 2034051
+      }
+    },
+    "27001": {
+      "mnn_model": {
+        "name": "ay78UzmrV.ins",
+        "platforms": [
+          "win",
+          "mac"
+        ],
+        "sha256": "0602ecf04ba97616acd4034a84f4dd0f7cb712d0c30b0b424e2f097d64abb074",
+        "size": 3102523
+      }
+    },
+    "27002": {
+      "mnn_model": {
+        "name": "aInRM8UzmrV.ins",
+        "platforms": [
+          "win",
+          "mac"
+        ],
+        "sha256": "1e4dda01a52664fe59329922a0457e05ec15ccb46a58ffa30177f03316a33ad8",
+        "size": 3102523
+      }
+    },
+    "27003": {
+      "mnn_model": {
+        "name": "aXW3Mz_dXMREniMRzXMiM4i8QzmrV.ins",
+        "platforms": [
+          "win",
+          "mac"
+        ],
+        "sha256": "5861d7af7d7b1a1547102ea310eae7b827fcb6e281f0b4ec9437320bab20b940",
+        "size": 3102523
+      }
+    },
+    "27004": {
+      "mnn_model": {
+        "name": "aXW3MznWRzdMEqee2Mi8QzmrV.ins",
+        "platforms": [
+          "win",
+          "mac"
+        ],
+        "sha256": "10f9dd9d51df2d7fda61886781460bcc1410138219ebe2773488b8c68c255fa4",
+        "size": 3102523
+      }
+    },
+    "27005": {
+      "mnn_model": {
+        "name": "aEniMRzXW3M8QzmrV.ins",
+        "platforms": [
+          "win",
+          "mac"
+        ],
+        "sha256": "b7cd8ed21d6d9c3a3de4e36c946718cf9aff0378b776699d087dda7bf812f854",
+        "size": 3102523
+      }
+    }
+  },
+  "exact_matches": {
+    "camera-accessory-svm-0db3a7a0-xml": [
+      "Studio/data/0db3a7a0.xml"
+    ],
+    "camera-accessory-svm-0e38bc62-xml": [
+      "Studio/data/0e38bc62.xml"
+    ],
+    "camera-accessory-svm-2780de8f-xml": [
+      "Studio/data/2780de8f.xml"
+    ],
+    "camera-accessory-svm-616ea2f7-xml": [
+      "Studio/data/616ea2f7.xml"
+    ],
+    "camera-accessory-svm-761dd84e-xml": [
+      "Studio/data/761dd84e.xml.xml"
+    ],
+    "camera-accessory-svm-79e7d25b-xml": [
+      "Studio/data/79e7d25b.xml"
+    ],
+    "camera-accessory-svm-d1f3e452-xml": [
+      "Studio/data/d1f3e452.xml"
+    ],
+    "camera-config-camera-conf-insta360-one-x2-json": [
+      "Linux/bin/jsons/camera_conf_Insta360_ONE_X2.json"
+    ],
+    "camera-config-camera-conf-insta360-one2-json": [
+      "Linux/bin/jsons/camera_conf_Insta360_One2.json"
+    ],
+    "camera-config-camera-conf-insta360-oner-json": [
+      "Linux/bin/jsons/camera_conf_Insta360_OneR.json",
+      "Linux/bin/jsons/camera_conf_Insta360_OneRS_577.json"
+    ],
+    "camera-config-camera-conf-insta360-oners-283-json": [
+      "Linux/bin/jsons/camera_conf_Insta360_OneRS_283.json"
+    ],
+    "camera-config-camera-conf-insta360-oners-577-json": [
+      "Linux/bin/jsons/camera_conf_Insta360_OneR.json",
+      "Linux/bin/jsons/camera_conf_Insta360_OneRS_577.json"
+    ],
+    "camera-config-camera-conf-insta360-x3-json": [
+      "Linux/bin/jsons/camera_conf_Insta360_X3.json"
+    ],
+    "camera-config-camera-conf-insta360-x4-air-json": [
+      "Linux/bin/jsons/camera_conf_Insta360_X4_Air.json"
+    ],
+    "camera-config-camera-conf-insta360-x4-json": [
+      "Linux/bin/jsons/camera_conf_Insta360_X4.json"
+    ],
+    "camera-config-camera-conf-insta360-x5-json": [
+      "Linux/bin/jsons/camera_conf_Insta360_X5.json"
+    ],
+    "camera-config-camera-conf-insta360-x6-json": [
+      "Linux/bin/jsons/camera_conf_Insta360_X6.json"
+    ],
+    "cooling-shell-svm-0810e5c7-xml": [
+      "Studio/data/0810e5c7.xml"
+    ],
+    "cooling-shell-svm-7105bb47-xml": [
+      "Studio/data/7105bb47.xml"
+    ],
+    "cooling-shell-svm-bc29340e-xml": [
+      "Studio/data/bc29340e.xml"
+    ],
+    "cooling-shell-svm-e6e1de02-xml": [
+      "Studio/data/e6e1de02.xml"
+    ],
+    "cooling-shell-svm-heatx5-d1790022-xml": [
+      "Studio/data/heatX5_d1790022.xml"
+    ],
+    "desktop-ai-stitcher": [
+      "Studio/data/models/asqXMbz4bMndz3WXMqz3mzYzVzmCmNCNVN.ins",
+      "Linux/models/model_clean_video_v2_5_1_20260616.ins"
+    ],
+    "desktop-colorplus-lut": [
+      "Studio/data/models/ab_izOnOZIVOnzUm.ins",
+      "Linux/models/colorplus_model.ins"
+    ],
+    "desktop-deflicker-86ccba0d": [
+      "Studio/data/models/aebqEzXMebW4-MRzYYCNJzrN44InCXAHaVN.ins",
+      "Linux/models/deflicker_86ccba0d.ins"
+    ],
+    "desktop-defringe-defringe-air-hr-dynamic-6fbc2886-ins": [
+      "Linux/models/defringe_air_hr_dynamic_6fbc2886.ins"
+    ],
+    "desktop-defringe-defringe-hr-dynamic-7b56e80f-ins": [
+      "Studio/data/models/aXMeRWd9MzTRzXwdnsW4zOIYNMrCe.ins",
+      "Linux/models/defringe_hr_dynamic_7b56e80f.ins"
+    ],
+    "desktop-jpeg-denoise-9d006262": [
+      "Studio/data/models/alo9zXMdqW2MzZXCCNmNm.ins",
+      "Linux/models/alo9zXMdqW2MzZXCCNmNm.ins"
+    ],
+    "studio-model-catalog": [
+      "Studio/Frameworks/libstudio_worker.dylib#model_config"
+    ],
+    "studio-i-log-ace-pro-2-rec709": [
+      "Studio/data/i_log/AcePro2_I-Log_To_Rec.709_V1.0.cube"
+    ],
+    "studio-i-log-luna-rec709": [
+      "Studio/data/i_log/Luna_I-Log_to_Rec709.cube"
+    ],
+    "studio-i-log-x5-rec709": [
+      "Studio/data/i_log/X5_I-Log_To_Rec.709_V1.0.cube"
+    ],
+    "studio-i-log-x6-rec709": [
+      "Studio/data/i_log/X6_I-Log_To_Rec.709_V1.4.cube"
+    ],
+    "studio-sharpen-parameters": [
+      "Studio/data/sharpen_param.json"
+    ],
+    "underwater-model197-part0": [
+      "Studio/data/models/adM_RnbzoRM2MizsqIWbMdMiz3mz2iwz3M4zXW3Wd9znU4rUm4m.ins"
+    ],
+    "underwater-model197-part1": [
+      "Studio/data/models/adM_RnbzoRM2MizsqIWbMdMiz3mz2iwz3M4zXW3Wd9znU4rUm4m.ins"
+    ],
+    "underwater-model198": [
+      "Studio/data/models/aXMMoeMnizsqIWbMdMiz3Uz2snbbzYONzn_9zOVnZNQUn.ins"
+    ],
+    "underwater-style-database": [
+      "Studio/data/models/diving_mobilenet_v3_small_transfered_mobilenetv2_vec_database_576_20250708_aug.bin"
+    ],
+    "underwater-style-manifest": [
+      "Studio/data/undercolor_style/result.json"
+    ],
+    "underwater-style0": [
+      "Studio/data/undercolor_style/style0.png"
+    ],
+    "underwater-style1": [
+      "Studio/data/undercolor_style/style1.png"
+    ],
+    "underwater-style2": [
+      "Studio/data/undercolor_style/style2.png"
+    ],
+    "underwater-style3": [
+      "Studio/data/undercolor_style/style3.png"
+    ],
+    "ai-seam-studio-video-13001-coreml-analytics-coremldata-bin": [
+      "Studio/data/models/asqXMbz4bMndz3WXMqz3mzYzVzmCmNCNVNzsn4VUzonbMiiMzrIWi.mlmodelc/analytics/coremldata.bin"
+    ],
+    "ai-seam-studio-video-13001-coreml-coremldata-bin": [
+      "Studio/data/models/asqXMbz4bMndz3WXMqz3mzYzVzmCmNCNVNzsn4VUzonbMiiMzrIWi.mlmodelc/coremldata.bin"
+    ],
+    "ai-seam-studio-video-13001-coreml-ins_metadata-json": [
+      "Studio/data/models/asqXMbz4bMndz3WXMqz3mzYzVzmCmNCNVNzsn4VUzonbMiiMzrIWi.mlmodelc/ins_metadata.json"
+    ],
+    "ai-seam-studio-video-13001-coreml-ins_model-mil": [
+      "Studio/data/models/asqXMbz4bMndz3WXMqz3mzYzVzmCmNCNVNzsn4VUzonbMiiMzrIWi.mlmodelc/ins_model.mil"
+    ],
+    "ai-seam-studio-video-13001-coreml-weights-weight-bin": [
+      "Studio/data/models/asqXMbz4bMndz3WXMqz3mzYzVzmCmNCNVNzsn4VUzonbMiiMzrIWi.mlmodelc/weights/weight.bin"
+    ]
+  }
+}

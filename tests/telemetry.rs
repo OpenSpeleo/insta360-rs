@@ -1,7 +1,9 @@
 use std::time::Duration;
 
 use insta360_rs::container::InsvMetadata;
-use insta360_rs::telemetry::{decode_camera_exposure_record, decode_exposure_record};
+use insta360_rs::telemetry::{
+    decode_camera_exposure_record, decode_exposure_record, ExposureClockDecoder,
+};
 use insta360_rs::timing::ExposureTimeline;
 
 #[test]
@@ -87,6 +89,41 @@ fn camera_exposure_decoder_validates_preroll_and_clock_units() {
 }
 
 #[test]
+fn exposure_clock_streaming_preserves_order_across_chunks_and_rolls_back_failures() {
+    for (raw, multiplier) in [(true, 1), (false, 1_000)] {
+        let metadata = InsvMetadata {
+            is_raw_gyro: Some(raw),
+            ..InsvMetadata::default()
+        };
+        let mut decoder = ExposureClockDecoder::new(&metadata).unwrap();
+        let mut chunk = Vec::new();
+        exposure(&mut chunk, i64::MIN, 0.01);
+        exposure(&mut chunk, -4, 0.01);
+        exposure(&mut chunk, 20, 0.03);
+        exposure(&mut chunk, 20, 0.04);
+        let first = decoder.decode_chunk(&chunk).unwrap();
+        assert_eq!(first.len(), 2);
+        assert_eq!(first[0].timestamp_micros, -4 * multiplier);
+        assert_eq!(first[1].shutter_speed, Duration::from_millis(30));
+        assert_eq!(decoder.discarded(), 2);
+        chunk.clear();
+        exposure(&mut chunk, 19, 0.01);
+        exposure(&mut chunk, 99, 0.01);
+        exposure(&mut chunk, 100, f64::NAN);
+        assert!(decoder.decode_chunk(&chunk).is_err());
+        assert_eq!(decoder.discarded(), 2);
+        chunk.clear();
+        for tick in [20, 10, 19, 21] {
+            exposure(&mut chunk, tick, 0.01);
+        }
+        let last = decoder.decode_chunk(&chunk).unwrap();
+        assert_eq!(last.len(), 1);
+        assert_eq!(last[0].timestamp_micros, 21 * multiplier);
+        assert_eq!(decoder.discarded(), 5);
+    }
+}
+
+#[test]
 fn exposure_timeline_uses_actual_vfr_pts_and_camera_clock_drift() {
     let samples = camera_exposures(&[
         (900_000, 1),
@@ -122,9 +159,16 @@ fn exposure_timeline_uses_actual_vfr_pts_and_camera_clock_drift() {
 }
 
 #[test]
-fn exposure_timeline_anchors_to_nearest_fft_with_earlier_ties() {
+fn exposure_timeline_anchors_to_nearest_fft_with_later_ties() {
     let samples = camera_exposures(&[(100, 1), (200, 2), (300, 3), (400, 4)]);
-    for (fft, expected) in [(50, 100.0), (150, 100.0), (151, 200.0), (200, 200.0)] {
+    for (fft, expected) in [
+        (50, 100.0),
+        (149, 100.0),
+        (150, 200.0),
+        (151, 200.0),
+        (200, 200.0),
+        (250, 300.0),
+    ] {
         let timeline = ExposureTimeline::new(&samples, fft, &[0, 10]).unwrap();
         assert_eq!(timeline.timestamp_micros_at_pts(0).unwrap(), expected);
         assert_eq!(

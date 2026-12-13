@@ -56,7 +56,6 @@ class MountingAccessory:
 
 class UnderwaterColorMode:
     OFF: ClassVar[UnderwaterColorMode]
-    LEGACY: ClassVar[UnderwaterColorMode]
     AI: ClassVar[UnderwaterColorMode]
 
 class UnderwaterColorOptions:
@@ -65,15 +64,12 @@ class UnderwaterColorOptions:
     @property
     def strength(self) -> float | None: ...
     @property
-    def balance(self) -> float | None: ...
-    @property
     def style(self) -> int | None: ...
     def __init__(
         self,
         *,
         mode: UnderwaterColorMode | None = ...,
         strength: float | None = ...,
-        balance: float | None = ...,
         style: int | None = ...,
     ) -> None: ...
 

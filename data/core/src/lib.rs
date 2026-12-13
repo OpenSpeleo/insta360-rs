@@ -11,40 +11,6 @@ pub const MANIFEST: &str = include_str!("../model-bundle.json");
 /// Original payloads indexed by the stable paths used by `insta360-rs`.
 pub const PAYLOADS: &[(&str, &[u8])] = &[
     (
-        "models/ai-seam-coreml-v22/analytics/coremldata.bin",
-        include_bytes!("../assets/models/ai-seam-coreml-v22/analytics/coremldata.bin"),
-    ),
-    (
-        "models/ai-seam-coreml-v22/coremldata.bin",
-        include_bytes!("../assets/models/ai-seam-coreml-v22/coremldata.bin"),
-    ),
-    (
-        "models/ai-seam-coreml-v22/metadata.json",
-        include_bytes!("../assets/models/ai-seam-coreml-v22/metadata.json"),
-    ),
-    (
-        "models/ai-seam-coreml-v22/model/coremldata.bin",
-        include_bytes!("../assets/models/ai-seam-coreml-v22/model/coremldata.bin"),
-    ),
-    (
-        "models/ai-seam-coreml-v22/model.espresso.net",
-        include_bytes!("../assets/models/ai-seam-coreml-v22/model.espresso.net"),
-    ),
-    (
-        "models/ai-seam-coreml-v22/model.espresso.shape",
-        include_bytes!("../assets/models/ai-seam-coreml-v22/model.espresso.shape"),
-    ),
-    (
-        "models/ai-seam-coreml-v22/model.espresso.weights",
-        include_bytes!("../assets/models/ai-seam-coreml-v22/model.espresso.weights"),
-    ),
-    (
-        "models/ai-seam-coreml-v22/neural_network_optionals/coremldata.bin",
-        include_bytes!(
-            "../assets/models/ai-seam-coreml-v22/neural_network_optionals/coremldata.bin"
-        ),
-    ),
-    (
         "models/cameraaccessory/0db3a7a0.xml",
         include_bytes!("../assets/models/cameraaccessory/0db3a7a0.xml"),
     ),
@@ -133,10 +99,6 @@ pub const PAYLOADS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/models/coolingshell/heatX5_d1790022.xml"),
     ),
     (
-        "models/ai_stitcher.ins",
-        include_bytes!("../assets/models/ai_stitcher.ins"),
-    ),
-    (
         "catalog/model_info.json",
         include_bytes!("../assets/catalog/model_info.json"),
     ),
@@ -151,6 +113,10 @@ pub const PAYLOADS: &[(&str, &[u8])] = &[
     (
         "color-luts/X5_I-Log_To_Rec.709_V1.0.cube",
         include_bytes!("../assets/color-luts/X5_I-Log_To_Rec.709_V1.0.cube"),
+    ),
+    (
+        "color-luts/X6_I-Log_To_Rec.709_V1.4.cube",
+        include_bytes!("../assets/color-luts/X6_I-Log_To_Rec.709_V1.4.cube"),
     ),
     (
         "image-processing/sharpen_param.json",

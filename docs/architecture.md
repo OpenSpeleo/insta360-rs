@@ -36,15 +36,15 @@ INSV → bounded container parser → camera registry + calibration/profile reso
   vendor's OpenCV linear SVM data.
 - `optics` keeps housing, environment, lens accessory and mount independent,
   with requested/detected/effective reports.
-- `underwater` owns reusable scalar Legacy and optional independent MNN AI
-  sessions. Media preview resizing retains verified assets and fixed AI models,
-  adjusts image-dependent scratch and resets temporal history. Restoration
-  changes RGB values after stitching without moving pixels.
+- `underwater` owns reusable MNN AI sessions. Media preview resizing retains
+  verified assets and fixed AI models, adjusts image-dependent scratch and
+  resets temporal history. Restoration changes RGB values after stitching
+  without moving pixels.
 - `color` verifies and parses bundled 3D CUBEs and applies trilinear RGB color
-  transforms. `media` selects the X5 I-Log table from recording metadata and
-  configures the CPU or GPU export session.
+  transforms. `media` selects the matching X5 or X6 I-Log table from recording
+  metadata and configures the CPU or GPU export session.
 - `motion` owns quaternion primitives, X5 sensor normalization, gravity fusion,
-  relative legacy integration, and bounded sensor readout pose tables. It has no
+  relative integration, and bounded sensor readout pose tables. It has no
   decoder dependency and explicitly uses body-to-world poses with world Z up.
 - `timing` pairs raw exposure timestamps with bounded BMFF presentation tables.
   `media::stabilization` combines that map with the sensor profile and full IMU

@@ -18,13 +18,16 @@ frameworks. It exposes:
 - `assets`: bundled and application-supplied model manifests/providers, policy,
   camera/lens/target compatibility, SHA-256 verification, and the trained
   linear-SVM mathematical boundary.
-- `motion`: legacy raw/common gyro decoding and `Stabilizer`, plus calibrated
-  Z-up `AttitudeTrack`, `FusionOptions`, X5 IMU normalization, `FrameMotion`,
-  and per-lens `ReadoutPoseTable`. The legacy decoder still rejects mode 2
-  because its signature has no exposure/PTS input; file exports use the complete
-  map.
-- `telemetry`: media-relative exposures and signed camera-clock exposure
-  samples.
+- `motion`: raw/common gyro decoding and `Stabilizer`, plus calibrated Z-up
+  `AttitudeTrack`, `FusionOptions`, X5 IMU normalization, `FrameMotion`, and
+  per-lens `ReadoutPoseTable`. The standalone decoder rejects mode 2 because its
+  signature has no exposure/PTS input; file exports use the complete map.
+- `telemetry` provides media-relative and signed camera-clock exposure samples.
+  `decode_camera_exposure_record` requires strictly increasing timestamps. For
+  [Studio exposure alignment](stabilization.md#aligning-exposure-indexed-recordings),
+  create an `ExposureClockDecoder` per physical record. Call `decode_chunk` with
+  complete 16-byte rows and use `discarded()` to inspect the cumulative count of
+  skipped timestamps. Invalid chunks leave decoder state unchanged.
 - `timing`: `ExposureTimeline` associates exposure records with actual video
   presentation order. `InsvReader::video_presentation_timestamps()` expands
   bounded `stts`/`ctts` tables with supported edit origins without reading
@@ -77,13 +80,13 @@ through `StitchConfig(seam_mode=...)`; each member provides
 inspection; export validates its execution prerequisites.
 
 `StitchConfig::rolling_shutter` selects
-`RollingShutterCorrection::{Auto,Off,Required}` (default `Auto`, also when
-deserializing older configurations). Stabilization `Off` bypasses motion;
-combining it with required readout correction is an error.
-`ExportEvent::StabilizationPrepared` describes the selected profile and timing;
-`Warning` reports omitted automatic readout correction. Low-level CPU/GPU
-`stitch_with_motion` takes caller-provided camera-body poses independently of
-file profiles. See [stabilization](stabilization.md) for equations and limits.
+`RollingShutterCorrection::{Auto,Off,Required}` (default `Auto`). Stabilization
+`Off` bypasses motion; combining it with required readout correction is an
+error. `ExportEvent::StabilizationPrepared` describes the selected profile and
+timing; `Warning` reports omitted automatic readout correction. Low-level
+CPU/GPU `stitch_with_motion` takes caller-provided camera-body poses
+independently of file profiles. See [stabilization](stabilization.md) for
+equations and limits.
 
 `VideoExportOptions::acceleration` is independent. Its `Auto`, `Software`, and
 `Hardware` policies currently control HEVC encoder selection, not stitching.
@@ -231,6 +234,11 @@ or packet validity.
 `validate_color_metadata(metadata, conversion, require_sdr)` checks the camera's
 I-Log/Dolby declarations without loading LUTs. Set `require_sdr` for panorama
 output or enabled restoration; encoded PQ/HLG checks remain in actual preflight.
+Pass the chapter inspection's metadata for two-file inputs. Its
+`has_hdr_declaration()` and `has_unsupported_projection()` methods include the
+companion. A valid Dolby value in field 212.8 remains positive evidence even if
+another shooting-parameter declaration is malformed or conflicts. `Preserve`
+bypasses LUT selection while SDR restrictions remain in force.
 `UnderwaterColorOptions::validate_dimensions` checks settings, compiled feature,
 size and frame rate without models or allocation. These lightweight checks do
 not replace strict runtime/resource validation before export.
@@ -405,10 +413,12 @@ buffers and `MediaSource` RGB24 previews are owned and tightly packed. Native
 consumers must inspect those properties when accessing their pixels.
 
 `StitchConfig::color_conversion` defaults to `ColorConversion::Auto`, which
-selects the bundled X5 LUT for explicit I-Log metadata. `Preserve` disables the
-transform; `ILogToRec709` selects it for unmarked X5 I-Log inputs. GPU callers
-can also set a table directly through `GpuStitcher::set_color_lut`. See
-[runtime asset usage](asset-usage.md) for metadata precedence and scope.
+selects the matching X5 or X6 LUT for explicit I-Log metadata. `Preserve`
+disables the transform. `ILogToRec709` selects it for unmarked I-Log inputs from
+those cameras. A request to convert without a matching profile fails with
+`MissingCapability`. GPU callers can also set a table directly through
+`GpuStitcher::set_color_lut`. See [runtime asset usage](asset-usage.md) for
+metadata precedence and scope.
 
 HEVC output declares limited (MPEG) range on the encoder and submitted YUV420
 frames for both RGB conversion and direct GPU YUV. Range describes the encoded
@@ -439,14 +449,14 @@ Its test checks the documentation equals the code-generated table.
 `underwater::UnderwaterColorSession::prepare` accepts options, dimensions,
 rational frame rate and an `AssetProvider`. `process_rgb8` operates in place on
 packed RGB8 and a finite timestamp; `reset` clears temporal history while
-retaining prepared resources. Legacy works without native dependencies; AI
-requires `underwater-ai`, CMake and a C/C++ compiler for its Cargo-owned native
-build. The pinned MNN 3.6.2 adapter prefers Metal on macOS and Vulkan on
-Linux/Windows, with high precision and CPU fallback when GPU initialization is
-unavailable or an operator is unsupported. This inference selection is
-independent of `ProcessingBackend`, which controls stitching. Execution errors
-remain errors. `UnderwaterColorSession::inference_backends()` returns `None` for
-Off/Legacy or the feature/preset main backend names for AI, in that order.
+retaining prepared resources. AI requires `underwater-ai`, CMake and a C/C++
+compiler for its Cargo-owned native build. The pinned MNN 3.6.2 adapter prefers
+Metal on macOS and Vulkan on Linux/Windows, with high precision and CPU fallback
+when GPU initialization is unavailable or an operator is unsupported. This
+inference selection is independent of `ProcessingBackend`, which controls
+stitching. Execution errors remain errors.
+`UnderwaterColorSession::inference_backends()` returns `None` for Off or the
+feature/preset main backend names for AI, in that order.
 `SeamModel::inference_backend()` reports the seam model's main backend. Names
 are `cpu`, `metal` or `vulkan`; unsupported operators may still use CPU. Off is
 the default and does not load assets. Invalid frame lengths/timestamps fail
@@ -472,15 +482,14 @@ reference processing policy is unchanged.
 
 Output dimensions are per-call inputs to these retained renderers. Adaptive
 preview resizing keeps verified restoration assets, AI model sessions and fixed
-inference tensors; Legacy resizes its image scratch while retaining the LUT.
-Dimensions are validated before changing the active session, and the first
-resized frame starts with fresh temporal state. Hosts should keep a renderer
-when only preview size changes and recreate it when processing options change.
+inference tensors. Dimensions are validated before changing the active session,
+and the first resized frame starts with fresh temporal state. Hosts should keep
+a renderer when only preview size changes and recreate it when processing
+options change.
 
 The new `UnderwaterColorSession::process_rgb8_continuous` uses source PTS and
 frame rate to advance temporal smoothing and AI inference intervals across
-frames omitted from preview presentation. Legacy smoothing exponentiates its
-per-source-frame decay by elapsed frames. AI retains its 10-source-frame LUT and
+frames omitted from preview presentation. AI retains its 10-source-frame LUT and
 60-source-frame feature intervals, performs at most one update per presented
 frame, and adjusts LUT smoothing for elapsed source time. The existing
 `process_rgb8` keeps per-processed-frame reference behavior. Changing policy or
@@ -519,7 +528,7 @@ order. Each descriptor carries the actual chapter `input_index`, container
 `[x, y, width, height]`. Call it while the pair's chapter is active, before
 advancing into another chapter. `FramePair` and its stable identity are
 unchanged. Decoder fixtures cover audio-first containers, reversed lens order,
-legacy paired files and packed video.
+paired lens files and packed video.
 
 `media::ChapterMotionMetadata` exposes exposure-centered unsmoothed attitude and
 normalized full-rate samples without preparing a renderer. It reuses the

@@ -44,9 +44,8 @@ those assets does not imply that their algorithms are implemented or qualified.
   profile when the required physical curves are present.
 - Produces fixed-geometry 2:1 equirectangular panoramas with deterministic
   masks, seams, and low-frequency overlap color matching.
-- Converts identified X5 I-Log footage to Rec.709 through the bundled Studio 3D
-  LUT on both CPU and GPU, or leaves stitched I-Log values LUT-untransformed for
-  downstream grading.
+- Converts identified X5 and X6 I-Log footage to Rec.709 using each camera’s
+  Studio 3D LUT on CPU or GPU, or preserves I-Log for downstream grading.
 - Exports selected PNG/JPEG frames through the Rust API and PNG frames through
   the CLI.
 - Exports finalized 8-bit YUV420 HEVC MP4 video through available FFmpeg
@@ -81,8 +80,8 @@ conversion, and real-recording qualification are separate contracts.
 | Housing and guards                       | Automatic recorded-state detection and independent explicit overrides                                              | Only registered profiles and evidence-backed conversions; see the complete catalog                |
 | X5 Pro correction                        | State 10/11 selects lens 119/120, native physical curves and distinct radial masks                                 | Corrected geometry supersedes earlier results using 117/118                                       |
 | Stabilization/readout                    | Gravity-referenced motion and rolling-shutter correction for qualified X4/X5/X6 modes                              | X6 qualification covers the recorded dual 1920×1920 mode with separate exposure clocks            |
-| I-Log conversion                         | Identified X5 I-Log to Rec.709; explicit low-level LUT APIs                                                        | No HDR tone mapping or 10-bit stitched output                                                     |
-| Underwater restoration                   | Opt-in scalar Legacy; optional independent MNN AI engine                                                           | Formula/resource/inference tests, without Studio pixel-equivalence or scene-quality qualification |
+| I-Log conversion                         | Identified X5 and X6 I-Log to Rec.709 plus explicit low-level LUT APIs                                             | No HDR tone mapping or 10-bit stitched output                                                     |
+| Underwater restoration                   | Opt-in AI restoration with the independent MNN engine                                                              | Formula/resource/inference tests, without Studio pixel-equivalence or scene-quality qualification |
 
 The
 [X4 LFS recording](tests/fixtures/recordings/README.md#insta360-x4-dual-lens-video)
@@ -229,7 +228,7 @@ fn main() -> insta360_rs::Result<()> {
 }
 ```
 
-`InputSet::discover` finds the matching `_00_` or `_10_` file for legacy paired
+`InputSet::discover` finds the matching `_00_` or `_10_` file for paired
 recordings when it exists. The CLI `extract` command performs this discovery for
 one input; `probe` requires both paths explicitly.
 
@@ -327,7 +326,7 @@ Run `insta360-rs <COMMAND> --help` for the generated reference.
 
 ### Extract encoded streams and metadata
 
-With one input, the matching legacy sibling is discovered automatically:
+With one input, the matching paired lens file is discovered automatically:
 
 ```sh
 insta360-rs extract recording.insv recording-extracted
@@ -370,7 +369,7 @@ insta360-rs probe recording.insv
 insta360-rs probe recording.insv --json
 ```
 
-For a legacy split recording, pass the pair in primary/secondary order:
+For a two-file recording, pass the pair in primary/secondary order:
 
 ```sh
 insta360-rs probe VID_20240101_120000_00_001.insv \
@@ -441,18 +440,18 @@ temporary file is atomically renamed. Failure or cancellation removes it.
 
 Shared stitch options:
 
-| Option                                                                | Values                                                                                                     | Default          | Meaning                                                                                                                                                     |
-| --------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--housing`                                                           | `auto`, `none`, `venture-case`, `dive-case`, `spherical-dive-case`, `invisible-dive-case`, `dive-case-pro` | `auto`           | Requested physical housing; explicit values override detection.                                                                                             |
-| `--environment`                                                       | `auto`, `air`, `underwater`                                                                                | `auto`           | Medium surrounding the lenses/housing.                                                                                                                      |
-| `--lens-accessory`                                                    | `auto`, `none`, lens guards, protectors and ND filters                                                     | `auto`           | Independent lens accessory; see `--help` and the housing catalog.                                                                                           |
-| `--mounting-accessory`                                                | `auto`, `none`, `dive-buddy`                                                                               | `auto`           | Independent mount selection; incompatible combinations fail.                                                                                                |
-| `--underwater-color`                                                  | `off`, `legacy`, `ai`                                                                                      | `off`            | Explicit color restoration after stitching.                                                                                                                 |
-| `--underwater-strength`, `--underwater-balance`, `--underwater-style` | Strength/balance 0–1; style 0–3                                                                            | Mode-specific    | Balance applies to Legacy; style applies to AI.                                                                                                             |
-| `--stabilization`                                                     | `off`, `flow-state`, `direction-lock`                                                                      | `direction-lock` | Gravity-referenced correction with validated exposure/video timing.                                                                                         |
-| `--rolling-shutter`                                                   | `auto`, `off`, `required`                                                                                  | `auto`           | Source-sensor motion correction; requires an enabled stabilization mode.                                                                                    |
-| `--backend`                                                           | `auto`, `cpu`, `gpu`                                                                                       | `auto`           | Stitch renderer. `auto` attempts GPU and may restart the whole job on CPU. Explicit choices are strict.                                                     |
-| `--color-conversion`                                                  | `auto`, `preserve`, `i-log-to-rec709`                                                                      | `auto`           | Converts positively identified X5 I-Log with the bundled Rec.709 LUT, leaves stitched values LUT-untransformed, or explicitly requests X5 I-Log conversion. |
+| Option                                        | Values                                                                                                     | Default          | Meaning                                                                                                                                              |
+| --------------------------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--housing`                                   | `auto`, `none`, `venture-case`, `dive-case`, `spherical-dive-case`, `invisible-dive-case`, `dive-case-pro` | `auto`           | Requested physical housing; explicit values override detection.                                                                                      |
+| `--environment`                               | `auto`, `air`, `underwater`                                                                                | `auto`           | Medium surrounding the lenses/housing.                                                                                                               |
+| `--lens-accessory`                            | `auto`, `none`, lens guards, protectors and ND filters                                                     | `auto`           | Independent lens accessory; see `--help` and the housing catalog.                                                                                    |
+| `--mounting-accessory`                        | `auto`, `none`, `dive-buddy`                                                                               | `auto`           | Independent mount selection; incompatible combinations fail.                                                                                         |
+| `--underwater-color`                          | `off`, `ai`                                                                                                | `off`            | Explicit color restoration after stitching.                                                                                                          |
+| `--underwater-strength`, `--underwater-style` | Strength 0–1 and style 0–3                                                                                 | Mode-specific    | AI defaults to full strength and style 0.                                                                                                            |
+| `--stabilization`                             | `off`, `flow-state`, `direction-lock`                                                                      | `direction-lock` | Gravity-referenced correction with validated exposure/video timing.                                                                                  |
+| `--rolling-shutter`                           | `auto`, `off`, `required`                                                                                  | `auto`           | Source-sensor motion correction; requires an enabled stabilization mode.                                                                             |
+| `--backend`                                   | `auto`, `cpu`, `gpu`                                                                                       | `auto`           | Stitch renderer. `auto` attempts GPU and may restart the whole job on CPU. Explicit choices are strict.                                              |
+| `--color-conversion`                          | `auto`, `preserve`, `i-log-to-rec709`                                                                      | `auto`           | Converts identified X5 or X6 I-Log to Rec.709 with the matching LUT, preserves encoded values, or explicitly requests conversion for unmarked I-Log. |
 
 Frame-selection options:
 
@@ -514,7 +513,7 @@ API type crosses the public API boundary.
 INSV → FFmpeg software decode
      → direct 8-bit YUV420 upload, or CPU swscale to RGB
      → wgpu projection + distortion + masks + radiometry + fixed seam blend
-     → optional bundled X5 I-Log 3D LUT
+     → optional bundled X5 or X6 I-Log 3D LUT
      → GPU RGB still, or BT.709 limited-range YUV420 video
      → synchronous CPU-visible readback
      → Rust PNG/JPEG encoder, or FFmpeg HEVC encoder
@@ -588,21 +587,21 @@ offset layouts, profile conversion, masks, and recommended capture policy.
 
 The library ships original Insta360 and Studio data resources through six
 licensed data dependencies, including the complete underwater AI resource group
-and Studio video stitching model 213 with its CoreML reference group. The files
-live under `data/*/assets/` in this repository; each published crate stays below
-10 MB. They are compiled into the library with `include_bytes!` and available
-directly at runtime.
+and Studio video stitching model 13001 with its five-file CoreML reference
+group. The files live under `data/*/assets/` in this repository; each published
+crate stays below 10 MB. They are compiled into the library with
+`include_bytes!` and available directly at runtime.
 
 The bundle currently contains:
 
 - camera configuration JSON for ONE X (One2), ONE X2, OneR/OneRS, X3, X4, X4
   Air, X5, and X6;
-- X5, Ace Pro 2, and Luna I-Log-to-Rec.709 LUTs;
-- the ISO/FOV sharpening parameter file;
-- seven camera-accessory SVM files and five cooling-shell SVM files; and
+- X5, X6, Ace Pro 2, and Luna I-Log-to-Rec.709 LUTs;
+- the Studio desktop model catalog and ISO/FOV sharpening parameters;
+- seven camera-accessory SVM files and five cooling-shell SVM files;
 - AI-seam, ColorPlus, deflicker, defringe, and JPEG-denoise model payloads; and
-- the legacy underwater ILUT, original neural preset/deep-feature models, vector
-  database and four style presets.
+- original neural preset/deep-feature models, vector database and four style
+  presets.
 
 `BundledAssetProvider::manifest()` returns the validated manifest.
 `BundledAssetProvider` then serves only manifest-declared paths and verifies
@@ -637,10 +636,10 @@ below the provider root, and compatibility checks can restrict an asset to a
 camera, lens ID, and Rust target.
 
 Bundling is not algorithm qualification. Every copied model is **unqualified by
-default**. The crate can parse OpenCV linear-SVM payloads and validate complete
-CoreML/Espresso groups. Explicit underwater AI restoration and video AI
-stitching execute their verified resources through independently built MNN 3.6.2
-(`mnn-src = "=3.6.2"`). Inference prefers Metal on macOS and Vulkan on
+default**. The crate can parse OpenCV linear-SVM payloads and validate the full
+video and underwater resource groups. Explicit underwater AI restoration and
+video AI stitching execute their verified resources through independently built
+MNN 3.6.2 (`mnn-src = "=3.6.2"`). Inference prefers Metal on macOS and Vulkan on
 Linux/Windows, with high precision and CPU initialization/operator fallback.
 This choice is independent of the stitch renderer. Standalone Linux consumers
 need an available `libvulkan.so` loader and a compatible driver; see

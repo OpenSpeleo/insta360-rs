@@ -558,6 +558,7 @@ impl Extractor<'_, '_> {
         self.copy_range(record.offset, record.size, &raw_path)?;
         let mut description = json!({
             "id": record.id, "format": record.format, "offset": record.offset, "size": record.size,
+            "record_type": crate::container::record_type_name(record.id),
             "physical_index": index, "directory_index": record.directory_index, "raw_path": raw_path,
             "encoding": "opaque",
         });
@@ -897,6 +898,8 @@ mod tests {
         assert_eq!(artifact(&directory, &records[1], "raw_path"), png);
         assert!(records[1]["raw_path"].as_str().unwrap().ends_with(".png"));
         assert_eq!(records[1]["encoding"], "opaque");
+        assert_eq!(records[1]["record_type"], "EXTRA_TYPE_THUMBNAIL");
+        assert!(records[0]["record_type"].is_null());
         assert_eq!(
             artifact(&directory, &result.description["trailer"], "raw_path"),
             &bytes[prefix().len()..]

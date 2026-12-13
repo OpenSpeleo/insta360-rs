@@ -266,6 +266,56 @@ recorded exposure before timing corrections are applied. Mapping is validated
 before reusing any decoder that ordinarily handles media-relative timestamps.
 Pre-roll must be retained and all times rebased to the same nonnegative origin.
 
+`InsvInspection::supports_realtime_clock` excludes explicit time maps, malformed
+clock declarations, positive time-lapse intervals and group subtypes 2 (moving
+time-lapse), 8 (static time-lapse) and 9 (TimeShift). Studio's
+`LiveStabilization::IsTimelapse` at arm64 `0x141e6d4` and x86-64 `0x1607970`
+groups all three for motion. These capture modes require a separate verified
+mapper even when the interval is absent or zero. A positive eligibility result
+still requires validation of the anchors, sample coverage and units.
+
+### Aligning exposure-indexed recordings
+
+File stabilization, per-frame motion metadata and archive timestamps share the
+same exposure-clock reader. Each full-resolution channel starts with a signed
+lower bound of `i64::MIN`. It accepts only timestamps strictly greater than the
+bound and advances the bound with each accepted sample. This matters when a
+clock regresses for several consecutive rows. Shutter values, record lengths and
+clock units still require validation. The renderer reports dropped counts by
+record. The public telemetry decoder remains strict, and the archive retains the
+source bytes and every original row. Gyro discontinuities continue to use the
+separate motion coverage rules.
+
+The nearest exposure to the first-frame camera timestamp supplies the base
+index. Studio's `NearestIndexToExposureTimeOffset` selects the later observation
+when the distances are equal. For exposure-file PTS mapping,
+`SystemTimestampMsFromVideoPts` adds the first segment's trim count to that base
+index. A base of five and a trim of two select exposure seven. The full
+presentation table must fit from this index before any seek or range selection.
+The two physical channels are aligned before any lens reversal. When both lenses
+share record 4, both use its trim count.
+
+Only record 61 supplies trim offsets. Its 28-byte `TEO1` header is required.
+Record 57 is panorama rotation and never affects the exposure clock.
+Little-endian version 1 at byte 4 precedes the presence mask at byte 6. Signed
+32-bit frame counts at bytes 8 and 12 apply to exposure records 4 and 12 when
+mask bits 0 and 1 are set. Missing and negative values contribute zero. The next
+two fields belong to proxy records 52 and 54, which do not supply original-frame
+timing.
+
+The SDK declines to map ambiguous, short, unsupported or out-of-coverage `TEO1`
+data. Archive extraction retains the source records with a warning.
+Decoder-based clocks keep their existing first-frame and PTS calculation.
+Timelapse and edited time maps still require separate timing support.
+
+Generated V3 trailers exercise both IDs, mask and signature checks, repeated and
+regressing timestamps, pre-roll, track reversal and coverage failures. A
+generated two-track video checks the reconstructed archive timeline and
+byte-identical tail. The X4, X5 and X6 recordings exercise ordinary exposure
+mapping. None of those recordings contains a trim offset block.
+
+### Exposure center and sensor readout
+
 For a recorded camera exposure timestamp `E`, recorded gyro/video adjustment
 `delta`, and shutter duration `S`, the vendor timing conversion establishes the
 exposure center:

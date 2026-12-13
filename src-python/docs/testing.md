@@ -191,10 +191,10 @@ accuracy.
 
 Rebuild the extension after calibration or processor changes. The full suite
 checks all housing/environment/accessory enum mappings, strict option controls,
-read-only probe and export optical reports, and actual Legacy/AI image exports.
-Each of four AI styles executes inference; independent selected-image exports
-must reset temporal state, and zero restoration strength preserves exact output.
-CI requires the AI engine on every platform through
+read-only probe and export optical reports, and actual AI image exports. Each of
+four AI styles executes inference; independent selected-image exports must reset
+temporal state, and zero restoration strength preserves exact output. CI
+requires the AI engine on every platform through
 `INSTA360_RS_REQUIRE_UNDERWATER_AI=1`. The full Linux and Windows suites,
 including 3.15t, require a usable GPU through `INSTA360_RS_REQUIRE_GPU=1`.
 Software Vulkan and D3D12/WARP satisfy those checks. macOS runs GPU tests when

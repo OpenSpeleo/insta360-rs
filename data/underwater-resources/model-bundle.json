@@ -1,7 +1,7 @@
 {
   "schema_version": 2,
   "bundle_id": "insta360-rs-data-underwater-resources",
-  "bundle_version": "2026-09-11.1",
+  "bundle_version": "2026-12-13.2",
   "assets": [
     {
       "id": "underwater-model198",
@@ -20,26 +20,6 @@
         "sdk_release": "Studio-5.9.10",
         "source_path": "Insta360 Studio.app/Contents/data/models/aXMMoeMnizsqIWbMdMiz3Uz2snbbzYONzn_9zOVnZNQUn.ins",
         "source_sha256": "0d9998552303ed52e7da489e126d6ac0884e7990fda05c14ae0e7ebb62afaf52",
-        "normalization": "identity"
-      }
-    },
-    {
-      "id": "underwater-legacy-ilut",
-      "kind": "other",
-      "path": "underwater/underwater.ilut",
-      "sha256": "fd203f878cccf93c844f90db2d49c1508ba380458582cee7a0af12383269acde",
-      "byte_length": 824019,
-      "compatibility": {
-        "qualification": "unqualified",
-        "source_sdk": {
-          "minimum": "Studio-5.9.10",
-          "maximum": "Studio-5.9.10"
-        }
-      },
-      "provenance": {
-        "sdk_release": "Studio-5.9.10",
-        "source_path": "Insta360 Studio.app/Contents/data/b56efdaa/underwater.ilut",
-        "source_sha256": "fd203f878cccf93c844f90db2d49c1508ba380458582cee7a0af12383269acde",
         "normalization": "identity"
       }
     },

@@ -30,7 +30,8 @@ state is absent. Stored guard results can resolve an automatic guard state.
 Image classifiers are not run. Merely finding optional calibration profiles in
 metadata does not prove which accessory was selected. Inconclusive detection and
 incompatible combinations produce typed errors. A fully explicit request can
-override inconclusive recorded accessory detection.
+override inconclusive recorded accessory detection. Set housing, environment and
+lens accessory explicitly. An automatic mount still resolves to `None`.
 
 `MediaInfo.optics` reports detected choices, evidence, encoded lens ID and any
 ambiguity during bounded probing, including recordings whose rendering is
@@ -58,6 +59,31 @@ CLI equivalents are `--housing dive-case-pro --environment underwater`.
 `underwater_photogrammetry(Housing::Auto)` in Rust and
 `StitchConfig.underwater_photogrammetry()` in Python preserve housing detection,
 select the underwater environment, and leave color restoration off.
+
+## Lens guards and ND filters
+
+The [Studio conversion table](calibration.md#studio-guard-and-nd-conversion)
+documents the supported factory sources and lens IDs. X4 uses separate plastic,
+glass and mixed profiles. X5 and X6 share the same geometry for A and S guards
+and ND filters within each camera. X4 Air preserves the bare lens supplier and
+limits ND conversion to HJ. Tag 186 can provide a specific standalone ND16, ND32
+or ND64 strength. Conflicting filter or automatic guard declarations across the
+two inputs require an explicit selection. A generic diving housing requires a
+matching recorded housing state or an unambiguous encoded dive profile to
+identify the model and medium. Wide-angle, macro, anamorphic, telephoto and
+combined filter optics have no qualified automatic panoramic conversion. Both
+probing and rendering report ambiguous optics instead of silently using the bare
+lens. The new filter-joystick and G01 protector states remain inspectable
+without an inferred correction.
+
+Use `LensProfile::mask_for_lens` with physical lens index 0 or 1. The
+`mask_recipe` field describes lens 0 for compatibility. The worker assigns
+different contours to the two guarded lenses. X4 and X4 Air use 11 and 7 knots,
+while X5 and X6 use 4 and 5. Studio sets a separate 96° outer mask limit for
+106, 107, 140, 141 and 196. The image projection still clips at its
+lens-specific FOV. The default rear contour assumes no cooling case. An
+alternate cooling-case contour and physical X4 Air, X5 and X6 guard recordings
+remain unqualified. CPU and GPU reuse the same prepared masks.
 
 ## X5 standard and Pro correction
 
@@ -164,8 +190,9 @@ or 149/150 in air, respectively. The four encoded housing profiles use the
 verified eleven-point Method2 mask. Air FOV is 200 degrees and water FOV 190;
 both use the native template's 190-degree full blend support unless metadata
 provides an override. Target fitting shares the first lens's mirror parameter
-while retaining each lens's measured source scale. Other X4 Air conversion
-routes remain explicit errors. See the
+while retaining each lens's measured source scale. Guard-to-housing conversion
+and changing an already converted housing to another medium remain explicit
+errors. See the
 [native supplier evidence](calibration.md#x4-air-supplier-housing-profiles).
 Physical X4 Air housing recordings remain unqualified.
 
@@ -176,21 +203,18 @@ interchangeable physical calibration. Missing values remain explicit.
 
 ## Opt-in underwater color restoration
 
-`UnderwaterColorOptions` selects `Off`, `Legacy` or `Ai`. The default is `Off`;
-selecting a housing never enables color restoration. Strength is finite and in
-`[0,1]`; legacy balance has the same range. Legacy accepts strength and balance,
-while AI accepts strength and style index 0–3. Controls for another mode are
-rejected. Legacy defaults to strength 0.8/balance 0.5; AI defaults to strength
-1/style 0. Strength zero preserves input bytes.
+`UnderwaterColorOptions` defaults to `Off`. Selecting a housing leaves this
+setting unchanged. `Ai` accepts finite strength in [0, 1] and a style index from
+0 to 3. Defaults are strength 1 and style 0. Zero strength preserves the
+original bytes. Supplying controls with Off is an error.
 
-The FFmpeg export layer applies restoration to the stitched RGB8 panorama after
-any requested I-Log conversion. Legacy restoration uses RGB readback and CPU
-processing. AI restoration on the GPU applies its integer LUT before output
-conversion, retaining direct YUV output; scheduled model updates read back only
-the analysis image for CPU inference. CPU rendering uses the corresponding CPU
-restoration path. Restoration never changes projected coordinates, source
-selection or seam ownership. Color changes can still affect photometric
-matching, so the underwater photogrammetry preset leaves restoration off.
+Restoration applies after any requested I-Log conversion. AI restoration on the
+GPU applies its integer LUT before output conversion, retaining direct YUV
+output; scheduled model updates read back only the analysis image for CPU
+inference. CPU rendering uses the corresponding CPU restoration path.
+Restoration never changes projected coordinates, source selection or seam
+ownership. Color changes can still affect photometric matching, so the
+underwater photogrammetry preset leaves restoration off.
 
 The core `underwater::UnderwaterColorSession` API has no FFmpeg dependency.
 Prepare it once with options, dimensions, a positive rational frame rate and an
@@ -199,40 +223,7 @@ presentation time in seconds. Sessions retain their prepared buffers. Call
 `reset` between unrelated images or recording chapters; non-increasing times
 also reset history. Smoothing follows processed frames rather than elapsed
 seconds. Frames must match the prepared dimensions, which are limited to 64
-megapixels; legacy requires each dimension to be at least 64 pixels.
-
-### Legacy scalar CPU reference
-
-The implementation follows the scalar `UnderwaterCorrectionCpuV2` path in SDK
-1.10.4 `INSCoreMedia`, using the original Studio 5.9.10 resource
-`Contents/data/b56efdaa/underwater.ilut`. Its SHA-256 is
-`fd203f878cccf93c844f90db2d49c1508ba380458582cee7a0af12383269acde`. The separate
-`Contents/data/models/underwater.ilut` has a different format and caller history
-and is not substituted.
-
-The stages are channel compensation, auto-brightening, haze removal and an
-integer tetrahedral 3D LUT. RGB public buffers are converted to the BGR ordering
-used by the reference LUT. The ILUT header is three little-endian integers
-`16,256,4`, followed by a 65³ table with the third channel varying fastest, and
-a 128-byte description plus four-byte tag. Signed interpolation divides the
-weighted delta before adding its origin; negative division truncates toward
-zero. Strength blends the original LUT against its identity grid during
-preparation, with terminal coordinates clamped to 255 and ties-to-even rounding.
-
-Native `SetParams` adjusts the first two channel coefficients around balance 0.5
-and scales all channel coefficients and haze amount by strength. Brightness uses
-`1 + (smoothed_gamma-1)*strength`. Gamma and atmospheric-light history use
-`0.98*previous + 0.02*current`; reset discards that history. Degenerate channel
-statistics preserve the reference whole-pipeline bypass. Scalar CPU equations
-are the reference here: the vendor SIMD and Metal implementations fuse stages
-differently and are not asserted byte-identical.
-
-Evidence addresses in the SDK arm64 `INSCoreMedia` image are
-`UnderwaterCorrectionCpuV2::SetParams` 0x1f63f30, `ProcessFrame` 0x1f6b6b8,
-`AdjustLut` 0x1f64b6c and the integer LUT merge worker 0x1f65850. Public default
-strength/balance come from `INSUnderwaterInfo`'s `initLutFilePath:` at 0xc0ebc
-and constant 0x506a7d0, rather than the lower-level CPU constructor's initial
-strength 1.
+megapixels.
 
 ### AI models and execution
 
@@ -286,12 +277,12 @@ can move between threads, and cannot run concurrently through shared access. No
 Rust buffer pointer is retained by native code.
 
 AquaVision models 197 and 198 execute with one CPU thread in their owning
-session; seam model 213 also retains one thread. Models and tensors are reused,
-and high-precision inference is unchanged. The GPU renderer accelerates pixel
-processing separately. This policy avoids synchronization through MNN's shared
-spin/yield worker pool. Multithreaded sessions showed severe latency spikes
-under contention on the tested host; this does not establish that one thread is
-fastest on every machine or isolate the operating system's scheduling
+session. Studio seam model 13001 also uses one thread. Models and tensors are
+reused, and high-precision inference is unchanged. The GPU renderer accelerates
+pixel processing separately. This policy avoids synchronization through MNN's
+shared spin/yield worker pool. Multithreaded sessions showed severe latency
+spikes under contention on the tested host; this does not establish that one
+thread is fastest on every machine or isolate the operating system's scheduling
 contribution.
 
 Fresh-process release measurements on the contended macOS ARM64 host gave
@@ -351,11 +342,9 @@ transaction commits after successful output readback; abandoning a frame resets
 its history without reopening models. This supports an unpublished Auto-backend
 CPU retry.
 
-The CPU path dispatches once per image to specialized step-4 or step-16 LUT
-kernels, uses bounded Rayon blocks, and caches the identity grid's Lab
-luminance. Small images avoid parallel dispatch overhead. Legacy restoration
-keeps its algorithm and CPU RGB path. Neither backend changes inference cadence,
-smoothing, model precision or selected style/strength for performance.
+CPU rendering uses the 17³ integer LUT with step 16. It uses bounded Rayon
+blocks for large images. The two renderers share inference cadence, smoothing,
+model precision, style and strength.
 
 GPU byte comparisons, temporal transaction tests and media RGB/YUV integration
 tests qualify these implementation contracts separately from visual Studio

@@ -136,6 +136,32 @@ fn chapter_audio_count_includes_the_secondary_input_without_changing_primary_ins
 }
 
 #[test]
+fn chapter_color_compatibility_uses_both_lens_files() {
+    let directory = tempfile::tempdir().unwrap();
+    let pair = |index: u32, modes: [Option<u8>; 2]| {
+        let mut paths = Vec::new();
+        for (lens, mode) in ["00", "10"].into_iter().zip(modes) {
+            let path = directory
+                .path()
+                .join(format!("VID_20260101_120000_{lens}_{index:03}.insv"));
+            let mut data = metadata(index, 2, 2, "color-pair");
+            if let Some(mode) = mode {
+                bytes(&mut data, 212, &[64, mode]);
+            }
+            fs::write(&path, fixture(&data)).unwrap();
+            paths.push(path);
+        }
+        InputSet::new(paths).unwrap()
+    };
+    let first = pair(0, [None, Some(1)]);
+    let second = pair(1, [Some(1), None]);
+    RecordingSequence::new(vec![first.clone(), second]).unwrap();
+    for other in [[None, Some(2)], [Some(1), Some(2)]] {
+        assert!(RecordingSequence::new(vec![first.clone(), pair(1, other)]).is_err());
+    }
+}
+
+#[test]
 fn decodes_split_group_and_retains_original_fields() {
     let data = fixture(&metadata(1, 3, 2, "camera-group"));
     let inspection = InsvReader::new(std::io::Cursor::new(data))
@@ -350,6 +376,41 @@ fn capture_gaps_use_recorded_time_not_filename_or_submedia_stride() {
         "unknown clock units must remain unknown"
     );
     sequence.chapters[1].inspection.metadata.is_raw_gyro = Some(true);
+    for subtype in [0, 2, 6, 8, 9] {
+        for chapter in &mut sequence.chapters {
+            chapter
+                .inspection
+                .metadata
+                .recording_group
+                .as_mut()
+                .unwrap()
+                .capture_type = subtype;
+        }
+        assert_eq!(sequence.has_capture_gap(), matches!(subtype, 0 | 6));
+    }
+    for chapter in &mut sequence.chapters {
+        chapter
+            .inspection
+            .metadata
+            .recording_group
+            .as_mut()
+            .unwrap()
+            .capture_type = 0;
+    }
+    sequence.chapters[0]
+        .inspection
+        .metadata
+        .unknown_fields
+        .push(insta360_rs::container::UnknownMetadataField {
+            number: 133,
+            value: insta360_rs::container::UnknownMetadataValue::LengthDelimited(Vec::new()),
+        });
+    assert!(!sequence.has_capture_gap());
+    sequence.chapters[0]
+        .inspection
+        .metadata
+        .unknown_fields
+        .pop();
     sequence.chapters[0]
         .inspection
         .metadata

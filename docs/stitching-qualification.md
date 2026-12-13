@@ -1,5 +1,41 @@
 # Stitching and underwater processing qualification
 
+## Panoramic video comparison on December 13, 2026
+
+FrameForge's `make diagnose-insv-stitch` rendered the original
+[recordings](../tests/fixtures/recordings.json) on Apple Silicon at 1920 × 960.
+The renderer used automatic optics, preserved source color and disabled
+stabilization, rolling shutter correction and underwater color restoration. Each
+camera used one decoded pair shared across the four modes. X4 uses frame 300 at
+the exact keyframe timestamp to avoid damaged HEVC data in the preceding group.
+X5 and X6 use frame 15. Frame numbers start at zero.
+
+The four mode columns give the mean absolute difference between CPU and Metal
+over all 5,529,600 decoded RGB8 channel values per panorama. The final two
+columns show the largest 99th percentile and largest single difference across
+the four modes, in the same 0–255 units.
+
+| Recording        |      Time |     Off | Dynamic | Optical Flow |      AI | P99 | Peak |
+| ---------------- | --------: | ------: | ------: | -----------: | ------: | --: | ---: |
+| X4 guard         | 10.0100 s | 0.37393 | 0.37386 |      0.37387 | 0.37389 |   2 |   58 |
+| X5 Dive Case Pro |  0.5005 s | 0.37763 | 0.37761 |      0.37761 | 0.37762 |   2 |   24 |
+| X6 bare          |  0.5005 s | 0.01557 | 0.01560 |      0.01556 | 0.01558 |   1 |    1 |
+
+All 24 combinations selected the requested rendering backend. Both repeat
+renders per combination matched its first image byte for byte. Every optimized
+mode changed pixels relative to Off on both backends. For both Off and AI, 768
+X4 channel values and 18 X5 values differed by more than 16. X6 had none. The
+peak coordinates were the same with and without AI. CPU rendering samples
+converted RGB while Metal can sample 8-bit YUV planes directly. These
+measurements do not isolate a single cause for the outliers. These samples
+measure repeatability and backend differences. They cannot establish visual
+parity with a Studio export or qualify other accessories. The renderer and model
+select hardware independently. See the
+[model 13001 comparison](ai-stitching-model.md) for the separate inference
+checks.
+
+## Earlier qualification
+
 This records the September 13, 2026 qualification of the portable stitching
 optimizations, X5 standard underwater housing correction, underwater color
 processing and native preview changes. It supplements the reproducible commands
@@ -46,12 +82,11 @@ processor on both lenses. An uninterrupted reference proves the fixture can
 detect retained history. This verifies the existing rollback implementation; it
 did not require a production behavior change.
 
-Resource verification covers all 59 original payloads, totaling 51,289,811
-bytes, including source and stored digests, contiguous model reconstruction,
-complete model groups and notices. The new video stitching model and its seven
-CoreML files match their original Studio assets byte for byte. These checks
-establish asset identity; [model qualification](ai-stitching-model.md) describes
-the separate inference and algorithm boundaries.
+The September verification covered the 59 payloads present then, totaling
+51,289,811 bytes. It checked digests, contiguous model reconstruction, complete
+groups and notices. See the [current inventory](sdk-provenance.md) for the
+revised asset set and [video model qualification](ai-stitching-model.md) for the
+subsequent model 13001 numerical comparisons.
 
 ## Completed automated checks
 

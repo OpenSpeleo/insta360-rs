@@ -1,7 +1,7 @@
 # Video AI stitching model
 
-The optional `ai-stitching` feature executes Studio's original video model 213
-through the independently built, pinned MNN 3.6.2 engine. It shares model
+The optional `ai-stitching` feature executes Studio's panoramic video model
+13001 through the independently built, pinned MNN 3.6.2 engine. It shares model
 decoding, tensor ownership, validation and native error handling with
 `underwater-ai`. Neither feature loads Insta360 executable code. A model session
 belongs to one render planner and is reused. Inference prefers Metal on macOS
@@ -9,7 +9,7 @@ and Vulkan on Linux/Windows, with high precision and a one-thread CPU fallback
 for unavailable initialization and unsupported operators. The stitch-renderer
 choice does not control the model backend. The adapter queries the actual main
 session backend through `SeamModel::inference_backend()` (`cpu`, `metal` or
-`vulkan`); individual unsupported operators may still execute on CPU.
+`vulkan`). Individual unsupported operators may still execute on CPU.
 
 `seam_ai::SeamModel::new()` verifies the original and decoded model identities
 before creating a session. `infer()` accepts four NCHW float32 tensors and
@@ -39,22 +39,28 @@ showing that estimated magnitude depends on texture.
 
 ## Native pipeline evidence and qualification boundary
 
-The audit used the installed Insta360 Studio 5.9.10 macOS ARM64 image,
-`Contents/Frameworks/libstudio_worker.dylib`, read only. Named symbols and
-addresses below identify the evidence, rather than implying that the application
-is required at runtime:
+The supplied Studio macOS executable `Contents/MacOS/studio-main` has SHA-256
+`5c69ac6554ad06c8a2c19a4a36b5664f5d64decb67bb2e3f4f791a6237c5cb75`. The table
+gives ARM64 virtual addresses in that image. The video path in
+`UpdateModelTypeByOptimizationSetting` calls the selector with the AI 3.0 switch
+cleared. For standard panoramic video, including X4, X5 and X6, the selector
+returns model ID 13001. A frame exported to JPEG remains a video input. The
+image branch selects 214. The separate DE/DM and AI 3.0 branches select
+1100/1101 and 2000 respectively. They are outside this video profile.
 
-| Symbol                                                | ARM64 address            | Observed contract                                                                                  |
-| ----------------------------------------------------- | ------------------------ | -------------------------------------------------------------------------------------------------- |
-| `MNNAIFlowV2::EstimateWithMask` (four inputs)         | `0x20515e0`              | Linear resize to fixed input size; grayscale scale 1, mean 0; mask scale 1/255                     |
-| `FlowProcess::PreprocessBelt` and worker              | `0x2048010`, `0x204ab90` | CV_8UC1 byte samples replicated across three NCHW planes                                           |
-| `FlowProcess::PreprocessMask` and worker              | `0x20484ec`, `0x204ae68` | Grayscale mask bytes converted to floating coverage                                                |
-| `MNNAIFlowV2::CalcFlows`                              | `0x2051150`              | Two directional outputs; unit postprocessor scales                                                 |
-| `FlowProcess::PostprocessFlow` and worker             | `0x2048e6c`, `0x204b08c` | Planar x/y output copied without sign reversal                                                     |
-| `SeamlessBlenderImpl::setImage` (pair)                | `0x143e3a0`              | Three-channel source converted by OpenCV BGR2GRAY (BT.601) before belt extraction                  |
-| `SeamlessBlenderImpl::init`                           | `0x141f644`              | Vertical belt angular domain −110° through 290°; real-time modes can change working size and scale |
-| `SeamlessBlenderImpl::getLeftLine2SphereMap` and body | `0x1427fd0`, `0x1445b9c` | Cylindrical cross-seam projection and periodic angular belt coordinate                             |
-| `SeamlessBlenderImpl::setAIFlowMap`                   | `0x1432e88`              | Separate flow resizing/component scaling and further tracking/compositing                          |
+| Symbol                                                   | ARM64 address                | Observed contract                                                                      |
+| -------------------------------------------------------- | ---------------------------- | -------------------------------------------------------------------------------------- |
+| `UpdateModelTypeByOptimizationSetting`                   | `0x1008ee4b4`                | Selector call using the video predicate                                                |
+| `PathBusinessResolver::GetAIStitchingModelFile`          | `0x100979724`, `0x1009798d0` | Normal video selects 13001 and the catalog maps that ID to its MNN and CoreML assets   |
+| `ModelDencrypt::DecryptModelV2`                          | `0x103f03768`                | Wrapped edges and separate middle region with a nine-byte footer                       |
+| `MNNAIFlowV2::EstimateWithMask`                          | `0x103cff458`                | Four fixed-size inputs with linear resizing                                            |
+| `FlowProcess::PreprocessBelt`                            | `0x103cf5858`                | Three grayscale planes with unit scale and zero mean                                   |
+| `FlowProcess::PreprocessMask`                            | `0x103cf5d34`                | Grayscale mask bytes converted to floating coverage                                    |
+| `MNNAIFlowV2::CalcFlows`, `FlowProcess::PostprocessFlow` | `0x103cfef78`, `0x103cf6468` | Two directional outputs with two channels and unit scales                              |
+| `SeamlessBlenderImpl::setImage` (pair)                   | `0x103068938`, `0x103069224` | Three-channel source converted by OpenCV BGR2GRAY                                      |
+| `SeamlessBlenderImpl::init`                              | `0x10303cb18`, `0x10303cee4` | Vertical belt angular domain −110° through 290° with mode-dependent working dimensions |
+| `SeamlessBlenderImpl::getLeftLine2SphereMap`             | `0x103046488`                | Rotated belt mapping                                                                   |
+| `SeamlessBlenderImpl::setAIFlowMap`                      | `0x103055d08`                | Separate flow resizing and component scaling before compositing                        |
 
 The native cylindrical projection uses a horizontal coordinate proportional to
 `−X / sqrt(Y² + Z²)` in the rotated belt frame and an angular vertical
@@ -103,40 +109,26 @@ contracts.
 
 ## Original resources
 
-The new `insta360-rs-data-ai-stitch-video` package holds eight original files:
-model 213 and its complete seven-file CoreML group, including the two original
-zero-length placeholders. Source release, original paths, stored lengths and
-SHA-256 hashes are in the aggregate and subset `model-bundle.json` manifests.
-The package adds 5,157,829 raw bytes. Keeping it separate preserves the strict
-10,000,000-byte compressed archive limit of each publishable crate.
+The `insta360-rs-data-ai-stitch-video` package holds the six files of the
+`ai-seam-studio-video-13001` group, totaling 3,188,775 bytes. The aggregate and
+subset `model-bundle.json` manifests record original Studio paths, lengths,
+release and SHA-256 digests. The Linux SDK desktop model is byte-identical to
+the Studio MNN file. The provider keeps its existing `desktop-ai-stitcher`
+identity and `models/ai_stitcher.ins` path and stores one copy in the video
+package. The five original CoreML files include the compiled metadata and
+analytics, encoded metadata and program, and weights. They are retained for
+reference. The runtime uses MNN exclusively.
 
-| Source relative to Studio `Contents/data/models/`                 | Purpose                        |
-| ----------------------------------------------------------------- | ------------------------------ |
-| `asqXMbz4bMndz3mzYzQUXIMQmM.ins`                                  | Original wrapped MNN model 213 |
-| `asqXMbz4bMndz3mzYzsn4VUzErnVN.mlmodelc/analytics/coremldata.bin` | Original CoreML analytics      |
-| `asqXMbz4bMndz3mzYzsn4VUzErnVN.mlmodelc/coremldata.bin`           | Original CoreML metadata       |
-| `asqXMbz4bMndz3mzYzsn4VUzErnVN.mlmodelc/ins_metadata.json`        | Original encoded metadata      |
-| `asqXMbz4bMndz3mzYzsn4VUzErnVN.mlmodelc/ins_model.mil`            | Original encoded model program |
-| `asqXMbz4bMndz3mzYzsn4VUzErnVN.mlmodelc/metadata.json`            | Original empty placeholder     |
-| `asqXMbz4bMndz3mzYzsn4VUzErnVN.mlmodelc/model.mil`                | Original empty placeholder     |
-| `asqXMbz4bMndz3mzYzsn4VUzErnVN.mlmodelc/weights/weight.bin`       | Original weights               |
-
-The MNN payload has SHA-256
-`a855aa2106101edd5c28ed0922d21223c2e420c3520917cbd7d371b7437e0cce`; the verified
-in-memory decoded model has SHA-256
-`2fc715cb0b4a8de1b079d74079039cfa2f32e22b4db182e7cff0014d603257cf`. CoreML data
-is preserved for reference qualification; it is not an implemented CoreML
-inference provider. Its encoded `ins_` files cannot simply be handed to Apple's
-loader as an ordinary compiled model.
-
-Studio's selector distinguishes video model 213 from image model 214 and older
-211/iOS V22 models. Extracting a JPEG from video still uses video-frame
-geometry; model 214 is not required for that workflow and was not copied. The
-pre-existing 51 payloads were checked against their recorded source bytes and
-hashes without finding corruption. No standalone housing-exclusion mask or
-per-camera calibration asset was missing from the repository: those resources
-are generated from recording calibration and optical profiles. Adding AI model
-files does not repair incorrect housing selection or mask projection.
+The original MNN file contains 2,034,051 bytes with SHA-256
+`c737532cc40757435ff395de0e82dfd45c603d9320b5447c96139cc6d2c36869`. The loader
+validates this identity before examining the V2 container. It checks the footer,
+both edge markers and the two edge lengths against this specific model. The
+decoded 2,034,040-byte buffer must have SHA-256
+`60689fd68cd0c8eba684604ebd8162f31b519bf252026b7c3416d2db25148e2a` before the
+native interpreter receives it. The V1 underwater models retain their separate
+layout. The planner has one video model and no fallback to another model ID.
+Calibration, optical profile and housing masks still come from the source
+recording and the corresponding camera profile.
 
 ## Verification
 
@@ -151,8 +143,8 @@ also cover regression of the shared engine. The isolated
 `seam_ai::tests::gpu_every_flow_value_matches_independent_direct_mnn_reference`
 test repeats the same complete comparison on a strict GPU session and recreates
 it to check lifecycle. `INSTA360_RS_REQUIRE_MNN_GPU=1` makes missing GPU support
-a failure; otherwise the test reports a skip. Numerical tolerances and fixture
-provenance are unchanged.
+a failure. Otherwise the test reports a skip. The CPU and Metal comparisons use
+the same tolerances and all 60,928 values of the model 13001 fixture.
 
 The AI producer tests independently check cylindrical coordinates, half-pixel
 resize sampling, quarter-grid flow scaling, directional conversion, occlusion

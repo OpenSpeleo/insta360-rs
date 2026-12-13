@@ -114,16 +114,14 @@ underwater color Off and fixed seams. An explicit housing overrides detection.
 The preset still requires corresponding recorded calibration and supported
 motion data.
 
-`UnderwaterColorOptions(*, mode=None, strength=None, balance=None, style=None)`
-is an immutable value validated at construction and in the export snapshot.
-Replace `config.underwater_color` with a new options object to change settings;
+`UnderwaterColorOptions(*, mode=None, strength=None, style=None)` is an
+immutable value validated at construction and in the export snapshot. Replace
+`config.underwater_color` with a new options object to change settings;
 assigning to a nested options property raises `AttributeError`. Mode defaults to
-`OFF`; controls are unset. `LEGACY` defaults to strength 0.8/balance 0.5 and
-accepts no style. `AI` defaults to strength 1/style 0 and accepts no balance.
-Strength and balance must be finite in 0–1; style must be 0–3. Supplying
-controls with Off is an error. AI requires a build with the optional engine;
-packaged wheels enable it. Restoration runs after stitching and does not change
-geometry.
+`OFF`. AI defaults to strength 1 and style 0. Strength must be finite and
+between 0 and 1. Style must be an integer from 0 to 3. Supplying controls with
+Off is an error. AI requires a build with the optional engine; packaged wheels
+enable it. Restoration runs after stitching and does not change geometry.
 
 The old `OpticalSetup`, `optical_setup` and corresponding CLI flag are removed.
 See the [migration and provenance guide](../../docs/housings.md).
@@ -139,7 +137,7 @@ cannot be combined with `Stabilization.OFF`.
 | `Environment`              | `AUTO`, `AIR`, `UNDERWATER`                                                                                                                       |
 | `LensAccessory`            | `AUTO`, `NONE`, `CLIP_ON_LENS_GUARD`, `ADHESIVE_SPHERE_LENS_GUARD`, `PROTECTOR_A`, `PROTECTOR_S`, `PROTECTOR_AS`, `ND16`, `ND32`, `ND64`, `ND128` |
 | `MountingAccessory`        | `AUTO`, `NONE`, `DIVE_BUDDY`                                                                                                                      |
-| `UnderwaterColorMode`      | `OFF`, `LEGACY`, `AI`                                                                                                                             |
+| `UnderwaterColorMode`      | `OFF`, `AI`                                                                                                                                       |
 | `Stabilization`            | `OFF`, `FLOW_STATE`, `DIRECTION_LOCK`                                                                                                             |
 | `RollingShutterCorrection` | `AUTO`, `OFF`, `REQUIRED`                                                                                                                         |
 | `ProcessingBackend`        | `AUTO`, `CPU`, `GPU`                                                                                                                              |
@@ -157,7 +155,11 @@ tries GPU and reruns the operation on CPU after a typed GPU failure; explicit
 CPU/GPU choices are strict. Encoder `AUTO` tries eligible encoders when opening
 fails; it does not retry after encoding begins. Color `AUTO` applies the bundled
 supported I-Log table only when metadata identifies I-Log; `PRESERVE` disables
-that transform.
+that transform. Stitched outputs require SDR. Either lens can declare HLG or
+Dolby, including a Dolby declaration next to conflicting color values. Use
+`extract` to preserve the original encoded streams. For ambiguous recorded
+optics, set housing, environment and lens accessory explicitly. The default
+mount remains automatic and resolves to `NONE` when undetected.
 
 ## Metadata and stream objects
 

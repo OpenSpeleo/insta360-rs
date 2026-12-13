@@ -322,6 +322,12 @@ fn source_motion_support_is_independent_of_rendering_and_preserves_readout_failu
 
 #[test]
 fn exact_stills_replay_chapter_motion_on_late_backward_and_repeated_requests() {
+    check_exact_replay(insta360_rs::UnderwaterColorMode::Off);
+    #[cfg(feature = "underwater-ai")]
+    check_exact_replay(insta360_rs::UnderwaterColorMode::Ai);
+}
+
+fn check_exact_replay(mode: insta360_rs::UnderwaterColorMode) {
     use insta360_rs::media::RecordingFrameRenderer;
     use std::sync::atomic::AtomicBool;
     let directory = tempfile::tempdir().unwrap();
@@ -338,7 +344,7 @@ fn exact_stills_replay_chapter_motion_on_late_backward_and_repeated_requests() {
         rolling_shutter: RollingShutterCorrection::Off,
         backend: ProcessingBackend::Cpu,
         underwater_color: insta360_rs::UnderwaterColorOptions {
-            mode: insta360_rs::UnderwaterColorMode::Legacy,
+            mode,
             ..Default::default()
         },
         ..StitchConfig::default()
@@ -384,7 +390,7 @@ fn exact_stills_replay_chapter_motion_on_late_backward_and_repeated_requests() {
         assert_eq!(
             actual.frame.as_rgb8(),
             expected[index].as_rgb8(),
-            "frame {index}"
+            "{mode:?} frame {index}"
         );
     }
     assert_ne!(

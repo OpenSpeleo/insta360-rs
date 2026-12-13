@@ -9,7 +9,7 @@ ENUM_MEMBERS = {
     "Environment": "AUTO AIR UNDERWATER",
     "LensAccessory": "AUTO NONE CLIP_ON_LENS_GUARD ADHESIVE_SPHERE_LENS_GUARD PROTECTOR_A PROTECTOR_S PROTECTOR_AS ND16 ND32 ND64 ND128",
     "MountingAccessory": "AUTO NONE DIVE_BUDDY",
-    "UnderwaterColorMode": "OFF LEGACY AI",
+    "UnderwaterColorMode": "OFF AI",
     "Stabilization": "OFF FLOW_STATE DIRECTION_LOCK",
     "RollingShutterCorrection": "AUTO OFF REQUIRED",
     "ProcessingBackend": "AUTO CPU GPU",
@@ -207,22 +207,22 @@ class ConfigTests(unittest.TestCase):
             api.StitchConfig(optical_setup="InvisibleDiveCaseUnderwater")
 
     def test_underwater_options_validate_and_remain_opt_in(self):
-        for mode in (api.UnderwaterColorMode.LEGACY, api.UnderwaterColorMode.AI):
-            for strength in (0.0, 0.3, 1.0):
-                options = api.UnderwaterColorOptions(mode=mode, strength=strength)
-                config = api.StitchConfig(underwater_color=options)
-                self.assertAlmostEqual(config.underwater_color.strength, strength)
-                self.assertEqual(config.underwater_color.mode, mode)
+        mode = api.UnderwaterColorMode.AI
+        for strength in (0.0, 0.3, 1.0):
+            options = api.UnderwaterColorOptions(mode=mode, strength=strength)
+            config = api.StitchConfig(underwater_color=options)
+            self.assertAlmostEqual(config.underwater_color.strength, strength)
+            self.assertEqual(config.underwater_color.mode, mode)
         for strength in (-0.1, 1.1, float("nan"), float("inf")):
             with self.subTest(strength=strength):
                 with self.assertRaises(api.InvalidMediaError):
                     api.UnderwaterColorOptions(
-                        mode=api.UnderwaterColorMode.LEGACY, strength=strength
+                        mode=api.UnderwaterColorMode.AI, strength=strength
                     )
         with self.assertRaises(api.InvalidMediaError):
             api.UnderwaterColorOptions(strength=0.5)
         with self.assertRaises(api.InvalidMediaError):
-            api.UnderwaterColorOptions(mode=api.UnderwaterColorMode.LEGACY, style=0)
+            api.UnderwaterColorOptions(style=0)
         with self.assertRaises(api.InvalidMediaError):
             api.UnderwaterColorOptions(mode=api.UnderwaterColorMode.AI, style=4)
         self.assertEqual(
@@ -234,14 +234,13 @@ class ConfigTests(unittest.TestCase):
         self,
     ):
         original = api.UnderwaterColorOptions(
-            mode=api.UnderwaterColorMode.LEGACY, strength=0.8, balance=0.5
+            mode=api.UnderwaterColorMode.AI, strength=0.8, style=2
         )
         config = api.StitchConfig(underwater_color=original)
         for options in (original, config.underwater_color):
             for name, value in (
                 ("mode", api.UnderwaterColorMode.OFF),
                 ("strength", 0.0),
-                ("balance", 0.0),
                 ("style", 0),
             ):
                 with self.subTest(name=name):
@@ -249,8 +248,9 @@ class ConfigTests(unittest.TestCase):
                         setattr(options, name, value)
         config.underwater_color = api.UnderwaterColorOptions()
         self.assertEqual(config.underwater_color.mode, api.UnderwaterColorMode.OFF)
-        self.assertEqual(original.mode, api.UnderwaterColorMode.LEGACY)
+        self.assertEqual(original.mode, api.UnderwaterColorMode.AI)
         self.assertAlmostEqual(original.strength, 0.8)
+        self.assertEqual(original.style, 2)
         with self.assertRaises(TypeError):
             config.underwater_color = {"mode": "OFF"}
 

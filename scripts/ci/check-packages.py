@@ -58,7 +58,13 @@ def extract_package(archive: Path, destination: Path, name: str, version: str) -
             for member in members
         ):
             raise ValueError(f"{archive.name}: unexpected archive layout")
-        package.extractall(destination, filter="data")
+        # Cargo archives normalize every mtime. Restoring those timestamps can
+        # reuse an earlier shim or include_bytes! asset in the shared target.
+        # Keep tar's data filter and let extraction timestamp the build inputs.
+        package.extractall(
+            destination,
+            filter=lambda member, path: tarfile.data_filter(member, path).replace(mtime=None),
+        )
     root = destination / prefix
     if not (root / "Cargo.toml").is_file():
         raise ValueError(f"{archive.name}: missing packaged Cargo.toml")

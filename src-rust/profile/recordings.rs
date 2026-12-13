@@ -196,9 +196,40 @@ impl CameraProfile {
                 #[cfg(feature = "media")]
                 auxiliary: Some(X6_AUXILIARY),
                 #[cfg(feature = "media")]
-                ilog_rec709_lut: None,
+                ilog_rec709_lut: Some("studio-i-log-x6-rec709"),
             },
             _ => RecordingFormats::default(),
         }
+    }
+}
+
+impl InsvMetadata {
+    /// Resolve file processing through the same alias registry as calibration.
+    pub fn camera_profile(&self) -> Option<&'static CameraProfile> {
+        self.camera_name
+            .as_deref()
+            .and_then(super::camera_profile_for_name)
+    }
+
+    /// Whether Studio offers AI stitching for this panoramic camera family.
+    /// Runtime resources and optical compatibility are checked separately.
+    pub fn supports_ai_stitching(&self) -> bool {
+        !self.has_unsupported_projection()
+            && matches!(
+                self.camera_profile().map(|profile| &profile.camera),
+                Some(
+                    CameraModel::X3
+                        | CameraModel::X4
+                        | CameraModel::X4Air
+                        | CameraModel::X5
+                        | CameraModel::X6
+                )
+            )
+    }
+
+    /// Camera-matched display LUT, independent of whether the clip is I-Log.
+    #[cfg(feature = "media")]
+    pub fn ilog_rec709_lut(&self) -> Option<&'static str> {
+        self.camera_profile()?.recording_formats().ilog_rec709_lut
     }
 }

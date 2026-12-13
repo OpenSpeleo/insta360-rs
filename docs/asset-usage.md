@@ -1,41 +1,31 @@
 # Runtime use of bundled assets
 
-The high-level renderer accepts validated panorama layouts and registered
-calibration profiles. One implemented processing asset is Studio's X5
-I-Log-to-Rec.709 CUBE. It now changes image and video exports on CPU and GPU.
-The other two CUBEs also have a working RGB/GPU consumer for callers processing
-those camera images; they are not selected for X5 recordings.
-
-All 59 stored payloads remain available through the same provider and asset IDs.
-The six [data crates](packaging.md) preserve original vendor bytes; model
-availability still does not imply a working inference pipeline.
+The six [data crates](packaging.md) supply 48 stored payloads through the
+bundled provider. Image and video exports use the camera's own Studio I-Log
+table on CPU or GPU. The other two tables are available through the low-level
+RGB and GPU APIs. [Source provenance](sdk-provenance.md) describes how the
+Studio and Linux SDK resources were compared.
 
 ## Implemented color conversion
 
-`StitchConfig::color_conversion` controls the transform:
+`StitchConfig::color_conversion` controls the transform.
 
-- `Auto` (default) selects the X5 LUT when recording metadata explicitly
-  identifies I-Log. Standard, unknown, and unmarked recordings are preserved.
+- `Auto` (default) converts when metadata identifies I-Log. Ordinary unmarked
+  recordings retain their encoding.
 - `Preserve` leaves the recorded color encoding for downstream grading.
-- `ILogToRec709` explicitly selects the X5 LUT for older I-Log recordings
-  lacking the marker. Explicit standard/Dolby metadata is an error.
+- `ILogToRec709` requests conversion for older unmarked I-Log recordings.
+  Explicit standard or Dolby metadata conflicts with this request.
 
-Two source-backed markers identify I-Log:
+X5 and X6 use different 65³ tables. Both automatic and explicit conversion
+require a matching camera profile. A request to convert X4 I-Log returns
+`MissingCapability` because the bundle lacks an X4 LUT. HDR inputs requiring
+tone mapping remain unsupported in the stitched SDR path even with `Preserve`.
 
-- ExtraMetadata `gamma_mode`, tag 22, equals the exact string `I_Log`. Studio
-  5.9.10's `InstaHelper::FootageSupportLut` tests that spelling. The older
-  string `log` does not identify the same curve and does not enable automatic
-  conversion.
-- ExtraMetadata `shooting_param_info`, tag 212, contains `color_mode`, nested
-  tag 8, with value 2 (`COLOR_MODE_ILOG`). The iOS SDK 1.10.4 protobuf
-  descriptor declares unknown=0, standard=1, ILog=2, and Dolby=3. This numbering
-  differs from the separate editing-recipe color mode.
-
-Malformed/conflicting capture color declarations are distinguished from missing
-metadata and reject conversion. They cannot activate the legacy gamma fallback.
-`Preserve` explicitly opts out. Unknown future enum values do not activate Auto.
-The original gamma and capture submessage bytes remain available in the
-container's retained fields.
+Automatic conversion uses the recorded capture declaration in ExtraMetadata tag
+212 (`shooting_param_info`), nested field 8. Value 2 identifies I-Log. Missing,
+unknown and standard declarations leave the image unchanged. Malformed or
+conflicting capture declarations reject conversion. The gamma string in tag 22
+remains available for inspection and does not select a LUT.
 
 The selected table is integrity-checked and parsed once per export attempt.
 `CubeLut` implements bounded 3D CUBE parsing, per-channel domains, red-fastest
@@ -67,7 +57,7 @@ config = StitchConfig(color_conversion=ColorConversion.AUTO)
 config.color_conversion = ColorConversion.I_LOG_TO_REC709
 ```
 
-Low-level callers can load any of the three CUBEs explicitly with
+Low-level callers can load any of the four CUBEs explicitly with
 `color::CubeLut::load_bundled`, call `apply_rgb8`/`sample`, or install it with
 `GpuStitcher::set_color_lut`. Camera/profile selection is the low-level caller's
 responsibility. Generic asset manifests and providers remain available for
@@ -76,18 +66,17 @@ advertise additional inference capabilities.
 
 ## Assessment of bundled payloads
 
-| Payloads                                                             | Count | Runtime decision                                                                                                                                                                                                            |
-| -------------------------------------------------------------------- | ----: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| X5 I-Log CUBE                                                        |     1 | Selected by the high-level image/video exporter; CPU and GPU execution implemented.                                                                                                                                         |
-| Ace Pro 2 and Luna I-Log CUBEs                                       |     2 | Supported by the explicit RGB/GPU LUT APIs; those cameras are outside the current high-level panorama renderer.                                                                                                             |
-| CameraSDK camera configurations                                      |    10 | Capture modes and setting dependencies, not optical calibration. Do not restrict panorama output dimensions or replace recorded offsets with these values.                                                                  |
-| Accessory/cooling-shell SVMs                                         |    12 | Numeric parsing and linear evaluation work. Automatic detection still needs matching camera-specific remapping, BGR-to-gray/HOG features, thresholds, and multi-patch voting.                                               |
-| Model catalog                                                        |     1 | Model/algorithm discovery data; does not execute a transform. Its encoded catalog identifies ColorPlus model variants.                                                                                                      |
-| AI stitch, ColorPlus, defringe, deflicker, JPEG denoise `.ins` files |     6 | Wrapped learned-model resources; require model decoding, inference, and the matching image/temporal pipeline.                                                                                                               |
-| AI seam CoreML/Espresso constituents                                 |     8 | Complete model data, but no portable graph executor, seam-strip extraction, flow scaling, or compositing implementation.                                                                                                    |
-| Studio video model 213 plus complete CoreML group                    |     8 | Original data with a verified independent MNN tensor adapter; cylindrical belt preparation and bidirectional confidence checks are described in [video AI stitching](ai-stitching-model.md). CoreML remains reference data. |
-| Underwater restoration resources                                     |    10 | Original Legacy ILUT and complete nine-member AI group; explicit restoration through scalar CPU and optional independent MNN.                                                                                               |
-| Studio sharpening JSON                                               |     1 | X5 perspective-output tuning at heights 1080/2160 and FOVs 20/40/60/75 degrees. Strength becomes zero at 75 degrees; applying it to 360-degree output would add no intended sharpening.                                     |
+| Payloads                                     | Count | Runtime decision                                                                                                                                                                        |
+| -------------------------------------------- | ----: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| X5 and X6 I-Log CUBEs                        |     2 | Camera-specific tables for CPU and GPU image and video exports.                                                                                                                         |
+| Ace Pro 2 and Luna I-Log CUBEs               |     2 | Supported by the explicit RGB/GPU LUT APIs; those cameras are outside the current high-level panorama renderer.                                                                         |
+| CameraSDK camera configurations              |    10 | Capture modes and setting dependencies, not optical calibration. Do not restrict panorama output dimensions or replace recorded offsets with these values.                              |
+| Accessory/cooling-shell SVMs                 |    12 | Numeric parsing and linear evaluation work. Automatic detection still needs matching camera-specific remapping, BGR-to-gray/HOG features, thresholds, and multi-patch voting.           |
+| Studio desktop model catalog                 |     1 | The `studio-model-catalog` JSON identifies model IDs, file names and platforms. The stitching adapter verifies the camera-independent video model explicitly.                           |
+| ColorPlus, defringe, deflicker, JPEG denoise |     5 | These operations require model decoding, inference and the matching image or temporal pipeline.                                                                                         |
+| Studio model 13001 and its CoreML group      |     6 | The [video stitching pipeline](ai-stitching-model.md) uses the wrapped MNN model. The five CoreML files remain reference data.                                                          |
+| Underwater restoration resources             |     9 | Complete nine-member AI group; explicit restoration through scalar CPU and optional independent MNN.                                                                                    |
+| Studio sharpening JSON                       |     1 | X5 perspective-output tuning at heights 1080/2160 and FOVs 20/40/60/75 degrees. Strength becomes zero at 75 degrees; applying it to 360-degree output would add no intended sharpening. |
 
 The SVM reader accepts the bundled schema's direct support-vector/alpha order.
 It rejects indexed classifier decision functions, whose vector indirection is
@@ -109,13 +98,15 @@ filters would not implement their algorithms.
 
 Tests cover malformed CUBEs and domains, asymmetric independent interpolation
 examples, original-table reference values, recording-marker parsing and
-conflicts, CLI/Python option mappings, and actual image/video session output.
-The bundled X5 table maps RGB8 `[96, 112, 128]` to `[29, 75, 112]`. GPU tests
-compare transformed output with CPU application of the same table to the
+conflicts, CLI/Python option mappings, and actual image/video session output. At
+RGB8 `[96, 112, 128]`, the X5 table returns `[29, 75, 112]` and the X6 table
+returns `[44, 107, 143]`. Tests also check the same asymmetric fractional grid
+position on each table against independently weighted original samples. GPU
+tests compare transformed output with CPU application of the same table to the
 unconverted panorama, allowing at most one 8-bit code value per channel. A
 BT.709 primary-color test verifies the CPU encoder matrix and range.
 
-Generated dual-track INSV exports were also compared against FFmpeg's
+Generated X5 dual-track INSV exports were also compared against FFmpeg's
 independent `lut3d` filter with trilinear interpolation. For all three generated
 frames on CPU and Metal, automatic output differs from FFmpeg's reference by at
 most one 8-bit code value per channel. These tests validate the transform and
@@ -127,20 +118,12 @@ encoder.
 
 ## Underwater restoration
 
-`StitchConfig.underwater_color` defaults to Off. Legacy and AI are explicit
-selections with strict mode-specific controls. The shared
-`UnderwaterColorSession` prepares verified resources once, processes packed RGB8
-without moving pixels, and retains bounded temporal state. Export jobs reset it
-at recording boundaries and before independent selected images; GPU stitching
-uses the same CPU restoration after readback. Typed GPU retry recreates the
-entire attempt, including color state. See [housings](housings.md) for exact
-resource provenance, formulas, defaults and qualification limits.
-
-The legacy underwater ILUT is distinct from ordinary I-Log conversion and from
-Studio's alternate `Contents/data/models/underwater.ilut`. AI loads verified
-original model 197/198, the diving feature database and all four style presets.
-No Insta360 runtime library is loaded. MNN is an optional independently compiled
-CPU dependency, pinned by source commit and archive digest.
+Underwater restoration defaults to Off. Enabling it runs the AI models with
+strength and style as the only controls. `UnderwaterColorSession` verifies
+models 197 and 198, the feature database and all four style presets once. CPU
+and GPU rendering share the same model pipeline. Jobs reset temporal state at
+recording boundaries, on retries and before independent stills. See
+[housings](housings.md) for model provenance, GPU processing and limits.
 
 The exact-frame media API also applies these color stages to original native
 lens images without optical reprojection. Full-tensor reference tests exercise

@@ -7,11 +7,11 @@ crate. Applications can also supply their own qualified bundles.
 
 ## Implemented runtime consumer
 
-The X5 I-Log CUBE now runs in CPU/GPU image and video exports through
-`StitchConfig::color_conversion`. Auto selection recognizes explicit recorded
-I-Log metadata; Preserve retains the recorded encoding. All three CUBEs also
-support direct RGB/GPU use. See [runtime asset usage](asset-usage.md) for
-selection, validation, and the assessment of every bundled resource class.
+CPU and GPU exports use separate Studio X5 and X6 I-Log CUBEs through
+`StitchConfig::color_conversion`. Auto selection requires recorded I-Log
+metadata and a camera with a matching LUT. Preserve keeps the recorded encoding.
+All four CUBEs support direct RGB and GPU use. See
+[runtime asset usage](asset-usage.md) for selection and validation.
 
 ## Authority and precedence
 
@@ -51,7 +51,7 @@ camera family is known. An application may mark a complete model group
 declared camera/lens/target matrix. Empty compatibility dimensions are wildcards
 only after that explicit gate. Explicit underwater restoration verifies its
 fixed resource group without claiming camera/platform qualification or automatic
-model selection; it runs only after the caller selects Legacy or AI.
+model selection; it runs only after the caller selects AI.
 
 The application constructs an asset provider and selects an explicit policy:
 
@@ -79,14 +79,17 @@ versions are opaque, not a SemVer ordering contract.
 
 ## Direct bundled access
 
-`src-rust/assets/model-bundle.json` describes 59 stored payloads from 58
-original resources copied from MediaSDK 3.1.5, CameraSDK 2.1.8, iOS SDK 1.10.4,
-and Insta360 Studio 5.9.10. All whole-file payloads are copied byte-for-byte
-with identity normalization and equal source/stored hashes. Model 197 is split
-into contiguous original-byte parts with both part and whole-source hashes
-verified. Identical platform copies and Studio classifiers already present in
-the vendor distributions are stored once. Sample recordings and optional Android
-regression images are outside this runtime bundle.
+The [combined manifest](../src-rust/assets/model-bundle.json) describes 48
+stored payloads from 47 original resources. See the
+[source comparison](sdk-provenance.md#panoramic-insv-source-comparison) for
+Studio and Linux release details. The `studio-model-catalog` JSON at
+`catalog/model_info.json` contains 87 desktop records assembled from six Studio
+string literals. All whole-file payloads are copied byte-for-byte with identity
+normalization and equal source/stored hashes. Model 197 is split into contiguous
+original-byte parts with both part and whole-source hashes verified. Identical
+platform copies and Studio classifiers already present in the vendor
+distributions are stored once. Sample recordings and optional Android regression
+images are outside this runtime bundle.
 
 `data/.gitattributes` disables Git newline conversion for every data crate's
 `assets/` tree, including text payloads such as the underwater style manifest.
@@ -113,11 +116,27 @@ library and accessed directly. Consumers retain explicit asset policies and
 compatibility checks; model files alone do not change stitching behavior or
 advertise inference support.
 
-Studio contributes three I-Log-to-Rec.709 `.cube` LUTs (Ace Pro 2, Luna, and
-X5), ISO/FOV sharpening parameters, and two additional OpenCV SVM payloads.
+Studio contributes four I-Log-to-Rec.709 `.cube` LUTs (Ace Pro 2, Luna, X5 and
+X6), ISO/FOV sharpening parameters, and two additional OpenCV SVM payloads.
 Their original filenames and source paths are recorded in the manifest. The
 sharpening parameters use the `Other` asset kind; their consumer is not yet
 implemented.
+
+## Migrating applications that read the asset bundle
+
+Applications using `SeamMode::Ai` or automatic color conversion receive the new
+assets with the library. The SDK leaves the original recording unchanged.
+Applications loading resources by ID should refresh the manifest and payloads
+together and invalidate derived model, color and render caches keyed to the
+prior bundle revision.
+
+| Previous lookup                | Current lookup                                                                                         |
+| ------------------------------ | ------------------------------------------------------------------------------------------------------ |
+| `ai-seam-studio-video-213-mnn` | Use `desktop-ai-stitcher` in the video data crate. Model 13001 requires the V2 wrapper.                |
+| `ai-seam-studio-video-213`     | Use the six members of `ai-seam-studio-video-13001`. Rebuild any list of CoreML files from this group. |
+| `inscoremedia-model-catalog`   | Load `studio-model-catalog` and parse the `model_config` JSON array at the existing provider path.     |
+| `ai-seam-coreml-v22`           | The iOS-only group was removed. The Studio video group has a different compiled format.                |
+| `studio-i-log-x5-rec709`       | Retain this ID for X5. Use `studio-i-log-x6-rec709` for X6.                                            |
 
 ## Supplied resource classes
 
@@ -146,20 +165,14 @@ no successful image accessory-detection capability.
 
 ### AI seam flow
 
-The desktop `ai_stitcher.ins` is an opaque vendor container. The iOS
-distribution also contains an inspectable compiled CoreML/Espresso graph whose
-inputs are two RGB seam strips and two masks and whose outputs are
-forward/backward flow. The bundle includes all eight compiled-model constituents
-and records one ordered `AssetGroupDescriptor`.
-`ModelBundle::load_verified_group_for` returns the group only after every member
-passes integrity checks; partial models are never returned.
-
-The newer Studio 5.9.10 video group contains model 213 and its complete
-seven-file CoreML group, including two original empty placeholders. The optional
-`ai-stitching` feature executes the verified MNN model through the independent
-engine with cylindrical input preparation and shared CPU/GPU compositing. CoreML
-remains reference data. See [video AI stitching](ai-stitching-model.md) for
-exact resource identities, preprocessing, tests and qualification limits.
+The `ai-seam-studio-video-13001` group contains the original
+`desktop-ai-stitcher` MNN wrapper and five CoreML files. The optional
+`ai-stitching` feature verifies and executes the MNN payload using the
+independent engine with cylindrical input preparation and shared CPU/GPU
+compositing. The Studio CoreML files remain reference data.
+`ModelBundle::load_verified_group_for` verifies every member before returning a
+qualified group. See [video AI stitching](ai-stitching-model.md) for resource
+identities, preprocessing, tensor tests and qualification limits.
 
 AI seam flow is separate from optical calibration and masking. It cannot repair
 an incorrect lens projection. Because dynamic flow may change feature ownership

@@ -191,9 +191,9 @@ Linux/Windows or physical AMD/NVIDIA hardware.
 Linux also runs the ignored
 `underwater::ilut::tests::exhaustive_optimized_grids_match_scalar_byte_domain`
 test in the numerical reference suite using the primary compiler and ordinary
-release profile. It compares optimized step-4 and step-16 LUT application with
-the scalar reference across all 16,777,216 RGB inputs. This checks byte
-equality; it runs no timing benchmarks and adds no timing threshold to CI.
+release profile. It compares optimized step-16 LUT application with the scalar
+reference across all 16,777,216 RGB inputs. This checks byte equality; it runs
+no timing benchmarks and adds no timing threshold to CI.
 
 CI's `python-test-dist-<platform>` artifacts contain both repaired wheels.
 `python-test-dist-linux-x86_64` also contains the source distribution.
@@ -559,8 +559,8 @@ notice paths and bytes and validates the complete compressed stream.
 `underwater::mnn_runtime_version()` and Python's `mnn_runtime_version()` report
 the linked library version. Rust's
 `UnderwaterColorSession::inference_backends()` reports feature/preset session
-backends, or `None` for Off/Legacy; `SeamModel::inference_backend()` reports the
-seam session backend. Values are `cpu`, `metal` or `vulkan`, describing the main
+backends, or `None` for Off; `SeamModel::inference_backend()` reports the seam
+session backend. Values are `cpu`, `metal` or `vulkan`, describing the main
 pipeline rather than every operator. Existing model tests execute all three
 original graphs, every underwater style, temporal processing and complete
 independent tensor references. Run the two ignored thread-budget reference tests

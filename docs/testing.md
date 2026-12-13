@@ -3,9 +3,10 @@
 See [CI](CI.md) for the automated test matrix and commands for running it
 locally.
 
-The [September stitching qualification](stitching-qualification.md) records the
-current full-suite results, corrective regressions and remaining platform and
-real-media limits.
+The [September stitching qualification](stitching-qualification.md) records
+historical full-suite results and real-media limits. The
+[current video reference](../tests/reference/README.md#video-stitching) covers
+the updated seam model.
 
 CI splits Rust coverage across the core, shipping library, CLI and release
 build, and numerical reference suites. A separate Python wheel suite builds and
@@ -145,9 +146,9 @@ between the catalog and tracked LFS files.
 
 Restoration resize tests compare A→B→A first-frame output with independently
 prepared sessions, verify invalid dimensions preserve the usable session and
-history, and check unchanged MNN handles, tensor allocations and Legacy LUT
-storage. Media preparation also verifies that same-size frames keep temporal
-history while dimension changes reuse the existing engine.
+history, and check unchanged MNN handles and tensor allocations. Media
+preparation also verifies that same-size frames keep temporal history while
+dimension changes reuse the existing engine.
 
 The continuous native-color failure regression warms two distinct lens
 histories, rejects an unsupported HDR transfer on lens B after lens A has been
@@ -253,7 +254,7 @@ Rec.709.
 Bundled-asset tests load every embedded payload through the verified provider,
 check whole-file digests, contiguous original model parts and their reassembled
 source digest, the complete CoreML and underwater groups, and parse every
-bundled SVM. The new video group includes model 213 and seven original CoreML
+bundled SVM. The video group includes model 13001 and five original CoreML
 files. Provider tests cover invalid paths and missing resources. These checks
 use embedded resources and do not execute vendor code. Model possession is not
 an inference qualification: accessory preprocessing, AI seam tensors, and
@@ -270,8 +271,8 @@ the attempt-owned temporary artifact.
 ## Bundled color transform
 
 The color consumer has independent trilinear references and actual original-LUT
-values, bounds/malformed-input cases, and all three bundled CUBE parse checks.
-Recording-marker tests distinguish I-Log from legacy log and reject conflicting
+values, bounds/malformed-input cases, and all four bundled CUBE parse checks.
+Recording-marker tests distinguish I-Log from plain log and reject conflicting
 or malformed capture declarations. Media session tests prove image and video
 paths apply the selected asset. GPU tests compare the converted panorama with
 CPU LUT evaluation within one code value; a primary-color test checks the CPU
@@ -281,12 +282,14 @@ INSV/FFmpeg comparison results.
 ## Housing, layout and underwater contracts
 
 The shared model decoder has direct `mnn::tests` coverage for all three audited
-models (197, 198 and 213). Tests reassemble the split model, compare decrypted
-bytes with recorded SHA-256 identities, check both encrypted edges, and preserve
-the plaintext body and original resources. Unknown or mismatched identities,
-truncation, extra bytes, wrapper corruption and corruption on either side of the
-encryption boundaries must return typed errors before native model parsing.
-These tests use bundled assets without initializing an MNN inference session.
+models (197, 198 and 13001). Tests reassemble the split model and compare
+decoded bytes with independently measured SHA-256 identities. They check the V1
+underwater models’ clear middle region and encrypted edges, plus the V2 video
+model’s encoded body, edge boundaries and nine-byte footer. Unknown or
+mismatched identities, truncation, extra bytes, wrapper corruption and
+corruption on either side of the encryption boundaries must return typed errors
+before native model parsing. These tests use bundled assets without initializing
+an MNN inference session.
 
 The module is compiled only with `underwater-ai` or `ai-stitching`; a default
 feature test run cannot verify its AES dependency compatibility. The existing
@@ -300,21 +303,19 @@ dependencies, verify their enabled feature builds: formatting or default-feature
 tests alone cannot establish that the changed dependency API compiles.
 
 Synthetic fixtures exercise camera-scoped V1/V2/V3/V6 profiles, dual-track,
-legacy two-file and explicitly marked packed panoramas, rational timestamp
-pairing, chapter boundaries, audio packet identity and bounded queue stress.
-Calibration tests cover metadata state versus encoded ID, independent overrides,
-strict conflicts, Pro 119/120 versus standard 117/118, per-unit parameter
-preservation and sensor-crop normalization without double application. CPU/GPU
-tests use identical prepared masks, invalid-tap exclusion and independent
-angular ownership expectations.
+two-file and explicitly marked packed panoramas, rational timestamp pairing,
+chapter boundaries, audio packet identity and bounded queue stress. Calibration
+tests cover metadata state versus encoded ID, independent overrides, strict
+conflicts, Pro 119/120 versus standard 117/118, per-unit parameter preservation
+and sensor-crop normalization without double application. CPU/GPU tests use
+identical prepared masks, invalid-tap exclusion and independent angular
+ownership expectations.
 
-Scalar Legacy tests cover channel gains, sampled histograms, reflected guided
-filter windows, native morphology, fixed-point resize, ILUT tetrahedral
-interpolation and temporal resets. AI tests execute both original models through
-the independently built pinned MNN engine, all four styles, repeated analysis
-updates and reset reproducibility. These establish specific formulas, resource
-integrity and executable graph contracts; they do not establish Studio pixel
-identity, underwater scene quality, or camera/platform release qualification.
+AI tests execute both original models through the independently built pinned MNN
+engine, all four styles, repeated analysis updates and reset reproducibility.
+These establish specific formulas, resource integrity and executable graph
+contracts; they do not establish Studio pixel identity, underwater scene
+quality, or camera/platform release qualification.
 
 `INSTA360_RS_REQUIRE_GPU=1` makes a missing GPU fail in Rust and Python.
 `INSTA360_RS_REQUIRE_UNDERWATER_AI=1` makes the strict Python runner fail if its

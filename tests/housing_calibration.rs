@@ -157,22 +157,23 @@ fn lfs_x4_plastic_guard_matches_an_independent_radial_fit() {
         assert!(report.sensor_crop_applied);
         assert_eq!(report.effective.lens_accessory, LensAccessory::ProtectorA);
         assert_eq!((guarded.canvas_width, guarded.canvas_height), (11520, 5760));
-        // Modified Gram-Schmidt QR on the sampled native 107 curve and the
-        // fixture's V6 records, independent of the production LDLT solver.
+        // Computed independently from the recorded 71 measurements using
+        // scalar least squares with compensated summation. Apply Studio's
+        // fixed 107 model with focal 3.722975 and guard divisor 1.002.
         let radii = [
             [
-                417.4681557802,
-                1299.3113277446,
-                2255.6176836692,
-                2704.3642090474,
-                2803.3977476638,
+                416.8921816403,
+                1297.1421130496,
+                2255.6508286692,
+                2706.7096024435,
+                2806.1777980871,
             ],
             [
-                417.0252041558,
-                1297.9327026801,
-                2253.2243765315,
-                2701.4947625933,
-                2800.4232223762,
+                416.4498411492,
+                1295.7657896149,
+                2253.2574863633,
+                2703.8376674264,
+                2803.2003230468,
             ],
         ];
         for ((lens, original), expected) in guarded.lenses.iter().zip(&bare.lenses).zip(radii) {
@@ -496,5 +497,222 @@ fn x4_air_preserves_supplier_and_shares_first_lens_target_fit() {
                 OffsetSource::Current
             )
             .is_err());
+    }
+}
+
+#[test]
+fn studio_guard_models_keep_measured_residuals_and_use_the_correct_source_scale() {
+    use LensAccessory::{Nd16, ProtectorA, ProtectorAS, ProtectorS};
+
+    // Independent scalar projection at 0.1 degree steps, except for C9
+    // which samples only at 90 degrees. Each second lens starts with xi 1.8.
+    let cases = [
+        (
+            "X4",
+            71,
+            ProtectorS,
+            106,
+            [2., 1.8],
+            [90.66097865108007, 99.71617699760628],
+        ),
+        (
+            "X4",
+            71,
+            ProtectorA,
+            107,
+            [2., 1.8],
+            [90.17349740223847, 99.18000623025131],
+        ),
+        (
+            "X4",
+            71,
+            ProtectorAS,
+            108,
+            [2., 1.8],
+            [90.39251898711595, 99.42090364222379],
+        ),
+        (
+            "A3",
+            113,
+            ProtectorA,
+            115,
+            [2.; 2],
+            [93.80283274346257, 103.17792010731104],
+        ),
+        (
+            "B2",
+            131,
+            ProtectorAS,
+            140,
+            [2.314935; 2],
+            [105.16029551439712, 115.64162057631115],
+        ),
+        (
+            "B2",
+            142,
+            ProtectorAS,
+            141,
+            [2.; 2],
+            [124.2242819726383, 136.58728190665718],
+        ),
+        (
+            "B2",
+            131,
+            Nd16,
+            196,
+            [2.314935; 2],
+            [105.60446007069936, 116.1300550072159],
+        ),
+        (
+            "C9",
+            193,
+            ProtectorS,
+            197,
+            [2.455428; 2],
+            [103.84105116378923, 115.3789457375436],
+        ),
+    ];
+    let resolver = CalibrationResolver::default();
+    for (camera, source, accessory, target, xi, focal) in cases {
+        let mut input = metadata(camera, source, 6);
+        let mut fields = input.offsets[0]
+            .value
+            .split('_')
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        fields[28] = "1.8".into();
+        input.offsets[0].value = fields.join("_");
+        let selected = OpticalSelection::with_lens_accessory(accessory);
+        let resolved = resolver
+            .resolve_metadata(&input, &selected, OffsetSource::Current)
+            .unwrap();
+        for (index, lens) in resolved.lenses.iter().enumerate() {
+            assert_eq!(lens.lens_type, target);
+            assert_eq!(lens.xi, Some(xi[index]));
+            assert!(
+                (lens.fx - focal[index]).abs() < 1e-9,
+                "{camera} {target} lens {index} {}",
+                lens.fx
+            );
+            assert_eq!(lens.fy, lens.fx);
+            assert_eq!(
+                lens.distortion_coefficients[4],
+                if target == 197 {
+                    -1330.5107531735002
+                } else {
+                    0.
+                }
+            );
+            assert_eq!(
+                &lens.distortion_coefficients[5..],
+                &[0.0001, 0.0002, 0.0003, 0.0004, 0.0005, 0.0006, 0.0007, 0.0008]
+            );
+        }
+        input.offsets[0].value = resolved.raw_offset.clone();
+        let encoded = resolver
+            .resolve_metadata(&input, &selected, OffsetSource::Current)
+            .unwrap();
+        assert_eq!(encoded.lenses, resolved.lenses);
+        assert!(resolver
+            .resolve_metadata(
+                &metadata(camera, source, 3),
+                &selected,
+                OffsetSource::Current
+            )
+            .is_err());
+    }
+}
+
+#[test]
+fn nd_strength_requires_evidence_and_cannot_cross_suppliers() {
+    use insta360_rs::container::LensAccessoryType;
+    let resolver = CalibrationResolver::default();
+    let auto = OpticalSelection::default();
+    for (camera, id, target) in [
+        ("X5", 113, 115),
+        ("X5", 115, 115),
+        ("X5", 156, 156),
+        ("X4 Air", 131, 196),
+        ("X4 Air", 196, 196),
+        ("X6", 193, 197),
+        ("X6", 197, 197),
+    ] {
+        let mut input = metadata(camera, id, 6);
+        if id == target {
+            let report = resolver.inspect_metadata_optics(&input, OffsetSource::Current);
+            assert_eq!(report.encoded_lens_id, Some(id));
+            assert!(report.detected.is_none() && report.ambiguity.is_some());
+            assert!(resolver
+                .resolve_metadata(&input, &auto, OffsetSource::Current)
+                .is_err());
+        }
+        input.lens_accessory_type = Some(LensAccessoryType::Nd32);
+        let resolved = resolver
+            .resolve_metadata(&input, &auto, OffsetSource::Current)
+            .unwrap();
+        assert_eq!(resolved.lenses[0].lens_type, target);
+        assert_eq!(
+            resolved
+                .optical_resolution
+                .unwrap()
+                .effective
+                .lens_accessory,
+            LensAccessory::Nd32
+        );
+        input.offset_state = Some(OffsetState::Nd64);
+        assert!(resolver
+            .resolve_metadata(&input, &auto, OffsetSource::Current)
+            .is_err());
+        input.lens_accessory_type = None;
+        assert_eq!(
+            resolver
+                .resolve_metadata(&input, &auto, OffsetSource::Current)
+                .unwrap()
+                .lenses[0]
+                .lens_type,
+            target
+        );
+    }
+    let mut lg = metadata("X4 Air", 142, 6);
+    lg.offset_state = Some(OffsetState::Nd16);
+    assert!(resolver
+        .resolve_metadata(&lg, &auto, OffsetSource::Current)
+        .is_err());
+}
+
+#[test]
+fn shared_guard_selector_preserves_the_recorded_class() {
+    let resolver = CalibrationResolver::default();
+    for (camera, source, target) in [
+        ("X5", 113, 115),
+        ("X4 Air", 131, 140),
+        ("X4 Air", 142, 141),
+        ("X6", 193, 197),
+    ] {
+        for (state, accessory) in [
+            (OffsetState::X4PlasticLensGuard, LensAccessory::ProtectorA),
+            (OffsetState::X4GlassLensGuard, LensAccessory::ProtectorS),
+        ] {
+            let mut input = metadata(camera, source, 6);
+            input.offset_state = Some(state);
+            let selected = OpticalSelection::default();
+            let converted = resolver
+                .resolve_metadata(&input, &selected, OffsetSource::Current)
+                .unwrap();
+            assert_eq!(converted.lenses[0].lens_type, target);
+            assert_eq!(
+                converted
+                    .optical_resolution
+                    .unwrap()
+                    .effective
+                    .lens_accessory,
+                accessory
+            );
+            input.offsets[0].value = converted.raw_offset;
+            let encoded = resolver
+                .resolve_metadata(&input, &selected, OffsetSource::Current)
+                .unwrap();
+            assert_eq!(encoded.lenses, converted.lenses);
+        }
     }
 }

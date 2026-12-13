@@ -41,7 +41,7 @@ fn backend_reports_distinguish_request_selection_and_fallback() {
 }
 
 #[test]
-fn export_result_deserializes_without_new_backend_and_optics_reports() {
+fn export_result_requires_actual_backend_report() {
     let result = ExportResult {
         optics: None,
         outputs: Vec::new(),
@@ -54,11 +54,7 @@ fn export_result_deserializes_without_new_backend_and_optics_reports() {
         .as_object_mut()
         .expect("export result is an object")
         .remove("backend");
-    serialized.as_object_mut().unwrap().remove("optics");
-
-    let decoded: ExportResult =
-        serde_json::from_value(serialized).expect("legacy result remains readable");
-    assert_eq!(decoded.backend, BackendReport::default());
+    assert!(serde_json::from_value::<ExportResult>(serialized).is_err());
 }
 
 #[test]

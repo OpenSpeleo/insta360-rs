@@ -63,7 +63,6 @@ optical_enum!(
     UnderwaterColorMode,
     "UnderwaterColorMode",
     Off,
-    Legacy,
     Ai
 );
 
@@ -80,8 +79,6 @@ pub(crate) struct PyUnderwaterColorOptions {
     #[pyo3(get)]
     pub strength: Option<f32>,
     #[pyo3(get)]
-    pub balance: Option<f32>,
-    #[pyo3(get)]
     pub style: Option<u32>,
 }
 impl Default for PyUnderwaterColorOptions {
@@ -89,7 +86,6 @@ impl Default for PyUnderwaterColorOptions {
         Self {
             mode: PyUnderwaterColorMode::Off,
             strength: None,
-            balance: None,
             style: None,
         }
     }
@@ -97,17 +93,15 @@ impl Default for PyUnderwaterColorOptions {
 #[pymethods]
 impl PyUnderwaterColorOptions {
     #[new]
-    #[pyo3(signature=(*, mode=None, strength=None, balance=None, style=None))]
+    #[pyo3(signature=(*, mode=None, strength=None, style=None))]
     fn new(
         mode: Option<PyUnderwaterColorMode>,
         strength: Option<f32>,
-        balance: Option<f32>,
         style: Option<u32>,
     ) -> PyResult<Self> {
         let value = Self {
             mode: mode.unwrap_or(PyUnderwaterColorMode::Off),
             strength,
-            balance,
             style,
         };
         value.to_core().map_err(super::to_py_error)?;
@@ -115,8 +109,8 @@ impl PyUnderwaterColorOptions {
     }
     fn __repr__(&self) -> String {
         format!(
-            "UnderwaterColorOptions(mode={:?}, strength={:?}, balance={:?}, style={:?})",
-            self.mode, self.strength, self.balance, self.style
+            "UnderwaterColorOptions(mode={:?}, strength={:?}, style={:?})",
+            self.mode, self.strength, self.style
         )
     }
 }
@@ -125,7 +119,6 @@ impl PyUnderwaterColorOptions {
         let options = insta360_rs::UnderwaterColorOptions {
             mode: self.mode.into(),
             strength: self.strength,
-            balance: self.balance,
             style: self.style,
         };
         options.validate()?;

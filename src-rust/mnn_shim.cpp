@@ -43,15 +43,18 @@ struct Model {
         cpu.numThread = cpu_threads;
         cpu.backendConfig = &backend;
         MNN::ScheduleConfig gpu = cpu;
+        // GPU mode shares storage with numThread. Keep CPU budgets separate.
 #if defined(__APPLE__)
         gpu.type = MNN_FORWARD_METAL;
+        // Per-session timing can select different convolution kernels and
+        // round the same restored pixel differently after reopening a clip.
+        gpu.mode = MNN_GPU_TUNING_NONE;
 #elif defined(__linux__) || defined(_WIN32)
         gpu.type = MNN_FORWARD_VULKAN;
+        gpu.mode = MNN_GPU_TUNING_WIDE;
 #else
         gpu.type = MNN_FORWARD_CPU;
 #endif
-        // The GPU mode shares storage with numThread. Keep CPU budgets separate.
-        gpu.mode = MNN_GPU_TUNING_WIDE;
         gpu.backupType = MNN_FORWARD_CPU;
         auto runtime = MNN::Interpreter::createRuntime(preference == 1
             ? std::vector<MNN::ScheduleConfig>{cpu}
@@ -152,7 +155,7 @@ void* insta360_mnn_create(const unsigned char* bytes, size_t length, int id, int
     try {
         if (std::strcmp(MNN::getVersion(), "3.6.2") != 0)
             throw std::runtime_error("Linked MNN runtime must be version 3.6.2");
-        if (!bytes || !length || (id != 197 && id != 198 && id != 213))
+        if (!bytes || !length || (id != 197 && id != 198 && id != 13001))
             throw std::runtime_error("Invalid MNN model arguments");
         if (cpu_threads < 1 || cpu_threads > 4)
             throw std::runtime_error("MNN CPU thread count must be in 1..=4");

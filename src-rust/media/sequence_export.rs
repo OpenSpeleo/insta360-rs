@@ -38,7 +38,7 @@ fn inspect_video(
     config: &StitchConfig,
     options: &VideoExportOptions,
 ) -> Result<VideoPreflight> {
-    config.seam_mode.validate_capabilities()?;
+    config.seam_mode.validate_for(sequence)?;
     config.underwater_color.validate_capabilities()?;
     let first = sequence
         .chapters

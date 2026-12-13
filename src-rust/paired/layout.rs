@@ -34,17 +34,7 @@ impl DecodedLayout {
                 "recorded rotation has no prepared decoded lens transform",
             ));
         }
-        if matches!(
-            metadata.file_category,
-            Some(
-                FileCategory::Plane
-                    | FileCategory::WideAngle
-                    | FileCategory::EquirectangularPanorama
-                    | FileCategory::DoubleHalfFisheyePanorama
-                    | FileCategory::Other(_)
-            )
-        ) || matches!(metadata.pano_record_type, Some(PanoRecordType::Other(_)))
-        {
+        if metadata.has_unsupported_projection() {
             return Err(missing(
                 "recorded projection is not a supported full dual-fisheye source",
             ));

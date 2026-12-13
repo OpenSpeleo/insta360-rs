@@ -1,7 +1,8 @@
 # Insta360 video AI stitching resources
 
-Original Studio 5.9.10 video model 213 and its complete seven-file CoreML
-reference group. The independent MNN consumer uses the original `.ins` payload;
-CoreML data is retained for reference qualification. Resource availability does
-not establish stitching or camera qualification. Vendor licensing is preserved.
-See `model-bundle.json` for original paths, lengths and SHA-256 digests.
+The video group contains Studio model 13001 and its complete five-file CoreML
+reference bundle. The independent MNN consumer uses the original wrapped model
+at `models/ai_stitcher.ins`. Its bytes match both the Studio catalog entry and
+the Linux SDK desktop file. CoreML data is retained for reference qualification.
+See `model-bundle.json` for source paths, file lengths and SHA-256 digests.
+Vendor resources retain their original licensing.

@@ -300,14 +300,7 @@ impl RecordingSequence {
 
 fn capture_start(inspection: &InsvInspection) -> Option<Duration> {
     let metadata = &inspection.metadata;
-    if metadata.is_raw_gyro != Some(true)
-        || metadata
-            .timelapse_interval
-            .is_some_and(|interval| interval > 0.0)
-        || metadata
-            .timelapse_interval_ms
-            .is_some_and(|interval| interval > 0)
-    {
+    if metadata.is_raw_gyro != Some(true) || !inspection.supports_realtime_clock() {
         return None;
     }
     let timestamp = u64::try_from(metadata.first_frame_timestamp?).ok()?;
@@ -354,7 +347,7 @@ fn inspect_chapter(inputs: InputSet) -> Result<RecordingChapter> {
         inspections.push(InsvReader::new(file)?.inspect()?);
     }
     let audio_track_count = inspections.iter().map(|item| item.audio_track_count).sum();
-    let inspection = inspections.remove(0);
+    let mut inspection = inspections.remove(0);
     for secondary in inspections {
         if inspection.metadata.recording_group != secondary.metadata.recording_group
             || inspection.metadata.file_split_type != secondary.metadata.file_split_type
@@ -380,19 +373,18 @@ fn inspect_chapter(inputs: InputSet) -> Result<RecordingChapter> {
             || inspection.metadata.stream_type != secondary.metadata.stream_type
             || inspection.metadata.pano_record_type != secondary.metadata.pano_record_type
             || inspection.metadata.gamma_mode != secondary.metadata.gamma_mode
-            || inspection.metadata.recorded_color_mode != secondary.metadata.recorded_color_mode
-            || inspection.metadata.recorded_color_mode_invalid
-                != secondary.metadata.recorded_color_mode_invalid
             || (!secondary.metadata.offsets.is_empty()
                 && inspection.metadata.offsets != secondary.metadata.offsets)
             || (!secondary.metadata.profiles.is_empty()
                 && inspection.metadata.profiles != secondary.metadata.profiles)
-            || inspection.metadata.offset_state != secondary.metadata.offset_state
         {
             return Err(invalid(
                 "simultaneous lens files disagree about video timing, geometry, calibration, or color",
             ));
         }
+        // Defer processing-specific restrictions to the operation that needs
+        // them. Unmodified extraction does not require a renderable pair.
+        inspection.metadata.companion = Some((&secondary).into());
     }
     let duration = inspection
         .duration
@@ -422,7 +414,7 @@ fn validate_compatibility(first: &InsvInspection, next: &InsvInspection) -> Resu
         || first.metadata.reverse_video_track_order != next.metadata.reverse_video_track_order
         || first.metadata.crop_window != next.metadata.crop_window
         || first.metadata.gamma_mode != next.metadata.gamma_mode
-        || first.metadata.recorded_color_mode != next.metadata.recorded_color_mode
+        || first.metadata.capture_color_mode() != next.metadata.capture_color_mode()
     {
         return Err(invalid(
             "recording chapters have incompatible camera, video, timing, or color properties",

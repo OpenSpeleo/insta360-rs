@@ -200,13 +200,16 @@ and provenance rather than assume strict global timestamp ordering.
 For decoder-clock recordings the archive uses the first-frame anchor. For
 exposure-file mapping, it pairs the primary and optional secondary exposure
 records with the presentation timestamps in the actual video sample tables. The
-first frame uses the nearest exposure to the recorded anchor. Camera times
-between frame exposures interpolate on this mapping, including the valid gyro
-adjustment. Pre-roll or trailing measurements outside the aligned exposure
-interval retain a null timeline timestamp. Malformed clocks, ambiguous records,
-timelapse and edited frame maps preserve the raw payload and emit a warning.
-Each chapter and input has independent clocks. No video decode or optical
-calibration is required.
+first frame uses the nearest exposure to the recorded anchor, plus any
+[per-channel trim offset](stabilization.md#aligning-exposure-indexed-recordings).
+Camera times between frame exposures interpolate on this mapping, including the
+valid gyro adjustment. Pre-roll, trailing measurements and non-increasing
+exposure rows omitted from the clock retain a null timeline timestamp. Malformed
+clocks, ambiguous records, time-lapse, TimeShift and edited frame maps preserve
+the raw payload and emit a warning. The archive retains independent camera
+timestamps for each input. If either lens rules out ordinary mapping, both
+lenses keep null timeline times. No video decode or optical calibration is
+required.
 
 All raw packet PTS/DTS values remain unchanged. Continuous files use one
 video-based time origin shared with audio per input, then add the chapter's

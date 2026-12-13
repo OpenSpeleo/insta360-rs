@@ -17,6 +17,7 @@ from export_fixtures import (
     media_description,
     rgb_pixels,
     trailer,
+    varint,
 )
 from media_fixtures import assert_readonly, ffprobe, run_tool
 
@@ -227,20 +228,57 @@ class FrameExportIntegrationTests(ExportFixtureMixin, unittest.TestCase):
             ],
         )
 
+    def test_explicit_optics_recover_a_conflict_with_the_default_mount(self):
+        metadata = calibrated_metadata() + varint(68 << 3) + varint(0)
+        metadata += varint(186 << 3) + varint(17)
+        source = self.root / "conflict.insv"
+        source.write_bytes(
+            (self.fixture_root / "dual-lens.mp4").read_bytes() + trailer(metadata)
+        )
+        with self.assertRaises(api.MissingCalibrationError):
+            api.export_frames(
+                source, self.root / "auto", indices=[0], config=cpu_config()
+            )
+        config = cpu_config(
+            housing=api.Housing.NONE,
+            environment=api.Environment.AIR,
+            lens_accessory=api.LensAccessory.ND32,
+        )
+        result = api.export_frames(
+            source, self.root / "corrected", indices=[0], config=config
+        )
+        self.assertEqual(
+            result.optics.requested.mounting_accessory, api.MountingAccessory.AUTO
+        )
+        self.assertEqual(
+            result.optics.effective.mounting_accessory, api.MountingAccessory.NONE
+        )
+        self.assertEqual(result.optics.target_lens_id, 115)
+
     def test_underwater_modes_execute_and_independent_images_reset_temporal_state(self):
-        modes = [(api.UnderwaterColorMode.LEGACY, None)]
-        if api.capabilities().underwater_ai_compiled:
-            modes += [(api.UnderwaterColorMode.AI, style) for style in range(4)]
+        mode = api.UnderwaterColorMode.AI
+        if not api.capabilities().underwater_ai_compiled:
+            with self.assertRaises(api.MissingCapabilityError):
+                api.export_frames(
+                    self.source,
+                    self.root / "missing-ai",
+                    indices=[0],
+                    config=cpu_config(
+                        underwater_color=api.UnderwaterColorOptions(mode=mode)
+                    ),
+                )
+            self.assertFalse((self.root / "missing-ai").exists())
+            return
         off = api.export_frames(
             self.source, self.root / "off", indices=[0, 3], config=cpu_config()
         )
-        for index, (mode, style) in enumerate(modes):
+        for style in range(4):
             with self.subTest(mode=mode, style=style):
                 options = api.UnderwaterColorOptions(mode=mode, style=style)
                 config = cpu_config(underwater_color=options)
                 result = api.export_frames(
                     self.source,
-                    self.root / f"restored-{index}",
+                    self.root / f"restored-{style}",
                     indices=[0, 3],
                     config=config,
                 )
@@ -250,7 +288,7 @@ class FrameExportIntegrationTests(ExportFixtureMixin, unittest.TestCase):
                 )
                 single = api.export_frames(
                     self.source,
-                    self.root / f"single-{index}",
+                    self.root / f"single-{style}",
                     indices=[3],
                     config=config,
                 )
@@ -261,17 +299,17 @@ class FrameExportIntegrationTests(ExportFixtureMixin, unittest.TestCase):
                     mode=mode, strength=0, style=style
                 )
                 zero = api.export_frames(
-                    self.source, self.root / f"zero-{index}", indices=[0], config=config
+                    self.source, self.root / f"zero-{style}", indices=[0], config=config
                 )
                 self.assertEqual(
                     zero.outputs[0].read_bytes(), off.outputs[0].read_bytes()
                 )
 
     def test_export_snapshots_underwater_options_before_configuration_replacement(self):
+        if not api.capabilities().underwater_ai_compiled:
+            self.skipTest("requires AI restoration")
         config = cpu_config(
-            underwater_color=api.UnderwaterColorOptions(
-                mode=api.UnderwaterColorMode.LEGACY
-            )
+            underwater_color=api.UnderwaterColorOptions(mode=api.UnderwaterColorMode.AI)
         )
         expected = api.export_frames(
             self.source, self.root / "expected", indices=[0], config=config

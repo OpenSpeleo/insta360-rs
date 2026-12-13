@@ -15,6 +15,8 @@ const WRAPPER_KEY: [u8; 32] = [
     50, 118, 103, 115, 105, 107, 118, 106, 118, 97, 50,
 ];
 
+pub(crate) const VIDEO_MODEL_ID: u32 = 13_001;
+
 /// Only audited identities may cross the native model parsing boundary.
 pub(crate) fn decode_model(original: &[u8], id: u32) -> Result<Vec<u8>> {
     let (length, original_hash, decoded_hash) = match id {
@@ -28,28 +30,56 @@ pub(crate) fn decode_model(original: &[u8], id: u32) -> Result<Vec<u8>> {
             "0d9998552303ed52e7da489e126d6ac0884e7990fda05c14ae0e7ebb62afaf52",
             "e1b7c4189166c1bf4b451146c87d295d12850fc069f01976b5ef9aa077d19bad",
         ),
-        213 => (
-            4_002_162,
-            "a855aa2106101edd5c28ed0922d21223c2e420c3520917cbd7d371b7437e0cce",
-            "2fc715cb0b4a8de1b079d74079039cfa2f32e22b4db182e7cff0014d603257cf",
+        VIDEO_MODEL_ID => (
+            2_034_051,
+            "c737532cc40757435ff395de0e82dfd45c603d9320b5447c96139cc6d2c36869",
+            "60689fd68cd0c8eba684604ebd8162f31b519bf252026b7c3416d2db25148e2a",
         ),
         _ => return Err(Error::InvalidMedia("unknown MNN model identity".into())),
     };
-    if original.len() != length
-        || sha256(original).to_hex() != original_hash
-        || original[0] != 0
-        || original[length - 1] != 0
-    {
-        return Err(Error::InvalidMedia(format!(
+    let mismatch = || {
+        Error::InvalidMedia(format!(
             "MNN model {id} original resource identity mismatch"
-        )));
+        ))
+    };
+    if original.len() != length || sha256(original).to_hex() != original_hash || original[0] != 0 {
+        return Err(mismatch());
     }
-    // V1 encrypts only the first and last 2000 bytes. Preserve original assets;
-    // decode into job-owned memory and verify the result before native parsing.
-    let mut decoded = original[1..length - 1].to_vec();
+    // Interpret only the wrapper verified for this identity. V2 stores two
+    // little-endian edge lengths (including a marker each) and a version byte.
+    let (mut decoded, head, tail) = if id == VIDEO_MODEL_ID {
+        const HEAD: usize = 16_384;
+        const TAIL: usize = 8_192;
+        let (payload, footer) = original.split_at(length - 9);
+        let tail_start = payload.len() - TAIL - 1;
+        if footer[..4] != (HEAD as u32 + 1).to_le_bytes()
+            || footer[4..8] != (TAIL as u32 + 1).to_le_bytes()
+            || footer[8] != 0x80
+            || payload[tail_start] != 0
+        {
+            return Err(mismatch());
+        }
+        let mut decoded = Vec::with_capacity(payload.len() - 2);
+        decoded.extend_from_slice(&payload[1..=HEAD]);
+        // The middle region starts a new key cycle and ends mid-cycle.
+        decoded.extend(
+            payload[HEAD + 1..tail_start]
+                .iter()
+                .zip(WRAPPER_KEY.iter().cycle())
+                .map(|(byte, mask)| byte ^ mask),
+        );
+        decoded.extend_from_slice(&payload[tail_start + 1..]);
+        (decoded, HEAD, TAIL)
+    } else {
+        // V1 underwater payloads have a clear middle and outer markers.
+        if original[length - 1] != 0 {
+            return Err(mismatch());
+        }
+        (original[1..length - 1].to_vec(), 2000, 2000)
+    };
     let cipher = Aes256::new((&WRAPPER_KEY).into());
     let end = decoded.len();
-    for range in [0..2000, end - 2000..end] {
+    for range in [0..head, end - tail..end] {
         for block in decoded[range].as_chunks_mut::<16>().0 {
             cipher.decrypt_block(block.into());
         }
@@ -130,11 +160,6 @@ fn failure(bytes: &[c_char; 512]) -> Error {
 }
 
 impl Model {
-    #[cfg(feature = "ai-stitching")]
-    pub(crate) fn open(original: &[u8], id: u32) -> Result<Self> {
-        Self::open_with_backend(original, id, 1, BackendPreference::Auto)
-    }
-
     /// Preserve the CPU fallback budget and high-precision tensor contracts.
     pub(crate) fn open_with_backend(
         original: &[u8],
@@ -203,7 +228,7 @@ impl Model {
         let (expected_inputs, expected_outputs): (&[usize], &[usize]) = match self.id {
             197 => (&[3 * 17 * 17 * 17, 3 * 256 * 256, 256], &[3 * 17 * 17 * 17]),
             198 => (&[3 * 224 * 224], &[576]),
-            213 => (
+            VIDEO_MODEL_ID => (
                 &[3 * 544 * 64, 3 * 544 * 64, 544 * 64, 544 * 64],
                 &[2 * 136 * 16, 2 * 136 * 16],
             ),
@@ -279,9 +304,9 @@ mod tests {
                 .unwrap()
                 .1
                 .to_vec(),
-            213 => insta360_rs_data_ai_stitch_video::PAYLOADS
+            VIDEO_MODEL_ID => insta360_rs_data_ai_stitch_video::PAYLOADS
                 .iter()
-                .find(|(path, _)| *path == "models/ai-seam-studio-video-213/model.ins")
+                .find(|(path, _)| *path == "models/ai_stitcher.ins")
                 .unwrap()
                 .1
                 .to_vec(),
@@ -332,11 +357,13 @@ mod tests {
     }
 
     #[test]
-    fn decodes_seam_model_213_to_audited_plaintext() {
-        assert_decoded_model(
-            213,
-            4_002_160,
-            "2fc715cb0b4a8de1b079d74079039cfa2f32e22b4db182e7cff0014d603257cf",
+    fn decodes_seam_model_13001_to_audited_plaintext() {
+        let original = original_model(13_001);
+        let decoded = decode_model(&original, 13_001).unwrap();
+        assert_eq!(decoded.len(), 2_034_040);
+        assert_eq!(
+            sha256(&decoded).to_hex(),
+            "60689fd68cd0c8eba684604ebd8162f31b519bf252026b7c3416d2db25148e2a",
         );
     }
 
@@ -351,21 +378,21 @@ mod tests {
     #[test]
     fn rejects_unknown_and_mismatched_model_identities() {
         let original = original_model(198);
-        for id in [0, 196, 199, 214, u32::MAX] {
+        for id in [0, 196, 199, 213, 214, u32::MAX] {
             assert!(
                 matches!(decode_model(&original, id), Err(Error::InvalidMedia(message))
                     if message == "unknown MNN model identity"),
                 "unknown model {id}"
             );
         }
-        for id in [197, 213] {
+        for id in [197, VIDEO_MODEL_ID] {
             assert_identity_rejected(&original, id);
         }
     }
 
     #[test]
     fn rejects_truncated_and_extended_models_without_panicking() {
-        for id in [197, 198, 213] {
+        for id in [197, 198, VIDEO_MODEL_ID] {
             let mut original = original_model(id);
             for length in [0, 1, 16, 2001, original.len() - 1] {
                 assert_identity_rejected(&original[..length], id);
@@ -377,7 +404,7 @@ mod tests {
 
     #[test]
     fn rejects_corruption_in_wrapper_encrypted_edges_and_plaintext_body() {
-        for id in [197, 198, 213] {
+        for id in [197, 198] {
             let mut original = original_model(id);
             let length = original.len();
             // Include both wrapper markers and both sides of each boundary
@@ -397,6 +424,31 @@ mod tests {
                 assert_identity_rejected(&original, id);
                 original[index] ^= 1;
             }
+        }
+    }
+
+    #[test]
+    fn rejects_v2_edge_body_and_footer_corruption() {
+        let mut original = original_model(VIDEO_MODEL_ID);
+        let footer = original.len() - 9;
+        let tail = footer - 8193;
+        for index in [
+            0,
+            1,
+            16_384,
+            16_385,
+            footer / 2,
+            tail - 1,
+            tail,
+            tail + 1,
+            footer - 1,
+            footer,
+            footer + 4,
+            footer + 8,
+        ] {
+            original[index] ^= 1;
+            assert_identity_rejected(&original, VIDEO_MODEL_ID);
+            original[index] ^= 1;
         }
     }
 }

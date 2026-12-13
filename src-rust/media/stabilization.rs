@@ -8,19 +8,19 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use crate::container::{InsvInspection, InsvMetadata, RecordInfo, VideoPtsMapType};
+use crate::container::{InsvInspection, InsvMetadata, VideoPtsMapType};
 use crate::motion::profile::CameraMotionProfile;
 use crate::motion::{
     acceleration_norm_range, decode_motion_record, AttitudeTrack, FrameMotion, FusionOptions,
     MotionSample, ReadoutDirection, ReadoutPoseTable, DEFAULT_ACCELERATION_TOLERANCE_G,
 };
 use crate::profile::recordings::{NativeCapture, ReadoutPolicy};
-use crate::telemetry::{decode_camera_exposure_record, CameraExposureSample};
+use crate::telemetry::CameraExposureSample;
+use crate::timing::exposure::{unique_record, ExposureTracks};
 use crate::timing::{gyro_adjustment_micros, validate_camera_timestamp, ExposureTimeline};
 use crate::{Error, InsvReader, Result, RollingShutterCorrection, Stabilization, StitchConfig};
 
 const MAX_GYRO_BYTES: u64 = 5_000_000 * 20;
-const MAX_EXPOSURE_BYTES: u64 = 10_000_000 * 16;
 const READOUT_POSES: usize = 129;
 const GRAVITY_SUPPORT_WINDOW: Duration = Duration::from_millis(250);
 
@@ -381,40 +381,22 @@ impl FileStabilizer {
         let gyro = unique_record(&inspection.records, 3)?.ok_or_else(|| {
             Error::MissingCapability("stabilization requires an embedded gyro record".into())
         })?;
-        let primary = unique_record(&inspection.records, 4)?.ok_or_else(|| {
-            Error::MissingCapability("stabilization requires an embedded exposure record".into())
-        })?;
-        let secondary = unique_record(&inspection.records, 12)?;
-        for record in [Some(gyro), Some(primary), secondary].into_iter().flatten() {
-            if record.format != 0 {
-                return Err(Error::MissingCapability(format!(
-                    "telemetry record {} has unsupported format {}",
-                    record.id, record.format
-                )));
-            }
-        }
         let presentation = qualified_frame_times(
             reader,
             inspection,
             &mut profile,
-            secondary.is_some(),
+            inspection.records.iter().any(|record| record.id == 12),
             config.rolling_shutter != RollingShutterCorrection::Off,
         )?;
         let gyro_payload = reader.read_record_payload(gyro, MAX_GYRO_BYTES)?;
-        let primary_payload = reader.read_record_payload(primary, MAX_EXPOSURE_BYTES)?;
-        let primary = decode_camera_exposure_record(&primary_payload, &inspection.metadata)?;
-        let secondary = secondary
-            .map(|record| reader.read_record_payload(record, MAX_EXPOSURE_BYTES))
-            .transpose()?
-            .map(|payload| decode_camera_exposure_record(&payload, &inspection.metadata))
-            .transpose()?;
+        let exposures =
+            ExposureTracks::read(reader, &inspection.records, &inspection.metadata, true)?;
         Self::from_payloads_scoped(
             profile,
             &inspection.metadata,
             config,
             &gyro_payload,
-            primary,
-            secondary,
+            exposures,
             presentation,
             previous,
             range,
@@ -458,8 +440,11 @@ impl FileStabilizer {
             metadata,
             config,
             gyro_payload,
-            primary,
-            secondary,
+            ExposureTracks {
+                primary,
+                secondary,
+                ..ExposureTracks::default()
+            },
             presentation,
             previous,
             None,
@@ -472,8 +457,7 @@ impl FileStabilizer {
         metadata: &InsvMetadata,
         config: &StitchConfig,
         gyro_payload: &[u8],
-        primary: Vec<CameraExposureSample>,
-        secondary: Option<Vec<CameraExposureSample>>,
+        exposures: ExposureTracks,
         mut presentation: Vec<Vec<i64>>,
         previous: Option<&Self>,
         range: Option<(Duration, Duration)>,
@@ -488,14 +472,6 @@ impl FileStabilizer {
             return Err(Error::InvalidMedia(
                 "stabilization requires one or two unambiguous video PTS sequences".into(),
             ));
-        }
-        if primary.is_empty() || secondary.as_ref().is_some_and(Vec::is_empty) {
-            return Err(Error::InvalidMedia(
-                "stabilization exposure records are empty".into(),
-            ));
-        }
-        for sample in primary.iter().chain(secondary.iter().flatten()) {
-            validate_camera_timestamp(sample.timestamp_micros)?;
         }
         if gyro_payload.len() < 40 || !gyro_payload.len().is_multiple_of(20) {
             return Err(Error::InvalidMedia(
@@ -524,13 +500,20 @@ impl FileStabilizer {
         if presentation.len() == 1 {
             presentation.push(presentation[0].clone());
         }
-        let shared_exposures = secondary.is_none();
+        let shared_exposures = exposures.secondary.is_none();
+        let mut warnings = Vec::new();
+        for (id, count) in [4, 12].into_iter().zip(exposures.discarded) {
+            if count > 0 {
+                warnings.push(format!(
+                    "exposure clock omitted {count} non-increasing timestamps from record {id}"
+                ));
+            }
+        }
         // The vendor converter uses the primary exposure clock when the
         // requested lens has no secondary exposure record.
         let clocks = build_frame_clocks(
             metadata,
-            primary,
-            secondary,
+            exposures,
             &mut presentation,
             exposure_mapping,
             metadata.reverse_video_track_order == Some(true),
@@ -544,7 +527,6 @@ impl FileStabilizer {
             first_frame_micros,
             gyro_adjust_micros,
         )?;
-        let mut warnings = Vec::new();
         let mut bounded_camera_interval = None;
         if let Some((start, end)) = range
             .filter(|_| previous.is_none() && profile.rules.scoped_gravity_window_secs.is_some())
@@ -1190,33 +1172,13 @@ impl ChapterMotionMetadata {
                 "edited motion timestamps are unsupported".into(),
             ));
         }
-        let read = |reader: &mut InsvReader<std::fs::File>, id, limit| -> Result<Option<Vec<u8>>> {
-            unique_record(&inspection.records, id)?
-                .map(|record| {
-                    if record.format != 0 {
-                        return Err(Error::MissingCapability(
-                            "unsupported telemetry record format".into(),
-                        ));
-                    }
-                    reader.read_record_payload(record, limit)
-                })
-                .transpose()
-        };
-        let primary = read(&mut reader, 4, MAX_EXPOSURE_BYTES)?
-            .ok_or_else(|| Error::MissingCapability("missing exposure record".into()))?;
-        let primary = decode_camera_exposure_record(&primary, metadata)?;
-        let secondary = if split_lenses {
-            None
-        } else {
-            read(&mut reader, 12, MAX_EXPOSURE_BYTES)?
-                .map(|data| decode_camera_exposure_record(&data, metadata))
-                .transpose()?
-        };
+        let exposures =
+            ExposureTracks::read(&mut reader, &inspection.records, metadata, !split_lenses)?;
         let mut presentation = qualified_frame_times(
             &mut reader,
             inspection,
             &mut profile,
-            secondary.is_some(),
+            exposures.secondary.is_some(),
             true,
         )?;
         if presentation.is_empty()
@@ -1224,8 +1186,6 @@ impl ChapterMotionMetadata {
             || presentation
                 .iter()
                 .any(|p| p.is_empty() || p.windows(2).any(|w| w[0] >= w[1]))
-            || primary.is_empty()
-            || secondary.as_ref().is_some_and(Vec::is_empty)
         {
             return Err(Error::InvalidMedia(
                 "invalid exposure/video timeline".into(),
@@ -1236,9 +1196,6 @@ impl ChapterMotionMetadata {
         if presentation.len() == 1 && !split_lenses {
             // Packed A/B pictures share the same physical stream PTS.
             presentation.push(presentation[0].clone());
-        }
-        for sample in primary.iter().chain(secondary.iter().flatten()) {
-            validate_camera_timestamp(sample.timestamp_micros)?;
         }
         let exposure_mapping = match metadata.video_pts_map_type {
             Some(VideoPtsMapType::ReadingInExposureFile) => true,
@@ -1252,8 +1209,7 @@ impl ChapterMotionMetadata {
         };
         let clocks = build_frame_clocks(
             metadata,
-            primary,
-            secondary,
+            exposures,
             &mut presentation,
             exposure_mapping,
             reverse_tracks,
@@ -1267,7 +1223,9 @@ impl ChapterMotionMetadata {
         let gyro = profile.qualify_imu(metadata).and_then(|range| {
             options.max_angular_speed_rad_s =
                 range.gyroscope_degrees_per_second.to_radians() * 3.0_f64.sqrt();
-            read(&mut reader, 3, MAX_GYRO_BYTES)
+            unique_record(&inspection.records, 3)?
+                .map(|record| reader.read_record_payload(record, MAX_GYRO_BYTES))
+                .transpose()
         });
         let (gyro, read_error) = match gyro {
             Ok(payload) => (payload.unwrap_or_default(), None),
@@ -1737,8 +1695,7 @@ impl ChapterMotionMetadata {
 
 fn build_frame_clocks(
     metadata: &InsvMetadata,
-    primary: Vec<CameraExposureSample>,
-    secondary: Option<Vec<CameraExposureSample>>,
+    exposures: ExposureTracks,
     presentation: &mut [Vec<i64>],
     exposure_mapping: bool,
     reverse_tracks: bool,
@@ -1747,11 +1704,30 @@ fn build_frame_clocks(
         Error::MissingCalibration("first-frame camera timestamp is missing".into())
     })?;
     validate_camera_timestamp(first_frame_micros)?;
+    let ExposureTracks {
+        primary,
+        secondary,
+        trim,
+        ..
+    } = exposures;
+    if primary.is_empty() || secondary.as_ref().is_some_and(Vec::is_empty) {
+        return Err(Error::InvalidMedia(
+            "stabilization exposure records are empty".into(),
+        ));
+    }
     let build_clock = |exposures: Vec<CameraExposureSample>, pts: &[i64], record| {
         if exposure_mapping {
-            ExposureTimeline::new(&exposures, first_frame_micros, pts)
+            let trim_offset = if record == 4 {
+                trim.primary
+            } else {
+                trim.secondary
+            };
+            ExposureTimeline::with_trim(&exposures, first_frame_micros, pts, trim_offset)
                 .map(|timeline| FrameClock::Exposure { timeline, record })
         } else {
+            for sample in &exposures {
+                validate_camera_timestamp(sample.timestamp_micros)?;
+            }
             Ok(FrameClock::Decoder {
                 record,
                 first_frame_micros,
@@ -1776,37 +1752,26 @@ fn build_frame_clocks(
     Ok(clocks)
 }
 
-fn unique_record(records: &[RecordInfo], id: u8) -> Result<Option<&RecordInfo>> {
-    let mut records = records.iter().filter(|record| record.id == id);
-    let first = records.next();
-    if records.next().is_some() {
-        return Err(Error::InvalidMedia(format!(
-            "duplicate telemetry record {id} is ambiguous"
-        )));
-    }
-    Ok(first)
-}
-
 fn validate_timing_metadata(metadata: &InsvMetadata) -> Result<()> {
-    if let Some(field) = metadata
-        .unknown_fields
-        .iter()
-        .find(|field| matches!(field.number, 24 | 25 | 28 | 29 | 30 | 59 | 62 | 64 | 133))
-    {
+    if let Some(tag) = metadata.malformed_clock_tag().or_else(|| {
+        metadata
+            .unknown_fields
+            .iter()
+            .find(|field| field.number == 25)
+            .map(|field| field.number)
+    }) {
         return Err(Error::InvalidMedia(format!(
-            "stabilization timing metadata tag {} is malformed or unsupported",
-            field.number
+            "stabilization timing metadata tag {tag} is malformed or unsupported"
         )));
     }
-    if metadata
-        .timelapse_interval
-        .is_some_and(|interval| interval != 0.0)
-        || metadata
-            .timelapse_interval_ms
-            .is_some_and(|interval| interval != 0)
-    {
+    if metadata.has_timelapse() {
         return Err(Error::MissingCapability(
             "stabilization of timelapse capture requires its explicit camera-time mapper".into(),
+        ));
+    }
+    if !metadata.supports_realtime_clock() {
+        return Err(Error::MissingCapability(
+            "recording timing does not establish a real-time motion clock for all lenses".into(),
         ));
     }
     if metadata
@@ -2261,12 +2226,15 @@ mod tests {
                         };
                         let clocks = build_frame_clocks(
                             &metadata,
-                            vec![exposure(100_000, 10_001), exposure(150_000, 10_001)],
-                            Some(vec![
-                                exposure(100_000, 20_001),
-                                exposure(160_000, 20_001),
-                                exposure(240_000, 20_001),
-                            ]),
+                            ExposureTracks {
+                                primary: vec![exposure(100_000, 10_001), exposure(150_000, 10_001)],
+                                secondary: Some(vec![
+                                    exposure(100_000, 20_001),
+                                    exposure(160_000, 20_001),
+                                    exposure(240_000, 20_001),
+                                ]),
+                                ..ExposureTracks::default()
+                            },
                             &mut presentation,
                             exposure_mapping,
                             reverse,
@@ -2874,8 +2842,10 @@ mod tests {
                 &metadata,
                 &config,
                 &gyro(),
-                shutter,
-                None,
+                ExposureTracks {
+                    primary: shutter,
+                    ..ExposureTracks::default()
+                },
                 vec![vec![0, 33_333, 66_667, last_pts]; 2],
                 None,
                 range,
@@ -3230,6 +3200,56 @@ mod tests {
     }
 
     #[test]
+    fn exposure_trim_follows_physical_channels_before_track_reversal() {
+        use crate::timing::exposure::TrimOffsets;
+
+        let mut metadata = metadata();
+        metadata.reverse_video_track_order = Some(true);
+        let config = StitchConfig {
+            stabilization: Stabilization::DirectionLock,
+            rolling_shutter: RollingShutterCorrection::Off,
+            ..StitchConfig::default()
+        };
+        let prepare = |primary, secondary| {
+            FileStabilizer::from_payloads_scoped(
+                CameraMotionProfile::from_metadata(&metadata).unwrap(),
+                &metadata,
+                &config,
+                &gyro(),
+                ExposureTracks {
+                    primary: exposures(0),
+                    secondary,
+                    trim: TrimOffsets {
+                        primary: Some(primary),
+                        secondary: Some(0),
+                    },
+                    discarded: [2, 0],
+                },
+                vec![vec![0, 33_333, 100_000]; 2],
+                None,
+                None,
+            )
+        };
+        let motion = prepare(1, Some(exposures(51))).unwrap();
+        let center = |motion: &FileStabilizer, lens, pts| {
+            motion.frame_center_micros(lens, pts).unwrap() + motion.camera_origin_micros as f64
+        };
+        // Secondary row 1, primary rows 2 and 4. Apply the +2 ms IMU
+        // adjustment and subtract half the shutter exactly once.
+        assert_eq!(center(&motion, 0, 0), 1_097_051.0);
+        assert_eq!(center(&motion, 1, 0), 1_130_000.0);
+        assert_eq!(center(&motion, 1, 100_000), 1_221_000.0);
+        assert!(motion
+            .warnings()
+            .iter()
+            .any(|s| s.contains("omitted 2") && s.contains("record 4")));
+        let shared = prepare(1, None).unwrap();
+        assert_eq!(center(&shared, 0, 0), 1_130_000.0);
+        assert_eq!(center(&shared, 1, 0), 1_130_000.0);
+        assert!(prepare(2, None).is_err());
+    }
+
+    #[test]
     fn exposure_mapping_applies_offset_and_midpoint_once_and_retains_seek_anchor() {
         let config = StitchConfig {
             rolling_shutter: RollingShutterCorrection::Off,
@@ -3406,7 +3426,7 @@ mod tests {
                 Err(Error::InvalidMedia(_))
             ));
         }
-        for tag in [24, 25, 28, 29, 62, 64, 65] {
+        for tag in [24, 25, 28, 29, 30, 59, 62, 64, 65, 133] {
             let mut invalid = metadata();
             invalid.unknown_fields.push(UnknownMetadataField {
                 number: tag,
@@ -3420,6 +3440,20 @@ mod tests {
             prepare(&timelapse, &StitchConfig::default(), None),
             Err(Error::MissingCapability(_))
         ));
+        for capture_type in [0, 2, 6, 8, 9] {
+            let mut recorded = metadata();
+            recorded.recording_group = Some(crate::container::RecordingGroup {
+                capture_type,
+                ..Default::default()
+            });
+            assert!(recorded.timelapse_duration().is_none());
+            let result = prepare(&recorded, &StitchConfig::default(), None);
+            if matches!(capture_type, 0 | 6) {
+                result.unwrap();
+            } else {
+                assert!(matches!(result, Err(Error::MissingCapability(_))));
+            }
+        }
     }
 
     #[test]

@@ -576,7 +576,7 @@ mod tests {
         let size = u64::from(width * height) * 4;
         let input = dynamic_buffer(
             &gpu.device,
-            "test ILUT input",
+            "test AI LUT input",
             size,
             wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
         );
@@ -591,7 +591,7 @@ mod tests {
             )
             .unwrap();
         let readback = gpu.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("test ILUT output"),
+            label: Some("test AI LUT output"),
             size,
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
@@ -610,12 +610,8 @@ mod tests {
                     })
                 })
                 .collect();
-            let bytes: Vec<u8> = [16_u32, 256, 16]
-                .into_iter()
-                .flat_map(u32::to_le_bytes)
-                .chain(table.iter().flat_map(|rgb| rgb.iter().copied()))
-                .collect();
-            let scalar = crate::underwater::IntegerLut::parse(&bytes).unwrap();
+            let mut scalar = crate::underwater::IntegerLut::new();
+            scalar.update_grid(|index| table[index]);
             let packed: Vec<u32> = table
                 .iter()
                 .map(|v| u32::from_le_bytes([v[0], v[1], v[2], 0]))

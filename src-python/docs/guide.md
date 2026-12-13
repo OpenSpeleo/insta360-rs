@@ -98,14 +98,14 @@ for warning in report.warnings:
     print(warning)
 ```
 
-A single path discovers the matching legacy `_00_`/`_10_` sibling. To pass a
-pair explicitly, supply a sequence of paths. Extraction preserves raw stream
-packets with timing indexes, codec configuration, the original trailer, and
-individual records; it also writes decoded metadata and playable stream copies
-where supported. Media is copied without decoding or re-encoding. The JSON
-manifest maps these artifacts back to each input. Unsupported record encodings
-remain available as raw bytes. V2 and V3 tails can be extracted independently of
-camera and calibration support.
+A single path discovers the matching `_00_`/`_10_` sibling. To pass a pair
+explicitly, supply a sequence of paths. Extraction preserves raw stream packets
+with timing indexes, codec configuration, the original trailer, and individual
+records; it also writes decoded metadata and playable stream copies where
+supported. Media is copied without decoding or re-encoding. The JSON manifest
+maps these artifacts back to each input. Unsupported record encodings remain
+available as raw bytes. V2 and V3 tails can be extracted independently of camera
+and calibration support.
 
 The target must be absent or empty and must not be a symbolic link. Successful
 extraction publishes the completed folder atomically. `ExtractionReport` has
@@ -193,8 +193,8 @@ with requested, detected and effective values. Housing, environment, lens
 accessory and mount are independent enums; only established calibrations and
 conversions are accepted. See [housings](../../docs/housings.md).
 
-`StitchConfig(color_conversion=ColorConversion.AUTO)` uses the bundled X5
-I-Log-to-Rec.709 table when recording metadata identifies I-Log. Use
+`StitchConfig(color_conversion=ColorConversion.AUTO)` selects the matching X5 or
+X6 I-Log-to-Rec.709 table when recording metadata identifies I-Log. Use
 `ColorConversion.PRESERVE` for downstream grading or `I_LOG_TO_REC709` for an
 older I-Log file with missing metadata. The option also applies to
 `StitchConfig.underwater_photogrammetry()`. CPU and GPU exports both execute the
@@ -206,9 +206,6 @@ Underwater restoration is opt-in and leaves pixel geometry unchanged.
 
 ```python
 from insta360_rs import UnderwaterColorMode, UnderwaterColorOptions
-config.underwater_color = UnderwaterColorOptions(
-    mode=UnderwaterColorMode.LEGACY, strength=0.8, balance=0.5
-)
 # AI uses the optional independent MNN engine; packaged wheels include it.
 config.underwater_color = UnderwaterColorOptions(
     mode=UnderwaterColorMode.AI, strength=1.0, style=0

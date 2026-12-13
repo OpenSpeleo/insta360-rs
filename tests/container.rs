@@ -339,7 +339,7 @@ fn parses_indexed_x5_container_without_scanning_media_payloads() {
     assert_eq!(inspection.metadata.gyro_timestamp_adjust_ms, Some(1.5));
     assert_eq!(inspection.metadata.rolling_shutter_time, Some(12.5));
     assert_eq!(inspection.metadata.has_gyro_timestamp_adjust, Some(true));
-    assert_eq!(inspection.metadata.timelapse_interval, Some(2.5));
+    assert_eq!(inspection.metadata.timelapse_interval, Some(2_500));
     assert_eq!(
         inspection.metadata.timelapse_interval_is_milliseconds,
         Some(false)
@@ -1287,7 +1287,7 @@ fn metadata_record() -> Vec<u8> {
     protobuf_bytes(&mut data, 27, &crop);
     protobuf_fixed64(&mut data, 28, 1.5_f64.to_bits());
     protobuf_varint(&mut data, 29, 1);
-    protobuf_fixed32(&mut data, 30, 2.5_f32.to_bits());
+    protobuf_varint(&mut data, 30, 2_500);
     protobuf_bytes(&mut data, 53, b"2_2.0_3.0_4.0");
     protobuf_bytes(&mut data, 54, b"2_3.0_4.0_5.0");
     protobuf_varint(&mut data, 59, 0);
@@ -1307,7 +1307,7 @@ fn metadata_record() -> Vec<u8> {
     protobuf_varint(&mut data, 129, 2);
     protobuf_varint(&mut data, 130, 1);
     protobuf_varint(&mut data, 131, 3);
-    protobuf_varint(&mut data, 132, 3);
+    protobuf_varint(&mut data, 132, 2);
     protobuf_varint(&mut data, 133, 2_500);
     protobuf_varint(&mut data, 134, 1);
     protobuf_varint(&mut data, 135, 120_000_000);
@@ -1378,4 +1378,230 @@ fn bmff_box(kind: [u8; 4], payload: &[u8]) -> Vec<u8> {
 fn assert_inspection_is_send_sync(_: &InsvInspection) {
     fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<InsvInspection>();
+}
+
+#[test]
+fn studio_codec_codes_and_integer_interval_match_wire_values() {
+    for (code, codec) in [
+        (0, CodecType::Unknown),
+        (1, CodecType::H264),
+        (2, CodecType::H265),
+        (3, CodecType::Mjpeg),
+        (4, CodecType::H264Intra),
+        (5, CodecType::H265Intra),
+        (88, CodecType::Other(88)),
+    ] {
+        let mut data = Vec::new();
+        protobuf_varint(&mut data, 132, code);
+        assert_eq!(parse_fixture_metadata(data).codec_type, Some(codec));
+    }
+}
+
+#[test]
+fn timelapse_uses_only_the_descriptor_wire_type() {
+    let mut bytes = Vec::new();
+    protobuf_fixed32(&mut bytes, 30, 2.5_f32.to_bits());
+    let malformed = parse_fixture_metadata(bytes);
+    assert_eq!(malformed.timelapse_duration(), None);
+    assert!(malformed
+        .unknown_fields
+        .iter()
+        .any(|field| field.number == 30));
+}
+
+#[test]
+fn integer_timelapse_interval_is_not_dropped() {
+    let mut data = Vec::new();
+    protobuf_varint(&mut data, 30, 10);
+    let metadata = parse_fixture_metadata(data.clone());
+    assert!(metadata.has_timelapse());
+    assert_eq!(
+        metadata.timelapse_duration(),
+        Some(std::time::Duration::from_secs(10))
+    );
+    protobuf_varint(&mut data, 59, 1);
+    assert_eq!(
+        parse_fixture_metadata(data.clone()).timelapse_duration(),
+        Some(std::time::Duration::from_millis(10))
+    );
+    protobuf_varint(&mut data, 133, 250);
+    protobuf_varint(&mut data, 20, u64::MAX);
+    let metadata = parse_fixture_metadata(data);
+    assert_eq!(metadata.nominal_frame_rate, Some(-1));
+    assert_eq!(
+        metadata.timelapse_duration(),
+        Some(std::time::Duration::from_millis(250))
+    );
+}
+
+#[test]
+fn recording_policy_uses_known_aliases_without_extrapolating_camera_numbers() {
+    for (name, seam, _has_lut) in [
+        ("Insta360 ONE", false, false),
+        ("ONE X", false, false),
+        ("ONE R", false, false),
+        ("ONE RS", false, false),
+        ("ONE X2", false, false),
+        ("X3", true, false),
+        ("X4", true, false),
+        ("X4AIR", true, false),
+        ("B2", true, false),
+        (" insta360 x-5 ", true, true),
+        ("Insta360 A3", true, true),
+        ("ONE X5", true, true),
+        ("Insta360 C9", true, true),
+        ("X6", true, true),
+        ("X6 Air", false, false),
+        ("X10", false, false),
+        ("Other X5 Camera", false, false),
+    ] {
+        let metadata = InsvMetadata {
+            camera_name: Some(name.to_owned()),
+            ..Default::default()
+        };
+        assert_eq!(metadata.supports_ai_stitching(), seam, "{name}");
+        #[cfg(feature = "media")]
+        assert_eq!(metadata.ilog_rec709_lut().is_some(), _has_lut, "{name}");
+    }
+}
+
+#[test]
+fn supplemental_video_declarations_keep_order_without_changing_projection() {
+    use insta360_rs::container::{
+        CaptureDetail as D, EvoStatusMode, FrameRate, StitchRecommendation, VideoBitDepth,
+        VideoColorSpace,
+    };
+    let mut data = Vec::new();
+    let mut rate = Vec::new();
+    protobuf_varint(&mut rate, 1, 30000);
+    protobuf_varint(&mut rate, 2, 1001);
+    for tag in [78, 195, 196] {
+        protobuf_bytes(&mut data, tag, &rate);
+    }
+    for (tag, value) in [
+        (32, 1),
+        (154, 3),
+        (155, 100),
+        (157, 1),
+        (203, 2),
+        (204, 1),
+        (205, 1),
+        (215, 1),
+        (136, 5),
+        (68, 13),
+        (186, 21),
+    ] {
+        protobuf_varint(&mut data, tag, value);
+    }
+    protobuf_bytes(&mut data, 187, b"accessory");
+    protobuf_bytes(&mut data, 197, b"v8");
+    let mut calib = Vec::new();
+    protobuf_bytes(&mut calib, 9, b"dual");
+    protobuf_bytes(&mut data, 192, &calib);
+    for version in [8, 9] {
+        let mut offset = Vec::new();
+        protobuf_varint(&mut offset, 1, version);
+        protobuf_bytes(&mut offset, 2, b"preserve");
+        protobuf_bytes(&mut data, 206, &offset);
+    }
+    let mut params = Vec::new();
+    protobuf_bytes(&mut params, 7, b"custom");
+    protobuf_varint(&mut params, 8, 2);
+    protobuf_varint(&mut params, 9, 77);
+    protobuf_bytes(&mut data, 212, &params);
+    let mut crop = Vec::new();
+    protobuf_fixed32(&mut crop, 3, (-0.25_f32).to_bits());
+    protobuf_varint(&mut crop, 5, 1);
+    protobuf_bytes(&mut data, 222, &crop);
+    let metadata = parse_fixture_metadata(data);
+    assert!(metadata.offsets.is_empty());
+    assert!(metadata.is_evo_180());
+    assert_eq!(
+        metadata.capture_offset_version,
+        Some(CaptureOffsetVersion::V8)
+    );
+    assert_eq!(metadata.offset_state, Some(OffsetState::FilterJoystick));
+    assert_eq!(
+        metadata.lens_accessory_type,
+        Some(LensAccessoryType::DivingHousing)
+    );
+    assert_eq!(metadata.recorded_color_mode, Some(RecordedColorMode::ILog));
+    let rate = FrameRate {
+        num: 30000,
+        den: 1001,
+    };
+    let details = metadata.capture_details();
+    assert_eq!(
+        &details[..13],
+        &[
+            D::FrameRate(rate),
+            D::OriginFrameRate(rate),
+            D::FinalFrameRate(rate),
+            D::EvoStatusMode(EvoStatusMode::Degrees180),
+            D::TrimStart(3),
+            D::TrimEnd(100),
+            D::RecommendedStitch(StitchRecommendation::Ai2),
+            D::MainVideoBitDepth(VideoBitDepth::Bits10),
+            D::OptionalVideoBitDepth(VideoBitDepth::Bits8),
+            D::VideoColorSpace(VideoColorSpace::Bt709),
+            D::IsVfrRecord(true),
+            D::LensAccessoryOffset("accessory".into()),
+            D::OffsetV8("v8".into())
+        ]
+    );
+    assert!(
+        matches!(&details[13..],[D::OffsetCalibration(c),D::OffsetInfo{version:8,..},D::OffsetInfo{version:9,..}, D::ShootingLut(lut),D::EisCrop(crop)] if c.v7_dual_refined.as_deref()==Some("dual") && lut.level==Some(77) && crop.shift_x==Some(-0.25))
+    );
+}
+
+#[test]
+fn malformed_declarations_remain_archivable() {
+    let mut data = Vec::new();
+    protobuf_bytes(&mut data, 78, &[8, 30, 16, 0]);
+    protobuf_bytes(&mut data, 206, &[8, 8]);
+    protobuf_bytes(&mut data, 197, &[0xff]);
+    let mut crop = Vec::new();
+    protobuf_fixed32(&mut crop, 1, f32::NAN.to_bits());
+    protobuf_bytes(&mut data, 222, &crop);
+    let metadata = parse_fixture_metadata(data);
+    assert!(metadata.capture_details().is_empty());
+    assert_eq!(metadata.unknown_fields.len(), 4);
+}
+
+#[test]
+fn record_types_follow_the_studio_descriptor() {
+    use insta360_rs::container::{record_type_name, RecordInfo};
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../docs/insv-evidence/extra-info.json")).unwrap();
+    for id in 1..=u8::MAX {
+        assert_eq!(
+            record_type_name(id),
+            schema["ExtraType"][id.to_string()].as_str()
+        );
+        let record = RecordInfo {
+            id,
+            format: 0,
+            offset: 0,
+            size: 0,
+        };
+        assert_eq!(
+            record.is_image_record(),
+            matches!(
+                record_type_name(id),
+                Some(
+                    "EXTRA_TYPE_THUMBNAIL"
+                        | "EXTRA_TYPE_EXT_THUMBNAIL"
+                        | "EXTRA_TYPE_SHELL_RECOGNITION_DATA"
+                        | "EXTRA_TYPE_THUMBNAIL_SMALL"
+                )
+            )
+        );
+    }
+    assert_ne!(record_type_name(57), record_type_name(61));
+    let mut data = Vec::new();
+    protobuf_varint(&mut data, 221, 4);
+    assert!(
+        matches!(&parse_fixture_metadata(data).capture_details()[..],
+        [insta360_rs::container::CaptureDetail::SmallThumbnailType(c)] if c.name==Some("THUMBNAIL_TYPE_H265"))
+    );
 }

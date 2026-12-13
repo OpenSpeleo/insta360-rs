@@ -12,6 +12,14 @@ geometry/codec/rate, recorded lens order, crop, and color compatibility.
 Metadata identities on files explicitly marked not split do not trigger
 grouping. A proxy never substitutes for a missing original lens.
 
+The chapter keeps the primary inspection and a compact summary of the
+companion's processing declarations. This avoids retaining a second set of raw
+fields or parsing both trailers again for every frame. Neither file can hide an
+unsupported projection, HDR source, unsafe clock or conflicting optical setup on
+the other. Both chapter comparison and automatic color conversion use the
+unambiguous capture mode from the pair. Unmodified extraction still reads each
+file's own metadata.
+
 The field-26 protobuf schema and field-88 enum were checked against supplied SDK
 metadata. Field-26 `type` is the capture subtype (`VIDEO_HDR=6`,
 `VIDEO_PURE=20`); it is independent of the split flag. The iOS SDK's
@@ -48,14 +56,14 @@ Discovery accepts bare filenames relative to the current working directory.
 
 Applications can assess positive continuity evidence without interpreting index
 gaps. `has_capture_gap()` reports a substantial uncovered interval between
-originals on the recorded raw-gyro microsecond clock. It excludes unknown clocks
-and time-lapse and allows one second for frame rounding and boundary priming.
-`lacks_preview_footage(&inspection)` checks whether an associated preview's
-capture interval is covered by the available originals, using the same
-allowance. It first verifies the camera serial/model, group identity/subtype,
-split marker, and known clocks. A preview beginning at the last original's end
-still represents missing footage when its interval extends beyond the available
-recording.
+originals on the recorded raw-gyro microsecond clock. It excludes malformed
+clocks, explicit time maps, time-lapse and TimeShift. It allows one second for
+frame rounding and boundary priming. `lacks_preview_footage(&inspection)` checks
+whether an associated preview's capture interval is covered by the available
+originals, using the same allowance. It first verifies the camera serial/model,
+group identity/subtype, split marker, and known clocks. A preview beginning at
+the last original's end still represents missing footage when its interval
+extends beyond the available recording.
 
 Neither method establishes whole-recording completeness; absent final chapters
 without surviving evidence, unqualified clocks, and very short discontinuities
@@ -80,7 +88,7 @@ compares rational PTS using FFmpeg's exact timestamp comparator. Equal rounded
 microseconds are insufficient. Missing, duplicated, nonmonotonic, corrupt, or
 unmatched frames fail; there is no ordinal or nearest-frame fallback. Recorded
 lens order is required. Current decoded support is one file with exactly two
-video tracks; legacy pairs and packed fisheye frames remain available to
+video tracks; paired lens files and packed fisheye frames remain available to
 lossless unpack.
 
 Seeking uses FFmpeg's microsecond seek convention and retains a preceding
@@ -129,6 +137,8 @@ that round to the same microsecond. Chapter fixtures cover the observed HDR
 original/preview index pattern, arbitrary origins and filenames, unknown and
 nonzero submedia totals, invalid associations, and extreme indices. Continuous
 export tests compare decoded output with the unsplit original. These establish
-specific algorithmic behavior. The real X5 HDR files establish the observed
-grouping semantics; other camera/firmware combinations and exact Studio boundary
-behavior still require qualification.
+specific algorithmic behavior. Generated lens-pair tests reverse the side that
+declares each restriction and compare the extracted trailers byte for byte. The
+real X5 HDR files establish the observed grouping semantics; other
+camera/firmware combinations and exact Studio boundary behavior still require
+qualification.

@@ -6,9 +6,11 @@
 
 mod curves;
 mod housings;
+mod inspection;
 pub(crate) mod recordings;
 pub use curves::{physical_curve, physical_curves, PhysicalCurve};
 pub use housings::{housing_references, HousingReference};
+pub use inspection::{camera_references, inspection_camera, CameraReference};
 
 use crate::optics::OpticalProfile;
 use crate::types::{CameraModel, OpticalSelection, ProjectionGeneration};
@@ -46,6 +48,8 @@ pub enum ProfileSource {
     IosSdk1104,
     /// Insta360 Android SDK 2.1.5, ARM64 libarvbmg.so in the demo APK.
     AndroidSdk215,
+    /// macOS Studio 6.1.2, arm64 slice of the universal worker.
+    Studio612,
 }
 
 /// Auditable origin of a camera-profile value.
@@ -69,6 +73,7 @@ impl ProfileProvenance {
         match self.source {
             ProfileSource::IosSdk1104 => "Insta360 iOS SDK",
             ProfileSource::AndroidSdk215 => "Insta360 Android SDK",
+            ProfileSource::Studio612 => "Insta360 Studio",
         }
     }
     /// SDK release inspected for these constants.
@@ -76,14 +81,18 @@ impl ProfileProvenance {
         match self.source {
             ProfileSource::IosSdk1104 => "1.10.4",
             ProfileSource::AndroidSdk215 => "2.1.5",
+            ProfileSource::Studio612 => "6.1.2",
         }
     }
-    /// Hash of the arm64 binary when the evidence is native code.
+    /// SHA-256 of the full binary containing the inspected arm64 code.
     pub const fn binary_sha256(self) -> Option<&'static str> {
         match self.kind {
             ProfileEvidenceKind::SdkBinary => Some(match self.source {
                 ProfileSource::IosSdk1104 => {
                     "3b905b46e46053d9c426c4af8bb28e449666d3ddf1c03419ab564ed2b0a01409"
+                }
+                ProfileSource::Studio612 => {
+                    "80618a484882cbb12b813c5af4214d310006ecd3556a50e58177be70456f4635"
                 }
                 ProfileSource::AndroidSdk215 => {
                     "6cea9beda80ffe53eea85f04503a07cd25ff7a573b466df6d8e54aec7575a7e0"
@@ -140,12 +149,13 @@ pub struct RadialMaskRecipe {
 pub struct LensProfile {
     /// Integer stored in each lens record of an Insta360 offset.
     pub lens_id: u32,
-    /// Optical setup represented by that identifier.
+    /// Optical setup represented by that identifier. An automatic accessory
+    /// requires recorded or explicit evidence to distinguish shared IDs.
     pub selection: OpticalSelection,
     pub(crate) optical_profile: OpticalProfile,
     /// Vendor fallback used only when no equivalent recorded value is available.
     pub fallback: ProjectionFallback,
-    /// Optional accessory-specific fisheye-mask construction recipe.
+    /// Optional primary-lens mask. Use [`Self::mask_for_lens`] for either lens.
     pub mask_recipe: Option<RadialMaskRecipe>,
     /// Static evidence for the lens identifier and setup mapping.
     pub lens_id_provenance: ProfileProvenance,
@@ -154,6 +164,23 @@ pub struct LensProfile {
 }
 
 impl LensProfile {
+    /// Native mask for a physical lens in factory offset order. Studio uses
+    /// asymmetric contours on guarded lenses. The default has no cooling case.
+    pub fn mask_for_lens(self, index: usize) -> Option<RadialMaskRecipe> {
+        match index {
+            0 => self.mask_recipe,
+            1 => self.mask_recipe.map(|mut recipe| {
+                recipe.lower_hemisphere_boundary = match self.lens_id {
+                    106..=108 | 140 | 141 | 196 => X4_GUARD_SECOND,
+                    115 | 156 | 197 => X5_GUARD_SECOND,
+                    _ => recipe.lower_hemisphere_boundary,
+                };
+                recipe
+            }),
+            _ => None,
+        }
+    }
+
     /// Half of the full fisheye FOV, in radians, for projection clipping.
     pub fn half_fov_radians(self) -> f64 {
         self.fallback.full_fov_degrees.to_radians() * 0.5
@@ -342,6 +369,109 @@ const X6_DIVE_MASK: RadialMaskRecipe = RadialMaskRecipe {
     ),
 };
 
+// Studio arm64 uses float32 knot tables. The optional cooling case has
+// another rear boundary. The template constructor clears that flag at 0x2884e7c.
+const fn knot(azimuth_degrees: f64, half_fov_degrees: f64) -> MaskBoundaryPoint {
+    MaskBoundaryPoint {
+        azimuth_degrees,
+        half_fov_degrees,
+    }
+}
+
+const X4_GUARD_SECOND: &[MaskBoundaryPoint] = &[
+    knot(0., 91.5),
+    knot(10., 91.5),
+    knot(15., 92.),
+    knot(18., 93.5),
+    knot(23., 95.25),
+    knot(30., 97.),
+    knot(31., 97.5),
+];
+const X5_GUARD_SECOND: &[MaskBoundaryPoint] = &[
+    knot(0., 91.5),
+    knot(10., 91.5),
+    knot(15., 92.),
+    knot(18., 93.5),
+    knot(23., 94.),
+];
+const X4_GUARD_MASK: RadialMaskRecipe = RadialMaskRecipe {
+    lower_hemisphere_boundary: &[
+        knot(0., 91.300_003_051_757_81),
+        knot(13., 91.300_003_051_757_81),
+        knot(18., 93.25),
+        knot(24., 94.5),
+        knot(28., 95.5),
+        knot(37., 96.5),
+        knot(45., 96.5),
+        knot(53.5, 96.5),
+        knot(57., 97.5),
+        knot(61., 98.5),
+        knot(70., 99.5),
+    ],
+    provenance: studio_provenance(
+        "calcFisheyeMaskONEX4AndProtector 0x2890e44/0x2890efc, Method2 0x28918b8/0x2891a6c",
+    ),
+    ..X4_DIVE_MASK
+};
+const B2_GUARD_MASK: RadialMaskRecipe = RadialMaskRecipe {
+    provenance: studio_provenance(
+        "calcFisheyeMaskB2AndProtector 0x2894934/0x28949ec, Method2 0x28953a8/0x289555c",
+    ),
+    ..X4_GUARD_MASK
+};
+const X5_GUARD_MASK: RadialMaskRecipe = RadialMaskRecipe {
+    lower_hemisphere_boundary: &[
+        knot(0., 90.5),
+        knot(11., 90.5),
+        knot(17., 92.),
+        knot(33., 94.),
+    ],
+    provenance: studio_provenance(
+        "calcFisheyeMaskONEX5AndProtector 0x2893980/0x28939fc, Method3 0x28941fc/0x2894350",
+    ),
+    ..X5_DIVE_MASK
+};
+const X6_GUARD_MASK: RadialMaskRecipe = RadialMaskRecipe {
+    provenance: studio_provenance(
+        "calcFisheyeMaskC9AndProtector 0x2895b8c/0x2895c0c, Method2 0x28965b0/0x2896764",
+    ),
+    interpolation: MaskBoundaryInterpolation::Angle,
+    ..X5_GUARD_MASK
+};
+
+const fn studio_provenance(evidence: &'static str) -> ProfileProvenance {
+    ProfileProvenance {
+        source: ProfileSource::Studio612,
+        kind: ProfileEvidenceKind::SdkBinary,
+        confidence: EXACT_BINARY,
+        source_path: "Contents/Frameworks/libstudio_worker.dylib",
+        evidence,
+    }
+}
+
+const fn studio_accessory(
+    lens_id: u32,
+    optical_profile: OpticalProfile,
+    full_fov_degrees: f64,
+    mask: RadialMaskRecipe,
+    evidence: &'static str,
+) -> LensProfile {
+    LensProfile {
+        lens_id,
+        selection: optical_profile.selection(),
+        optical_profile,
+        fallback: ProjectionFallback {
+            full_fov_degrees,
+            blend_angle_degrees: Some(190.0),
+        },
+        mask_recipe: Some(mask),
+        lens_id_provenance: studio_provenance(evidence),
+        fallback_provenance: studio_provenance(
+            "ins::Lens::getFov 0x417134 table 0x43c9430, TemplateBlenderBase default overlap 10 degrees at 0x2884ef8",
+        ),
+    }
+}
+
 macro_rules! lens {
     ($id:literal, $setup:expr, $fov:literal, $blend:literal, $id_symbol:literal, $class:literal) => {
         LensProfile {
@@ -499,21 +629,26 @@ const X4_AIR_LENSES: &[LensProfile] = &[
         "INSLensTypeB2LG",
         "INSB2LGLens"
     ),
-    lens!(
+    studio_accessory(
         140,
         OpticalProfile::ProtectorAS,
-        195.0,
-        190.0,
-        "INSLensTypeB2ASProtectHJ",
-        "INSB2ASProtectHJLens"
+        195.,
+        B2_GUARD_MASK,
+        "LensTypeB2ASProtectHJ, ResolveOffsetShell 0x14e6044 selector 60",
     ),
-    lens!(
+    studio_accessory(
         141,
         OpticalProfile::ProtectorAS,
-        195.0,
-        190.0,
-        "INSLensTypeB2ASProtectLG",
-        "INSB2ASProtectLGLens"
+        195.,
+        B2_GUARD_MASK,
+        "LensTypeB2ASProtectLG, ResolveOffsetShell 0x14e6124 selector 61",
+    ),
+    studio_accessory(
+        196,
+        OpticalProfile::UnspecifiedAccessory,
+        195.,
+        B2_GUARD_MASK,
+        "LensTypeB2NDHJ, ResolveOffsetShell 0x14e67c8 selector 75 for source 131",
     ),
 ];
 
@@ -693,30 +828,39 @@ const X4_LENSES: &[LensProfile] = &[
         "INSLensTypeOneX4586PanoHongJing",
         "INSOneX3586HongJingLens"
     ),
-    lens!(
+    LensProfile {
+        mask_recipe: Some(X4_GUARD_MASK),
+        ..lens!(
         106,
         OpticalProfile::ProtectorS,
         190.0,
         186.0,
         "INSLensTypeOneX4SphereProtectGlass",
         "INSOneX4SphereProtectGlassLens"
-    ),
-    lens!(
+    )
+    },
+    LensProfile {
+        mask_recipe: Some(X4_GUARD_MASK),
+        ..lens!(
         107,
         OpticalProfile::ProtectorA,
         190.0,
         186.0,
         "INSLensTypeOneX4SphereProtectPlasticCement",
         "INSOneX4SphereProtectPlasticCementLens"
-    ),
-    lens!(
+    )
+    },
+    LensProfile {
+        mask_recipe: Some(X4_GUARD_MASK),
+        ..lens!(
         108,
         OpticalProfile::ProtectorAS,
         190.0,
         186.0,
         "INSLensTypeOneX4SphereProtectPlasticMergeGlass",
         "INSOneX4SphereProtectPlasticMergeGlass"
-    ),
+    )
+    },
 ];
 
 const X5_LENSES: &[LensProfile] = &[
@@ -733,33 +877,15 @@ const X5_LENSES: &[LensProfile] = &[
         selection: OpticalProfile::BareUnderwater.selection(),
         optical_profile: OpticalProfile::BareUnderwater,
         fallback: ProjectionFallback {
-            full_fov_degrees: 190.0,
-            blend_angle_degrees: Some(186.0),
+            full_fov_degrees: 158.0,
+            blend_angle_degrees: None,
         },
         mask_recipe: None,
-        lens_id_provenance: ProfileProvenance {
-            source: ProfileSource::IosSdk1104,
-            kind: ProfileEvidenceKind::SdkBinary,
-            confidence: EXACT_BINARY,
-            source_path: CORE_MEDIA_BINARY,
-            evidence: "Insta360Lens::GetFov case 114/INSOffsetConvertTypeOneA3_2_BareUnderWater",
-        },
-        fallback_provenance: ProfileProvenance {
-            source: ProfileSource::IosSdk1104,
-            kind: ProfileEvidenceKind::SdkBinary,
-            confidence: EXACT_BINARY,
-            source_path: CORE_MEDIA_BINARY,
-            evidence: "Insta360Lens::GetFov case 114/lens blend-angle table case 114",
-        },
+        lens_id_provenance: studio_provenance("OffsetConvert::convertOffset 0x2ff8354 selector 58, bare underwater"),
+        fallback_provenance: studio_provenance("ins::Lens::getFov 0x417134 table 0x43c9430 case 114, insufficient overlap for a panorama"),
     },
-    lens!(
-        115,
-        OpticalProfile::ProtectorA,
-        194.0,
-        190.0,
-        "INSLensTypeA3SphereProtectPlasticCement",
-        "INSA3LensSphereProtectPlasticCement"
-    ),
+    studio_accessory(115, OpticalProfile::UnspecifiedAccessory, 195., X5_GUARD_MASK, "LensTypeX5SPHEREPROTECTD15 and LensTypeX5ND, ResolveOffsetShell 0x14e5f68/0x14e679c selector 53"),
+    studio_accessory(156, OpticalProfile::UnspecifiedAccessory, 195., X5_GUARD_MASK, "GetLensConfig 0x14e9234, shell type 11 at 0x45c2fe0, convertOffset selector 59"),
     LensProfile {
         mask_recipe: Some(X5_DIVE_MASK),
         ..lens!(
@@ -821,6 +947,7 @@ const X6_LENSES: &[LensProfile] = &[
         "INSLensTypeC9",
         "INSC9Lens"
     ),
+    studio_accessory(197, OpticalProfile::UnspecifiedAccessory, 190., X6_GUARD_MASK, "LensTypeC9ProtectShell, ProtectionCaseOffset 0xd96b04/0xd96b44 selector 76 for A, S and ND"),
     LensProfile {
         lens_id: 198,
         selection: OpticalProfile::InvisibleDiveCaseUnderwater.selection(),
@@ -925,11 +1052,11 @@ static CAMERA_PROFILES: [CameraProfile; 10] = [
     CameraProfile {
         camera: CameraModel::OneR,
         canonical_name: "Insta360 ONE R",
-        aliases: &["Insta360 ONE R", "ONE R", "OneR"],
+        aliases: &["Insta360 ONE R", "ONE R", "OneR", "Akiko"],
         projection_generations: PROJECTION_GENERATIONS,
         projection_provenance: PROJECTION_PROVENANCE,
         lenses: ONE_R_LENSES,
-        provenance: &[binary_provenance("kInsta360CameraNameOneR")],
+        provenance: &[studio_provenance("arvrender::InstaCamera::Akiko, CameraByName registry 0x4f142f8, Insta360 OneR")],
     },
     CameraProfile {
         camera: CameraModel::OneRS,
@@ -968,7 +1095,7 @@ static CAMERA_PROFILES: [CameraProfile; 10] = [
     CameraProfile {
         camera: CameraModel::X2,
         canonical_name: "Insta360 ONE X2",
-        aliases: &["Insta360 ONE X2", "ONE X2", "X2", "OneXS"],
+        aliases: &["Insta360 ONE X2", "ONE X2", "X2", "OneXS", "Insta360 OneXS"],
         projection_generations: PROJECTION_GENERATIONS,
         projection_provenance: PROJECTION_PROVENANCE,
         lenses: X2_LENSES,
@@ -1174,6 +1301,35 @@ mod tests {
         assert_eq!(lens_profile(&CameraModel::X2, 53), None);
         assert_eq!(lens_profile(&CameraModel::X2, 54), None);
         assert_eq!(lens_profile(&CameraModel::X6, 999), None);
+    }
+
+    #[test]
+    fn studio_fov_and_asymmetric_guard_masks_are_lens_specific() {
+        use MaskBoundaryInterpolation::{Angle, ProjectedRadius};
+        let underwater = lens_profile(&CameraModel::X5, 114).unwrap();
+        assert_eq!(underwater.fallback.full_fov_degrees, 158.);
+        assert!(underwater.blend_angle_radians().is_none());
+        for (camera, id, fov, interpolation, knots) in [
+            (CameraModel::X4, 107, 190., Angle, [11, 7]),
+            (CameraModel::X4Air, 196, 195., Angle, [11, 7]),
+            (CameraModel::X5, 115, 195., ProjectedRadius, [4, 5]),
+            (CameraModel::X5, 156, 195., ProjectedRadius, [4, 5]),
+            (CameraModel::X6, 197, 190., Angle, [4, 5]),
+        ] {
+            let lens = lens_profile(&camera, id).unwrap();
+            assert_eq!(lens.fallback.full_fov_degrees, fov);
+            for (index, len) in knots.into_iter().enumerate() {
+                let mask = lens.mask_for_lens(index).unwrap();
+                assert_eq!(mask.provenance.source, ProfileSource::Studio612);
+                assert_eq!(
+                    mask.provenance.binary_sha256(),
+                    Some("80618a484882cbb12b813c5af4214d310006ecd3556a50e58177be70456f4635")
+                );
+                assert_eq!(mask.interpolation, interpolation);
+                assert_eq!(mask.lower_hemisphere_boundary.len(), len);
+            }
+            assert_eq!(lens.mask_for_lens(2), None);
+        }
     }
 
     #[test]

@@ -214,6 +214,38 @@ class ProbeTests(unittest.TestCase):
                     info.gyro_sample_count, 2
                 )  # Primary metadata, not a sum.
 
+    def test_optical_probe_reports_conflict_on_either_lens(self):
+        primary = self.root / "VID_20260101_120000_00_001.insv"
+        secondary = self.root / "VID_20260101_120000_10_001.insv"
+        bare = calibrated_metadata(split=True) + varint(68 << 3) + varint(0)
+        conflict = bare + varint(186 << 3) + varint(17)
+        for a, b in [(bare, conflict), (conflict, bare)]:
+            primary.write_bytes(synthetic_recording(metadata=a))
+            secondary.write_bytes(synthetic_recording(metadata=b))
+            optics = insta360_rs.probe(secondary).optics
+            self.assertIsNone(optics.detected)
+            self.assertIn("disagree", optics.ambiguity)
+
+    def test_companion_housing_uses_the_encoded_dive_profile(self):
+        primary = self.root / "VID_20260101_120000_00_001.insv"
+        secondary = self.root / "VID_20260101_120000_10_001.insv"
+        for underwater in (False, True):
+            metadata = calibrated_metadata(split=True, underwater=underwater)
+            primary.write_bytes(synthetic_recording(metadata=metadata))
+            companion = metadata + varint(186 << 3) + varint(21)
+            secondary.write_bytes(synthetic_recording(metadata=companion))
+            optics = insta360_rs.probe(primary).optics
+            if underwater:
+                self.assertEqual(
+                    optics.detected.housing, insta360_rs.Housing.INVISIBLE_DIVE_CASE
+                )
+                self.assertEqual(
+                    optics.detected.environment, insta360_rs.Environment.UNDERWATER
+                )
+            else:
+                self.assertIsNone(optics.detected)
+                self.assertIsNotNone(optics.ambiguity)
+
     def test_rejects_pairs_with_different_camera_or_duration(self):
         primary = self.root / "VID_20260101_120000_00_001.insv"
         secondary = self.root / "VID_20260101_120000_10_001.insv"

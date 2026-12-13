@@ -154,6 +154,6 @@ need release qualification.
 camera families, all three layouts, differing rational clocks and GOPs, nonzero
 origins, repeated seeks/cancellation, chapter boundaries, both files' audio
 payloads, and a 4,096-frame legacy stream. It checks SDR/HDR behavior and
-complete Legacy/AI image/video restoration, including GPU restoration when an
-adapter is required. These fixtures validate adapters and contracts; they do not
-qualify every physical camera, housing or hardware decoder.
+complete AI image/video restoration, including GPU restoration when an adapter
+is required. These fixtures validate adapters and contracts; they do not qualify
+every physical camera, housing or hardware decoder.

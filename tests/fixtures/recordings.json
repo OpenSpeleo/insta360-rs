@@ -66,6 +66,7 @@
           "mdat",
           "moov"
         ],
+        "codec_type": null,
         "first_frame_us": 2353962,
         "offset_versions": [
           1,
@@ -304,8 +305,8 @@
         }
       },
       "desktop": {
+        "ilog_lut_available": false,
         "first_frame": 300,
-        "restoration_profile": "legacy",
         "lens_patch_means": [
           [
             216,
@@ -432,6 +433,7 @@
           "moov",
           "inst"
         ],
+        "codec_type": "H265",
         "first_frame_us": 42848106,
         "offset_versions": [
           1,
@@ -652,6 +654,7 @@
           "record_ids": [4, 4]
         },
         "capture_values": {
+          "recommended_stitch": "Ai2",
           "dimension": [
             3840,
             3840
@@ -686,8 +689,8 @@
         ]
       },
       "desktop": {
+        "ilog_lut_available": true,
         "first_frame": 15,
-        "restoration_profile": "ai",
         "lens_patch_means": [
           [
             166,
@@ -794,6 +797,7 @@
           "moov",
           "inst"
         ],
+        "codec_type": "H265",
         "first_frame_us": 10314370,
         "offset_versions": [
           6
@@ -1014,6 +1018,10 @@
           "record_ids": [12, 4]
         },
         "capture_values": {
+          "recommended_stitch": "Ai2",
+          "main_video_bit_depth": "Bits10",
+          "optional_video_bit_depth": "Bits8",
+          "video_color_space": "Bt709",
           "dimension": [
             1920,
             1920
@@ -1062,8 +1070,8 @@
         ]
       },
       "desktop": {
+        "ilog_lut_available": true,
         "first_frame": 15,
-        "restoration_profile": "ai",
         "lens_patch_means": [
           [
             99,

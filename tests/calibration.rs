@@ -1,11 +1,12 @@
-use insta360_rs::{Environment, Housing, LensAccessory};
+use insta360_rs::{Environment, Housing, LensAccessory, MountingAccessory};
 
 use insta360_rs::calibration::{
-    CalibrationCandidate, EmbeddedProfilePayload, LensProjectionModel, OffsetSource,
-    ParsedEmbeddedProfile,
+    metashape::fit_metashape, CalibrationCandidate, EmbeddedProfilePayload, LensProjectionModel,
+    OffsetSource, ParsedEmbeddedProfile,
 };
 use insta360_rs::container::{
-    EmbeddedOffset, EmbeddedProfile, GuardDetectedType, InsvMetadata, OffsetState,
+    EmbeddedOffset, EmbeddedProfile, GuardDetectedType, InsvMetadata, LensAccessoryType,
+    OffsetState,
 };
 use insta360_rs::{CalibrationPolicy, CalibrationResolver, CameraModel, Error, OpticalSelection};
 
@@ -912,4 +913,295 @@ fn optical_configuration_serialization_and_concurrent_resolution_stress() {
             });
         }
     });
+}
+
+#[test]
+fn x5_bare_underwater_is_inspectable_but_cannot_cover_a_panorama() {
+    let resolver = CalibrationResolver::default();
+    let mut metadata = InsvMetadata {
+        camera_name: Some("A3".into()),
+        offsets: vec![offset(6, false, v6_offset(55.0, 114))],
+        ..InsvMetadata::default()
+    };
+    let inspection = resolver.inspect_metadata_optics(&metadata, OffsetSource::Current);
+    assert_eq!(inspection.encoded_lens_id, Some(114));
+    assert_eq!(
+        inspection.detected,
+        Some(OpticalSelection::new(
+            Housing::None,
+            Environment::Underwater
+        ))
+    );
+    for angle in [None, Some(190)] {
+        metadata.blend_angle = angle;
+        let error = resolver
+            .resolve_metadata(
+                &metadata,
+                &OpticalSelection::default(),
+                OffsetSource::Current,
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("158 degrees"));
+    }
+}
+
+#[test]
+fn unverified_offset_states_report_ambiguity_and_preserve_explicit_override() {
+    for state in [
+        OffsetState::FilterJoystick,
+        OffsetState::G01Protect,
+        OffsetState::Other(99),
+    ] {
+        let metadata = InsvMetadata {
+            camera_name: Some("C9".into()),
+            offsets: vec![offset(6, false, v6_offset(55.0, 193))],
+            offset_state: Some(state),
+            ..InsvMetadata::default()
+        };
+        let resolver = CalibrationResolver::default();
+        let inspection = resolver.inspect_metadata_optics(&metadata, OffsetSource::Current);
+        assert_eq!(inspection.encoded_lens_id, Some(193));
+        assert!(inspection
+            .ambiguity
+            .unwrap()
+            .contains(&state.raw_value().to_string()));
+        assert!(resolver
+            .resolve_metadata(
+                &metadata,
+                &OpticalSelection::default(),
+                OffsetSource::Current
+            )
+            .is_err());
+        let selection = OpticalSelection {
+            mounting_accessory: MountingAccessory::Auto,
+            ..OpticalSelection::new(Housing::None, Environment::Air)
+        };
+        let calibration = resolver
+            .resolve_metadata(&metadata, &selection, OffsetSource::Current)
+            .unwrap();
+        assert_eq!(calibration.lenses[0].lens_type, 193);
+        let report = calibration.optical_resolution.unwrap();
+        assert_eq!(report.requested, selection);
+        assert_eq!(report.detected, OpticalSelection::default());
+        assert_eq!(
+            report.effective,
+            OpticalSelection::new(Housing::None, Environment::Air)
+        );
+        for invalid in [
+            OpticalSelection {
+                lens_accessory: LensAccessory::Auto,
+                ..selection
+            },
+            OpticalSelection {
+                mounting_accessory: MountingAccessory::DiveBuddy,
+                ..selection
+            },
+        ] {
+            assert!(resolver
+                .resolve_metadata(&metadata, &invalid, OffsetSource::Current)
+                .is_err());
+        }
+    }
+}
+
+#[test]
+fn known_incompatible_lens_accessories_require_explicit_correction() {
+    let resolver = CalibrationResolver::default();
+    let mut metadata = InsvMetadata {
+        camera_name: Some("Insta360 X5".into()),
+        offsets: vec![offset(6, false, v6_offset(55.0, 113))],
+        ..InsvMetadata::default()
+    };
+    let auto = OpticalSelection::default();
+    let explicit = OpticalSelection {
+        mounting_accessory: MountingAccessory::Auto,
+        ..OpticalSelection::new(Housing::None, Environment::Air)
+    };
+    for state in [None, Some(OffsetState::Common)] {
+        metadata.offset_state = state;
+        for accessory in [
+            LensAccessoryType::DivingHousing,
+            LensAccessoryType::WideAngleNd16,
+            LensAccessoryType::UvFilterNd32,
+            LensAccessoryType::WideAngle180,
+            LensAccessoryType::NdFilter,
+        ] {
+            metadata.lens_accessory_type = Some(accessory);
+            assert!(resolver
+                .inspect_metadata_optics(&metadata, OffsetSource::Current)
+                .ambiguity
+                .is_some());
+            assert!(matches!(
+                resolver.resolve_metadata(&metadata, &auto, OffsetSource::Current),
+                Err(Error::MissingCalibration(_))
+            ));
+            assert_eq!(
+                resolver
+                    .resolve_metadata(&metadata, &explicit, OffsetSource::Current)
+                    .unwrap()
+                    .lenses[0]
+                    .lens_type,
+                113
+            );
+        }
+        for accessory in [
+            None,
+            Some(LensAccessoryType::Standard),
+            Some(LensAccessoryType::Other(500)),
+        ] {
+            metadata.lens_accessory_type = accessory;
+            assert_eq!(
+                resolver
+                    .resolve_metadata(&metadata, &auto, OffsetSource::Current)
+                    .unwrap()
+                    .lenses[0]
+                    .lens_type,
+                113
+            );
+        }
+    }
+    for (state, accessory, expected) in [
+        (
+            OffsetState::DiveCase2023Underwater,
+            LensAccessoryType::DivingHousing,
+            117,
+        ),
+        (OffsetState::Nd32, LensAccessoryType::NdFilter, 115),
+        (OffsetState::Nd32, LensAccessoryType::Nd32, 115),
+    ] {
+        metadata.offset_state = Some(state);
+        metadata.lens_accessory_type = Some(accessory);
+        assert_eq!(
+            resolver
+                .resolve_metadata(&metadata, &auto, OffsetSource::Current)
+                .unwrap()
+                .lenses[0]
+                .lens_type,
+            expected
+        );
+    }
+}
+
+#[test]
+fn encoded_housing_supplies_the_missing_medium_for_a_generic_housing_declaration() {
+    let resolver = CalibrationResolver::default();
+    for (lens, housing, environment) in [
+        (117, Housing::InvisibleDiveCase, Environment::Underwater),
+        (118, Housing::InvisibleDiveCase, Environment::Air),
+        (119, Housing::DiveCasePro, Environment::Underwater),
+        (120, Housing::DiveCasePro, Environment::Air),
+    ] {
+        let mut metadata = InsvMetadata {
+            camera_name: Some("Insta360 X5".into()),
+            offsets: vec![offset(6, false, v6_offset(55., lens))],
+            lens_accessory_type: Some(LensAccessoryType::DivingHousing),
+            ..InsvMetadata::default()
+        };
+        let expected = OpticalSelection::new(housing, environment);
+        let probe = resolver.inspect_metadata_optics(&metadata, OffsetSource::Current);
+        assert_eq!(probe.detected, Some(expected));
+        let calibration = resolver
+            .resolve_metadata(
+                &metadata,
+                &OpticalSelection::default(),
+                OffsetSource::Current,
+            )
+            .unwrap();
+        assert_eq!(calibration.lenses[0].lens_type, lens);
+        assert_eq!(calibration.optical_resolution.unwrap().effective, expected);
+        metadata.offset_state = Some(OffsetState::Common);
+        assert!(resolver
+            .resolve_metadata(
+                &metadata,
+                &OpticalSelection::default(),
+                OffsetSource::Current
+            )
+            .is_err());
+    }
+}
+
+#[test]
+fn sphere_guard_does_not_inherit_one_r_calibration() {
+    let metadata = InsvMetadata {
+        camera_name: Some("Insta360 Sphere".into()),
+        offsets: vec![offset(6, false, v6_offset(55., 59))],
+        ..InsvMetadata::default()
+    };
+    let reference = insta360_rs::profile::inspection_camera(&metadata).unwrap();
+    assert_eq!(reference.canonical_name, "Insta360 Sphere");
+    let resolver = CalibrationResolver::default();
+    let inspection = resolver.inspect_metadata_optics(&metadata, OffsetSource::Current);
+    assert_eq!(inspection.encoded_lens_id, Some(59));
+    assert!(inspection.ambiguity.is_some());
+    assert!(inspection.detected.is_none());
+    assert!(matches!(
+        resolver.resolve_metadata(
+            &metadata,
+            &OpticalSelection::default(),
+            OffsetSource::Current
+        ),
+        Err(Error::UnsupportedCamera(_))
+    ));
+}
+
+#[test]
+fn stale_x5_projection_fallbacks_remain_inspectable_without_rendering() {
+    let current = CalibrationResolver::default()
+        .resolve_embedded_offset(
+            &offset(6, false, v6_offset(55., 115)),
+            &OpticalSelection::with_lens_accessory(LensAccessory::ProtectorS),
+        )
+        .unwrap();
+    current.validate_for_stitching().unwrap();
+    for (id, fov, blend) in [(114, 190., 186.), (115, 194., 190.)] {
+        let mut json = serde_json::to_value(&current).unwrap();
+        for lens in json["lenses"].as_array_mut().unwrap() {
+            lens["lens_type"] = id.into();
+        }
+        for geometry in json["lens_geometry"].as_array_mut().unwrap() {
+            geometry["full_fov_degrees"] = fov.into();
+            geometry["blend_angle_degrees"] = blend.into();
+        }
+        let restored: insta360_rs::ResolvedCalibration = serde_json::from_value(json).unwrap();
+        restored.validate().unwrap();
+        assert!(restored
+            .validate_for_stitching()
+            .unwrap_err()
+            .to_string()
+            .contains("obsolete X5 geometry"));
+        assert!(fit_metashape(&restored, 0, 100, 100)
+            .unwrap_err()
+            .to_string()
+            .contains("obsolete X5 geometry"));
+    }
+}
+
+#[test]
+fn only_identifiable_stale_x4_conversions_require_the_factory_offset_again() {
+    let selection = OpticalSelection::with_lens_accessory(LensAccessory::ProtectorA);
+    for source in [71, 107] {
+        let metadata = InsvMetadata {
+            camera_name: Some("Insta360 X4".into()),
+            offsets: vec![offset(6, false, v6_offset(55., source))],
+            ..InsvMetadata::default()
+        };
+        let calibration = CalibrationResolver::default()
+            .resolve_metadata(&metadata, &selection, OffsetSource::Current)
+            .unwrap();
+        assert_eq!(calibration.lenses[0].lens_type, 107);
+        let mut restored: insta360_rs::ResolvedCalibration =
+            serde_json::from_str(&serde_json::to_string(&calibration).unwrap()).unwrap();
+        restored.validate_for_stitching().unwrap();
+        fit_metashape(&restored, 0, 100, 100).unwrap();
+        if source == 71 {
+            restored.lenses[1].distortion_coefficients[4] = 0.01;
+            restored.validate().unwrap();
+            for error in [
+                restored.validate_for_stitching().unwrap_err(),
+                fit_metashape(&restored, 1, 100, 100).unwrap_err(),
+            ] {
+                assert!(error.to_string().contains("obsolete X4 guard conversion"));
+            }
+        }
+    }
 }

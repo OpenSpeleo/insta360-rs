@@ -472,9 +472,10 @@ mod tests {
     }
 
     #[test]
-    fn loads_all_three_bundled_cube_luts_and_checks_kind() {
+    fn loads_all_bundled_cube_luts_and_checks_kind() {
         for (id, size) in [
             ("studio-i-log-x5-rec709", 65),
+            ("studio-i-log-x6-rec709", 65),
             ("studio-i-log-ace-pro-2-rec709", 33),
             ("studio-i-log-luna-rec709", 33),
         ] {
@@ -513,5 +514,20 @@ mod tests {
         // Independently weighted original grid values for this byte input are
         // (0.113312757, 0.293183615, 0.440498926), rounded after scaling by 255.
         assert_eq!(pixel, [29, 75, 112]);
+    }
+
+    #[test]
+    fn bundled_x6_changes_pixels_and_matches_independent_grid_reference() {
+        let lut = CubeLut::load_bundled("studio-i-log-x6-rec709").unwrap();
+        // Weight the original X6 rows at (24/25,28/29,32/33) by
+        // (3,3,1,1,9,9,3,3)/32 in red-fastest order.
+        assert_close(
+            lut.sample([24.5 / 64.0, 28.25 / 64.0, 32.75 / 64.0]),
+            [0.188_362_03, 0.419_882_92, 0.583_306_1],
+        );
+        let mut pixel = [96, 112, 128];
+        lut.apply_rgb8(&mut pixel).unwrap();
+        // Independent interpolation gives (0.171782308, 0.418651720, 0.559072409).
+        assert_eq!(pixel, [44, 107, 143]);
     }
 }

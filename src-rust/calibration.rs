@@ -13,13 +13,13 @@ use std::f64::consts::PI;
 use serde::{Deserialize, Serialize};
 
 use crate::container::{
-    EmbeddedOffset, EmbeddedProfile, GuardDetectedType, InsvMetadata, OffsetState,
+    EmbeddedOffset, EmbeddedProfile, GuardDetectedType, InsvMetadata, LensAccessoryType,
+    OffsetState,
 };
 use crate::motion::Orientation;
 use crate::optics::{merge_selection, OpticalEvidence, OpticalProfile, OpticalResolution};
 use crate::profile::{
-    camera_profile_for_name, camera_profiles, lens_profile, lens_profiles_for_id, CameraProfile,
-    LensProfile,
+    camera_profile_for_name, camera_profiles, lens_profiles_for_id, CameraProfile, LensProfile,
 };
 use crate::types::{CalibrationPolicy, CameraModel, OpticalSelection, ProjectionGeneration};
 use crate::{Error, Result};
@@ -29,12 +29,6 @@ const MAX_OFFSET_BYTES: usize = 64 * 1024;
 const MAX_LENSES: usize = 8;
 const MAX_PROFILE_BYTES: usize = 4 * 1024;
 const PROFILE_COEFFICIENT_COUNT: usize = 6;
-
-// X5/A3 lens identifiers recovered from INSLensOffset.h and the INSCoreMedia
-// symbols. Only identifiers whose optical setup is unambiguous are mapped.
-const X5_BARE_LENS_TYPE: u32 = 113;
-const X5_DIVING_WATER_LENS_TYPE: u32 = 117;
-const X5_DIVING_AIR_LENS_TYPE: u32 = 118;
 
 /// Selects one of the two copies of an offset stored by Insta360 firmware.
 ///
@@ -134,10 +128,7 @@ pub struct ParsedLens {
     /// Complete native coefficient vector: 0/4/5/13 values for V1/V2/V3/V6.
     pub distortion_coefficients: Vec<f64>,
     /// Prepared radian-domain projection for V1/V2, preserving the native
-    /// coefficient vector and recorded radius. Older serialized records may
-    /// omit this field; call [`Self::refresh_polynomial_projection`] before
-    /// stitching them or after editing native polynomial parameters.
-    #[serde(default)]
+    /// coefficient vector and recorded radius. Refresh after editing lens parameters.
     pub polynomial_projection: Option<NormalizedPolynomialProjection>,
     /// The three Euler fields exactly as encoded by the offset.
     pub euler_degrees: [f64; 3],
@@ -346,6 +337,24 @@ impl ResolvedCalibration {
     /// V1/V2 require prepared normalization consistent with their native fields.
     pub fn validate_for_stitching(&self) -> Result<()> {
         self.validate()?;
+        // Only a converted X4 plastic guard has this fixed radial model.
+        // A factory-encoded 107 carries independent per-unit coefficients.
+        if self.optical_resolution.as_ref().is_some_and(|resolution| {
+            resolution.source_lens_id == 71 && resolution.target_lens_id == 107
+        }) {
+            let (_, _, radial) =
+                housing_conversion::fixed_target(107).expect("registered X4 model");
+            if self.lenses.iter().any(|lens| {
+                lens.distortion_coefficients.get(..5).is_none_or(|terms| {
+                    terms.iter().zip(radial).any(|(a, b)| (a - b).abs() > 1e-12)
+                })
+            }) {
+                return Err(Error::MissingCalibration(
+                    "obsolete X4 guard conversion. Resolve calibration from the original recording"
+                        .into(),
+                ));
+            }
+        }
         for (index, lens) in self.lenses.iter().enumerate() {
             if lens.lens_type != 0 {
                 if matches!(
@@ -360,7 +369,18 @@ impl ResolvedCalibration {
                     polynomial::normalized(lens)?;
                     return Err(Error::MissingCalibration("V1/V2 stitching requires prepared polynomial projection parameters; refresh the native lens normalization first".into()));
                 }
-                self.geometry_for_lens(index)?;
+                let geometry = self.geometry_for_lens(index)?;
+                // Earlier serialized X5 calibrations could bypass the new
+                // projection lookup. Keep the old sidecar readable, but do
+                // not let a stored blend angle supply missing lens coverage.
+                if lens.lens_type == 114
+                    || (lens.lens_type == 115 && geometry.full_fov_degrees == 194.0)
+                {
+                    return Err(Error::MissingCalibration(format!(
+                        "obsolete X5 geometry for lens {}. Resolve calibration from the original recording",
+                        lens.lens_type
+                    )));
+                }
             }
         }
         Ok(())
@@ -416,28 +436,29 @@ impl CalibrationResolver {
             (calibration.lenses[0].lens_type == calibration.lenses[1].lens_type)
                 .then_some(calibration.lenses[0].lens_type)
         });
-        let (selection, evidence) = if metadata.offset_state.is_some() {
-            (
-                resolve_recorded_optical_setup(metadata, &OpticalProfile::StrictAuto),
-                OpticalEvidence::RecordedState,
-            )
-        } else {
-            let selection = parsed.and_then(|calibration| {
-                let camera = metadata
-                    .camera_name
-                    .as_deref()
-                    .and_then(camera_profile_for_name)
-                    .or_else(|| infer_camera_profile(&calibration));
-                encoded_lens_id
-                    .and_then(|id| resolved_optical_profile(camera, id))
-                    .ok_or_else(|| {
-                        Error::MissingCalibration(
-                            "encoded lens IDs do not establish an unambiguous optical selection"
-                                .into(),
-                        )
-                    })
-            });
-            (selection, OpticalEvidence::EncodedLens)
+        let encoded = parsed.and_then(|calibration| {
+            // Never identify an unregistered camera from a shared
+            // lens ID, e.g. Sphere guard 59 also occurs on ONE R/RS.
+            let camera = match metadata.camera_name.as_deref() {
+                Some(name) => Some(
+                    camera_profile_for_name(name)
+                        .ok_or_else(|| Error::UnsupportedCamera(name.to_owned()))?,
+                ),
+                None => infer_camera_profile(&calibration),
+            };
+            encoded_lens_id
+                .and_then(|id| resolved_optical_profile(camera, id))
+                .filter(|selection| *selection != OpticalProfile::UnspecifiedAccessory)
+                .ok_or_else(|| {
+                    Error::MissingCalibration(
+                        "encoded lens IDs do not establish an unambiguous optical selection".into(),
+                    )
+                })
+        });
+        let (selection, evidence) = match recorded_optics(metadata, encoded.as_ref().ok().copied())
+        {
+            Some(recorded) => (recorded, OpticalEvidence::RecordedState),
+            None => (encoded, OpticalEvidence::EncodedLens),
         };
         match selection {
             Ok(profile) => OpticalInspection {
@@ -459,7 +480,7 @@ impl CalibrationResolver {
     ///
     /// `source` is strict: selecting [`OffsetSource::Current`] never falls back
     /// to an original record, and selecting [`OffsetSource::Original`] never
-    /// falls back to a current record. Supported V6 X5 optical conversions use
+    /// falls back to a current record. Supported V6 optical conversions use
     /// registered source/target lens curves and retain the per-unit measured
     /// calibration; named metadata profiles do not override these curves.
     pub fn resolve_metadata(
@@ -496,11 +517,7 @@ impl CalibrationResolver {
         let crop_applied = normalize_sensor_crop(&mut calibration, metadata.crop_window.as_ref())?;
         let (resolved_setup, mut optical_resolution) =
             resolve_optical_selection(Some(metadata), *optical_selection, camera, &calibration)?;
-        if camera.is_some_and(|profile| profile.camera == CameraModel::X5) {
-            apply_x5_setup(&mut calibration, &resolved_setup)?;
-        } else {
-            apply_registered_setup(&mut calibration, camera, &resolved_setup)?;
-        }
+        apply_registered_setup(&mut calibration, camera, &resolved_setup)?;
         optical_resolution.sensor_crop_applied = crop_applied;
         optical_resolution.target_lens_id = calibration.lenses[0].lens_type;
         calibration.optical_resolution = Some(optical_resolution);
@@ -531,11 +548,7 @@ impl CalibrationResolver {
         let camera = infer_camera_profile(&calibration);
         let (optical_setup, mut resolution) =
             resolve_optical_selection(None, *optical_selection, camera, &calibration)?;
-        if camera.is_some_and(|profile| profile.camera == CameraModel::X5) {
-            apply_x5_setup(&mut calibration, &optical_setup)?;
-        } else {
-            apply_registered_setup(&mut calibration, camera, &optical_setup)?;
-        }
+        apply_registered_setup(&mut calibration, camera, &optical_setup)?;
         resolution.target_lens_id = calibration.lenses[0].lens_type;
         calibration.optical_resolution = Some(resolution);
         calibration.camera_model = camera.map(|profile| profile.camera.clone());
@@ -713,9 +726,7 @@ fn resolve_optical_selection(
     calibration: &ResolvedCalibration,
 ) -> Result<(OpticalProfile, OpticalResolution)> {
     let encoded = resolved_optical_profile(camera, calibration.lenses[0].lens_type);
-    let recorded = metadata
-        .filter(|metadata| metadata.offset_state.is_some())
-        .map(|metadata| resolve_recorded_optical_setup(metadata, &OpticalProfile::StrictAuto));
+    let recorded = metadata.and_then(|metadata| recorded_optics(metadata, encoded));
     let evidence = if recorded.is_some() {
         OpticalEvidence::RecordedState
     } else {
@@ -730,7 +741,13 @@ fn resolve_optical_selection(
         Some(Err(error)) => return Err(error),
         None => encoded.map(OpticalProfile::selection).unwrap_or_default(),
     };
-    let effective = merge_selection(requested, detected)?;
+    // An explicit optical correction does not imply an extra mount. Keep the
+    // actual request and inconclusive detection intact in the resolution report.
+    let mut defaults = detected;
+    if fully_explicit && defaults.mounting_accessory == crate::MountingAccessory::Auto {
+        defaults.mounting_accessory = crate::MountingAccessory::None;
+    }
+    let effective = merge_selection(requested, defaults)?;
     let profile = OpticalProfile::from_selection(effective)?;
     Ok((
         profile,
@@ -746,18 +763,102 @@ fn resolve_optical_selection(
     ))
 }
 
-fn resolve_recorded_optical_setup(
+fn recorded_optics(
     metadata: &InsvMetadata,
-    requested: &OpticalProfile,
-) -> Result<OpticalProfile> {
-    if !matches!(requested, OpticalProfile::StrictAuto) {
-        return Ok(*requested);
-    }
-
-    let Some(state) = metadata.offset_state else {
-        return Ok(OpticalProfile::StrictAuto);
+    encoded: Option<OpticalProfile>,
+) -> Option<Result<OpticalProfile>> {
+    let primary = declared_optics(
+        metadata.offset_state,
+        metadata.guard_detected_type,
+        metadata.lens_accessory_type,
+    );
+    let secondary = metadata.companion.as_ref().and_then(|other| {
+        declared_optics(
+            other.offset_state,
+            other.guard_detected_type,
+            other.lens_accessory_type,
+        )
+    });
+    let recorded = match (primary, secondary) {
+        (Some(Err(error)), _) | (_, Some(Err(error))) => return Some(Err(error)),
+        (Some(Ok(a)), Some(Ok(b))) if a != b => {
+            return Some(Err(Error::MissingCalibration(
+                "simultaneous lens files declare conflicting optical setups".into(),
+            )))
+        }
+        (Some(Ok(profile)), _) | (_, Some(Ok(profile))) => Some(profile),
+        (None, None) => None,
     };
-    match state {
+    // A generic accessory constrains the setup without specifying its medium
+    // or filter strength. Only an independent, unambiguous profile can supply it.
+    let profile = recorded.or(encoded);
+    for accessory in [
+        metadata.lens_accessory_type,
+        metadata
+            .companion
+            .as_ref()
+            .and_then(|other| other.lens_accessory_type),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let compatible = match accessory {
+            LensAccessoryType::DivingHousing => profile.is_some_and(|profile| {
+                matches!(
+                    profile.selection().housing,
+                    crate::Housing::DiveCase
+                        | crate::Housing::DiveCasePro
+                        | crate::Housing::InvisibleDiveCase
+                        | crate::Housing::SphericalDiveCase
+                )
+            }),
+            LensAccessoryType::NdFilter => profile.is_some_and(OpticalProfile::is_nd),
+            _ => true,
+        };
+        if !compatible {
+            return Some(Err(Error::MissingCalibration(format!(
+                "recorded lens accessory {} has no matching panoramic calibration",
+                accessory.raw_value()
+            ))));
+        }
+    }
+    recorded.map(Ok)
+}
+
+// Tag 68 owns the offset choice. A standalone ND in tag 186 can establish
+// strength in its absence. Combined lenses have separate, unqualified IDs.
+fn declared_optics(
+    state: Option<OffsetState>,
+    guard: Option<GuardDetectedType>,
+    accessory: Option<LensAccessoryType>,
+) -> Option<Result<OpticalProfile>> {
+    use LensAccessoryType as Accessory;
+    let filter = match accessory {
+        Some(Accessory::Nd16) => Some(OpticalProfile::Nd16),
+        Some(Accessory::Nd32) => Some(OpticalProfile::Nd32),
+        Some(Accessory::Nd64) => Some(OpticalProfile::Nd64),
+        None
+        | Some(
+            Accessory::Unknown
+            | Accessory::DivingHousing
+            | Accessory::NdFilter
+            | Accessory::Standard
+            | Accessory::BlackMistFilter
+            | Accessory::StarFilter
+            | Accessory::UvFilter
+            | Accessory::Other(_),
+        ) => None,
+        Some(value) => {
+            return Some(Err(Error::MissingCalibration(format!(
+                "recorded lens accessory {} has no matching panoramic calibration",
+                value.raw_value()
+            ))))
+        }
+    };
+    let Some(state) = state else {
+        return filter.map(Ok);
+    };
+    let optical = match state {
         OffsetState::Common => Ok(OpticalProfile::BareAir),
         OffsetState::SphereProtector => Ok(OpticalProfile::AdhesiveSphereLensGuard),
         OffsetState::DiveCaseUnderwater => Ok(OpticalProfile::DiveCaseUnderwater),
@@ -765,16 +866,25 @@ fn resolve_recorded_optical_setup(
         OffsetState::DiveCaseProUnderwater => Ok(OpticalProfile::DiveCaseProUnderwater),
         OffsetState::X4PlasticLensGuard => Ok(OpticalProfile::ProtectorA),
         OffsetState::X4GlassLensGuard => Ok(OpticalProfile::ProtectorS),
-        OffsetState::Automatic => resolve_detected_guard(metadata.guard_detected_type),
+        OffsetState::Automatic => resolve_detected_guard(guard),
         OffsetState::Nd16 => Ok(OpticalProfile::Nd16),
         OffsetState::Nd32 => Ok(OpticalProfile::Nd32),
         OffsetState::Nd64 => Ok(OpticalProfile::Nd64),
         OffsetState::DiveCaseProAboveWater => Ok(OpticalProfile::DiveCaseProAir),
         OffsetState::Nd128 => Ok(OpticalProfile::Nd128),
-        OffsetState::Other(value) => Err(Error::MissingCalibration(format!(
-            "recorded offset state {value} is not supported by this crate"
+        unsupported => Err(Error::MissingCalibration(format!(
+            "recorded offset state {} is not supported by this crate",
+            unsupported.raw_value()
         ))),
+    };
+    if let (Ok(profile), Some(filter)) = (&optical, filter) {
+        if *profile != filter {
+            return Some(Err(Error::MissingCalibration(
+                "recorded offset state and lens filter disagree".into(),
+            )));
+        }
     }
+    Some(optical)
 }
 
 fn resolve_detected_guard(detected: Option<GuardDetectedType>) -> Result<OpticalProfile> {
@@ -903,7 +1013,7 @@ pub(crate) fn parse_offset(
     }
     if lens_count != 2 {
         return Err(Error::MissingCalibration(format!(
-            "X5 stitching requires two lenses, found {lens_count}"
+            "panorama stitching requires two lenses, found {lens_count}"
         )));
     }
 
@@ -1142,7 +1252,7 @@ fn make_lens(
 }
 
 fn apply_dual_lens_back_rotation(lens: &mut ParsedLens) -> Result<()> {
-    // X5's second physical lens faces the opposite body direction. The offset
+    // The second panoramic lens faces the opposite body direction. The offset
     // Euler values are per-module corrections and remain close for both lens
     // records; the dual-lens arrangement supplies the half-turn separately.
     let back = Orientation::from_axis_angle([0.0, 1.0, 0.0], PI)?;
@@ -1243,8 +1353,16 @@ fn apply_registered_setup(
         ))
     })?;
 
-    if matches!(requested, OpticalProfile::StrictAuto) || *requested == profile.optical_profile {
-        calibration.profile_name = profile.optical_profile.profile_name().map(str::to_owned);
+    if profile.fallback.full_fov_degrees < 180.0 {
+        return Err(Error::MissingCalibration(format!(
+            "lens type {first_type} has only {} degrees of coverage per lens, insufficient for a 360-degree panorama",
+            profile.fallback.full_fov_degrees
+        )));
+    }
+    // Match encoded aliases before attempting a conversion. Studio uses the
+    // same selector for multiple accessory names and ND strengths.
+    if *requested == profile.optical_profile || requested.accepts_accessory_lens(first_type) {
+        calibration.profile_name = requested.profile_name().map(str::to_owned);
         return Ok(());
     }
 
@@ -1292,173 +1410,6 @@ fn populate_render_geometry(
             blend_angle_degrees: recorded_blend_angle.or(profile.fallback.blend_angle_degrees).ok_or_else(|| Error::MissingCalibration(format!("lens type {} requires recorded blend-angle tag128; no verified native default is available", lens.lens_type)))?,
             blend_angle_recorded: recorded_blend_angle.is_some(),
         });
-    }
-    Ok(())
-}
-
-fn apply_x5_setup(calibration: &mut ResolvedCalibration, requested: &OpticalProfile) -> Result<()> {
-    let first_type = calibration.lenses[0].lens_type;
-    let second_type = calibration.lenses[1].lens_type;
-    if first_type != second_type {
-        return Err(Error::MissingCalibration(format!(
-            "X5 lens records disagree on lens type ({first_type} and {second_type})"
-        )));
-    }
-
-    let encoded_setup = x5_setup_for_lens_type(first_type);
-    if matches!(requested, OpticalProfile::StrictAuto) {
-        let setup = encoded_setup.ok_or_else(|| {
-            Error::MissingCalibration(format!(
-                "X5 lens type {first_type} has no evidence-backed optical-setup mapping"
-            ))
-        })?;
-        calibration.profile_name = setup.profile_name().map(str::to_owned);
-        return Ok(());
-    }
-
-    if encoded_setup.as_ref() == Some(requested) {
-        calibration.profile_name = requested.profile_name().map(str::to_owned);
-        return Ok(());
-    }
-
-    let requested_name = requested.profile_name().unwrap_or("unknown");
-    let encoded_name = encoded_setup
-        .as_ref()
-        .and_then(OpticalProfile::profile_name)
-        .unwrap_or("an unmapped setup");
-    if calibration.offset_version != 6
-        || calibration
-            .lenses
-            .iter()
-            .any(|lens| lens.model != LensProjectionModel::OmniRadtanPro)
-    {
-        return Err(Error::MissingCalibration(format!(
-            "selected {} V{} offset encodes X5 lens type {first_type} ({encoded_name}), not {requested_name}; portable optical-profile conversion requires a V6 offset",
-            calibration.offset_source.label(),
-            calibration.offset_version,
-        )));
-    }
-
-    let source_fov = x5_fov_for_lens_type(first_type).ok_or_else(|| {
-        Error::MissingCalibration(format!(
-            "X5 lens type {first_type} has no evidence-backed field of view for profile conversion"
-        ))
-    })?;
-    let (target_type, target_fov) = x5_conversion_target(requested).ok_or_else(|| {
-        Error::MissingCalibration(format!(
-            "portable X5 V6 conversion to {requested_name} is not evidence-backed"
-        ))
-    })?;
-    // Native conversion selects physical curves by lens ID for standard and
-    // Pro housings. Embedded names are descriptors, not conversion overrides:
-    // a standard X5 recording can carry an InvisibleDiveWater curve that moves
-    // the projected rim outward by tens of pixels. Studio 5.9.10's target fit
-    // 0x101838264 calls getCoeff at 0x101166e24; ID117 dispatches to
-    // 0x101167a3c. Keep this selection separate from each unit's measured
-    // source focal/radial scale, principal point and residual distortion.
-    let curve = |id| -> Result<[f64; PROFILE_COEFFICIENT_COUNT]> {
-        let curve = crate::profile::physical_curve(id).ok_or_else(|| {
-            Error::MissingCalibration(format!("lens {id} has no verified physical curve"))
-        })?;
-        let mut coefficients = [0.0; PROFILE_COEFFICIENT_COUNT];
-        coefficients[..5].copy_from_slice(&curve.coefficients);
-        Ok(coefficients)
-    };
-    let source_profile = curve(first_type)?;
-    let target_profile = curve(target_type)?;
-
-    convert_x5_v6_profile(
-        calibration,
-        target_type,
-        source_fov,
-        target_fov,
-        source_profile,
-        target_profile,
-    )?;
-    calibration.profile_name = Some(requested_name.to_owned());
-    calibration.raw_offset = encode_v6_offset(calibration);
-    calibration.validate()
-}
-
-fn x5_conversion_target(setup: &OpticalProfile) -> Option<(u32, f64)> {
-    let lens_type = match setup {
-        OpticalProfile::BareAir => X5_BARE_LENS_TYPE,
-        OpticalProfile::InvisibleDiveCaseUnderwater => X5_DIVING_WATER_LENS_TYPE,
-        OpticalProfile::InvisibleDiveCaseAir => X5_DIVING_AIR_LENS_TYPE,
-        OpticalProfile::DiveCaseProUnderwater => 119,
-        OpticalProfile::DiveCaseProAir => 120,
-        _ => return None,
-    };
-    let fov = lens_profile(&CameraModel::X5, lens_type)?
-        .fallback
-        .full_fov_degrees;
-    Some((lens_type, fov))
-}
-
-fn x5_fov_for_lens_type(lens_type: u32) -> Option<f64> {
-    lens_profile(&CameraModel::X5, lens_type).map(|profile| profile.fallback.full_fov_degrees)
-}
-
-fn convert_x5_v6_profile(
-    calibration: &mut ResolvedCalibration,
-    target_lens_type: u32,
-    source_fov_degrees: f64,
-    target_fov_degrees: f64,
-    source_profile: [f64; PROFILE_COEFFICIENT_COUNT],
-    target_profile: [f64; PROFILE_COEFFICIENT_COUNT],
-) -> Result<()> {
-    // INSCoreMedia's arm64 implementation provides the otherwise unpublished
-    // portable conversion in these symbols:
-    //
-    // * ins::OffsetConvert::getPhysical2PixelScale
-    // * ins::OffsetConvert::getV6DistortAndFocalFromLens
-    // * ins::OffsetConvert::converOffsetNormal
-    //
-    // It samples angles every 0.1 degree. The target curve is least-squares
-    // fitted to [u, u^3, u^5, u^7, u^9], where
-    // u=sin(theta)/(cos(theta)+xi). The original curve and V6 radial model
-    // establish pixels per physical-radius unit. Selectors54..57 map117..120
-    // through table0x529e4d8 into the V6 branch0x1e2e0b4. Its target fit
-    // uses the first lens xi once at0x1e2e18c..1a8, then stores that xi for
-    // both lenses at0x1e2e34c..358. Each source scale still uses its own xi.
-    // Tangential/thin-prism slots5..12, principal points and extrinsics survive.
-    let target_xi = calibration.lenses[0]
-        .xi
-        .ok_or_else(|| Error::MissingCalibration("X5 V6 profile conversion requires xi".into()))?;
-    let (target_physical_focal, target_radial) =
-        fit_v6_radial_profile(target_xi, target_profile, target_fov_degrees)?;
-    for lens in &mut calibration.lenses {
-        let xi = lens.xi.ok_or_else(|| {
-            Error::MissingCalibration("X5 V6 profile conversion requires xi".into())
-        })?;
-        if lens.distortion_coefficients.len() != 13 {
-            return Err(Error::MissingCalibration(
-                "X5 V6 profile conversion requires thirteen distortion coefficients".into(),
-            ));
-        }
-        let source_focal = (lens.fx * lens.fy).sqrt();
-        let scale = physical_to_pixel_scale(
-            xi,
-            source_focal,
-            &lens.distortion_coefficients[..5],
-            source_profile,
-            source_fov_degrees,
-        )?;
-        let target_pixel_focal = scale * target_physical_focal;
-        if !target_pixel_focal.is_finite() || target_pixel_focal <= 0.0 {
-            return Err(Error::MissingCalibration(
-                "converted X5 V6 focal length is not positive and finite".into(),
-            ));
-        }
-
-        lens.xi = Some(target_xi);
-        lens.fx = target_pixel_focal;
-        lens.fy = target_pixel_focal;
-        lens.distortion_coefficients[..5].copy_from_slice(&target_radial);
-        lens.k1 = target_radial[0];
-        lens.k2 = target_radial[1];
-        lens.k3 = target_radial[2];
-        lens.lens_type = target_lens_type;
     }
     Ok(())
 }
@@ -1631,10 +1582,6 @@ fn encode_v6_offset(calibration: &ResolvedCalibration) -> String {
         ((u32::from(calibration.offset_version) << 16) | calibration.offset_flags).to_string(),
     );
     fields.join("_")
-}
-
-fn x5_setup_for_lens_type(lens_type: u32) -> Option<OpticalProfile> {
-    lens_profile(&CameraModel::X5, lens_type).map(|profile| profile.optical_profile)
 }
 
 fn parse_profile_payload(profile: &EmbeddedProfile) -> Result<ParsedEmbeddedProfile> {

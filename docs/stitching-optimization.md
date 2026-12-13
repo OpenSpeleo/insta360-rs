@@ -14,12 +14,12 @@ calibrated overlap images. They do not execute vendor libraries. Their names
 identify capabilities, not a promise that their implementation is identical to
 Insta360's proprietary algorithms.
 
-| Mode         | Correspondence and processing                                                                                                                                                                                                        |
-| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| Fixed / Off  | Existing calibrated rays, static detail weights and source masks; no local warp                                                                                                                                                      |
-| Dynamic      | Sparse pyramidal inverse-compositional Lucas–Kanade; mean-normalized patches up to 15×15 on a 16-pixel grid; at most four levels and 15 iterations per level                                                                         |
-| Optical Flow | Dense inverse-search patches, overlapping patch aggregation and fixed-iteration variational smoothing; 7×7 patches on a 4-pixel grid, at most four levels and 16 inverse-search iterations per level                                 |
-| AI           | Independently built MNN execution of the original Studio video model 213, native cylindrical belt preparation, bidirectional confidence filtering and conversion into the shared spherical correction field; requires `ai-stitching` |
+| Mode         | Correspondence and processing                                                                                                                                                                                         |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Fixed / Off  | Existing calibrated rays, static detail weights and source masks; no local warp                                                                                                                                       |
+| Dynamic      | Sparse pyramidal inverse-compositional Lucas–Kanade; mean-normalized patches up to 15×15 on a 16-pixel grid; at most four levels and 15 iterations per level                                                          |
+| Optical Flow | Dense inverse-search patches, overlapping patch aggregation and fixed-iteration variational smoothing; 7×7 patches on a 4-pixel grid, at most four levels and 16 inverse-search iterations per level                  |
+| AI           | The `ai-stitching` feature runs [Studio video model 13001](ai-stitching-model.md) on cylindrical belts through MNN, filters bidirectional flow by confidence and converts it to the shared spherical correction field |
 
 The dense implementation follows the three-stage design described by
 [Kroeger et al., Fast Optical Flow using Dense Inverse Search](https://arxiv.org/abs/1603.03590).

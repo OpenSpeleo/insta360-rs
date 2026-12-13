@@ -41,6 +41,8 @@ pub(crate) enum OpticalProfile {
     ProtectorS,
     /// Average curve used for automatic A/S protector selection.
     ProtectorAS,
+    /// The lens ID covers several accessories or filter strengths.
+    UnspecifiedAccessory,
     /// ND16 neutral-density filter.
     Nd16,
     /// ND32 neutral-density filter.
@@ -55,7 +57,7 @@ impl OpticalProfile {
     /// Returns the embedded optical profile name used by recorded metadata.
     pub fn profile_name(&self) -> Option<&'static str> {
         match self {
-            Self::StrictAuto => None,
+            Self::StrictAuto | Self::UnspecifiedAccessory => None,
             Self::BareAir => Some("bare"),
             Self::BareUnderwater => Some("BareUnderwater"),
             Self::WaterproofCase => Some("Waterproof"),
@@ -81,6 +83,24 @@ impl OpticalProfile {
 }
 
 impl OpticalProfile {
+    pub(crate) const fn is_nd(self) -> bool {
+        matches!(self, Self::Nd16 | Self::Nd32 | Self::Nd64 | Self::Nd128)
+    }
+
+    // MetadataSDK::GetExtraInfoCameraAccessory table 0x445477d maps
+    // states 7/8/9/12 to one physical ND accessory. The stored strength is
+    // still part of the user's effective selection. ProtectionCaseOffset
+    // (0xd9634c) shares each guard's geometry between its A and S options.
+    pub(crate) const fn accepts_accessory_lens(self, lens_id: u32) -> bool {
+        let guard = matches!(self, Self::ProtectorA | Self::ProtectorS);
+        match lens_id {
+            115 | 197 => guard || self.is_nd(),
+            140 | 141 => guard || matches!(self, Self::ProtectorAS),
+            156 | 196 => self.is_nd(),
+            _ => false,
+        }
+    }
+
     pub(crate) const fn selection(self) -> OpticalSelection {
         use Environment::{Air, Underwater};
         match self {
@@ -114,6 +134,9 @@ impl OpticalProfile {
             Self::ProtectorA => OpticalSelection::with_lens_accessory(LensAccessory::ProtectorA),
             Self::ProtectorS => OpticalSelection::with_lens_accessory(LensAccessory::ProtectorS),
             Self::ProtectorAS => OpticalSelection::with_lens_accessory(LensAccessory::ProtectorAS),
+            Self::UnspecifiedAccessory => {
+                OpticalSelection::with_lens_accessory(LensAccessory::Auto)
+            }
             Self::Nd16 => OpticalSelection::with_lens_accessory(LensAccessory::Nd16),
             Self::Nd32 => OpticalSelection::with_lens_accessory(LensAccessory::Nd32),
             Self::Nd64 => OpticalSelection::with_lens_accessory(LensAccessory::Nd64),

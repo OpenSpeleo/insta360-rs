@@ -1,6 +1,9 @@
 //! Additional capture declarations preserved in the metadata wire inventory.
 
-use super::{protobuf_fields, InsvMetadata, ProtobufValue, UnknownMetadataValue};
+use super::{
+    protobuf_fields, EvoStatusMode, InsvMetadata, ProtobufValue, StitchRecommendation,
+    UnknownMetadataValue, VideoBitDepth, VideoColorSpace,
+};
 use serde::Serialize;
 
 /// One additional declaration from the camera's ExtraMetadata message.
@@ -28,6 +31,7 @@ pub enum CaptureDetail {
     FocusSensor(CaptureEnum),
     AudioMode(CaptureEnum),
     ThumbnailType(CaptureEnum),
+    SmallThumbnailType(CaptureEnum),
     ThumbnailStitchType(CaptureEnum),
     IsCuttingThumbnail(bool),
     Favorite(bool),
@@ -37,6 +41,23 @@ pub enum CaptureDetail {
     CoolingShellAlgoState(CaptureEnum),
     AiSwitchState(CaptureEnum),
     WatermarkType(CaptureEnum),
+    EvoStatusMode(EvoStatusMode),
+    FrameRate(FrameRate),
+    TrimStart(u32),
+    TrimEnd(u32),
+    RecommendedStitch(StitchRecommendation),
+    LensAccessoryOffset(String),
+    OffsetCalibration(Box<OffsetCalibration>),
+    OriginFrameRate(FrameRate),
+    FinalFrameRate(FrameRate),
+    OffsetV8(String),
+    MainVideoBitDepth(VideoBitDepth),
+    OptionalVideoBitDepth(VideoBitDepth),
+    VideoColorSpace(VideoColorSpace),
+    OffsetInfo { version: i32, offset: String },
+    ShootingLut(ShootingLut),
+    IsVfrRecord(bool),
+    EisCrop(EisCrop),
 }
 
 /// Camera enum number and its descriptor name when recognized by this reader.
@@ -124,6 +145,40 @@ impl InsvMetadata {
                     }
                     (107, V::Varint(v)) => D::AiSwitchState(CaptureEnum::new(*v, AI_SWITCH)?),
                     (119, V::Varint(v)) => D::WatermarkType(CaptureEnum::new(*v, WATERMARK)?),
+                    (32, V::Varint(v)) => {
+                        D::EvoStatusMode(EvoStatusMode::from_raw(u32::try_from(*v).ok()?))
+                    }
+                    (78, V::LengthDelimited(bytes)) => D::FrameRate(frame_rate(bytes)?),
+                    (154, V::Varint(v)) => D::TrimStart(u32::try_from(*v).ok()?),
+                    (155, V::Varint(v)) => D::TrimEnd(u32::try_from(*v).ok()?),
+                    (157, V::Varint(v)) => D::RecommendedStitch(StitchRecommendation::from_raw(
+                        u32::try_from(*v).ok()?,
+                    )),
+                    (187, V::LengthDelimited(bytes)) => {
+                        D::LensAccessoryOffset(super::utf8_value(bytes)?)
+                    }
+                    (192, V::LengthDelimited(bytes)) => {
+                        D::OffsetCalibration(Box::new(offset_calibration(bytes)?))
+                    }
+                    (195, V::LengthDelimited(bytes)) => D::OriginFrameRate(frame_rate(bytes)?),
+                    (196, V::LengthDelimited(bytes)) => D::FinalFrameRate(frame_rate(bytes)?),
+                    (197, V::LengthDelimited(bytes)) => D::OffsetV8(super::utf8_value(bytes)?),
+                    (203, V::Varint(v)) => {
+                        D::MainVideoBitDepth(VideoBitDepth::from_raw(u32::try_from(*v).ok()?))
+                    }
+                    (204, V::Varint(v)) => {
+                        D::OptionalVideoBitDepth(VideoBitDepth::from_raw(u32::try_from(*v).ok()?))
+                    }
+                    (205, V::Varint(v)) => {
+                        D::VideoColorSpace(VideoColorSpace::from_raw(u32::try_from(*v).ok()?))
+                    }
+                    (206, V::LengthDelimited(bytes)) => offset_info(bytes)?,
+                    (212, V::LengthDelimited(bytes)) => D::ShootingLut(shooting_lut(bytes)?),
+                    (215, V::Varint(v)) => D::IsVfrRecord(*v != 0),
+                    (221, V::Varint(v)) => {
+                        D::SmallThumbnailType(CaptureEnum::new(*v, THUMBNAIL_TYPE)?)
+                    }
+                    (222, V::LengthDelimited(bytes)) => D::EisCrop(eis_crop(bytes)?),
                     _ => return None,
                 })
             })
@@ -131,7 +186,142 @@ impl InsvMetadata {
     }
 }
 
-fn signed32(value: u64) -> Option<i32> {
+/// Positive rational from a capture declaration. Media timestamps remain authoritative.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct FrameRate {
+    pub num: u32,
+    pub den: u32,
+}
+
+fn frame_rate(bytes: &[u8]) -> Option<FrameRate> {
+    let mut parts = [0; 2];
+    for field in protobuf_fields(bytes).ok()? {
+        if matches!(field.number, 1 | 2) {
+            let ProtobufValue::Varint(raw) = field.value else {
+                return None;
+            };
+            parts[field.number as usize - 1] = u32::try_from(raw).ok()?;
+        }
+    }
+    let [num, den] = parts;
+    (num > 0 && den > 0).then_some(FrameRate { num, den })
+}
+
+/// Distinct vendor calibration strings, never implicitly promoted to render offsets.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct OffsetCalibration {
+    pub v3_dual: Option<String>,
+    pub v3_cam0: Option<String>,
+    pub v3_cam1: Option<String>,
+    pub v3_cam0_refined: Option<String>,
+    pub v3_cam1_refined: Option<String>,
+    pub v7_cam0_refined: Option<String>,
+    pub v7_cam1_refined: Option<String>,
+    pub v3_dual_refined: Option<String>,
+    pub v7_dual_refined: Option<String>,
+}
+
+fn offset_calibration(bytes: &[u8]) -> Option<OffsetCalibration> {
+    let mut c = OffsetCalibration::default();
+    let mut found = false;
+    for f in protobuf_fields(bytes).ok()? {
+        let target = match f.number {
+            1 => &mut c.v3_dual,
+            2 => &mut c.v3_cam0,
+            3 => &mut c.v3_cam1,
+            4 => &mut c.v3_cam0_refined,
+            5 => &mut c.v3_cam1_refined,
+            6 => &mut c.v7_cam0_refined,
+            7 => &mut c.v7_cam1_refined,
+            8 => &mut c.v3_dual_refined,
+            9 => &mut c.v7_dual_refined,
+            _ => continue,
+        };
+        let ProtobufValue::Bytes(raw) = f.value else {
+            return None;
+        };
+        *target = Some(super::utf8_value(raw)?);
+        found = true;
+    }
+    found.then_some(c)
+}
+
+fn offset_info(bytes: &[u8]) -> Option<CaptureDetail> {
+    let (mut version, mut offset) = (None, None);
+    for f in protobuf_fields(bytes).ok()? {
+        match (f.number, f.value) {
+            (1, ProtobufValue::Varint(raw)) => version = Some(signed32(raw)?),
+            (2, ProtobufValue::Bytes(raw)) => offset = Some(super::utf8_value(raw)?),
+            (1 | 2, _) => return None,
+            _ => (),
+        }
+    }
+    Some(CaptureDetail::OffsetInfo {
+        version: version?,
+        offset: offset?,
+    })
+}
+
+/// Shooting parameters are descriptive and cannot select an arbitrary external LUT.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ShootingLut {
+    pub lut_type: Option<String>,
+    pub level: Option<u32>,
+}
+
+fn shooting_lut(bytes: &[u8]) -> Option<ShootingLut> {
+    let mut lut = ShootingLut::default();
+    for f in protobuf_fields(bytes).ok()? {
+        match (f.number, f.value) {
+            (7, ProtobufValue::Bytes(raw)) => lut.lut_type = Some(super::utf8_value(raw)?),
+            (9, ProtobufValue::Varint(raw)) => lut.level = Some(u32::try_from(raw).ok()?),
+            (7 | 9, _) => return None,
+            _ => (),
+        }
+    }
+    (lut.lut_type.is_some() || lut.level.is_some()).then_some(lut)
+}
+
+/// Electronic stabilization crop declaration. This is independent of the tag-27 sensor crop.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct EisCrop {
+    pub height: Option<f32>,
+    pub width: Option<f32>,
+    pub shift_x: Option<f32>,
+    pub shift_y: Option<f32>,
+    pub valid: Option<u32>,
+}
+
+fn eis_crop(bytes: &[u8]) -> Option<EisCrop> {
+    let mut crop = EisCrop::default();
+    for f in protobuf_fields(bytes).ok()? {
+        let target = match f.number {
+            1 => &mut crop.height,
+            2 => &mut crop.width,
+            3 => &mut crop.shift_x,
+            4 => &mut crop.shift_y,
+            5 => {
+                let ProtobufValue::Varint(raw) = f.value else {
+                    return None;
+                };
+                crop.valid = Some(u32::try_from(raw).ok()?);
+                continue;
+            }
+            _ => continue,
+        };
+        let ProtobufValue::Fixed32(bits) = f.value else {
+            return None;
+        };
+        let v = f32::from_bits(bits);
+        if !v.is_finite() {
+            return None;
+        }
+        *target = Some(v);
+    }
+    (crop != EisCrop::default()).then_some(crop)
+}
+
+pub(super) fn signed32(value: u64) -> Option<i32> {
     u32::try_from(value)
         .map(|n| n as i32)
         .ok()
@@ -263,6 +453,7 @@ const THUMBNAIL_TYPE: &[&str] = &[
     "THUMBNAIL_TYPE_YUV",
     "THUMBNAIL_TYPE_JPEG",
     "THUMBNAIL_TYPE_H264",
+    "THUMBNAIL_TYPE_H265",
 ];
 const THUMBNAIL_STITCH_TYPE: &[&str] = &[
     "THUMBNAIL_STITCH_TYPE_UNKNOWN",

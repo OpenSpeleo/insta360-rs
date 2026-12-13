@@ -968,6 +968,161 @@ fn lfs_x4_archive_maps_healthy_sensor_rows_and_retains_damage() {
 }
 
 #[test]
+fn exposure_trim_archive_preserves_every_row_and_maps_only_retained_samples() {
+    let temp = tempdir().unwrap();
+    let source = temp.path().join("source.insv");
+    let mut records = telemetry_records("Unknown Camera", 1_000_000, 10, 2, Some(2_000));
+    let data = &mut records.iter_mut().find(|entry| entry.0 == 4).unwrap().2;
+    data.clear();
+    for timestamp in [
+        950_000_i64,
+        1_000_000,
+        1_050_000,
+        1_050_000,
+        1_010_000,
+        1_030_000,
+    ]
+    .into_iter()
+    .chain((1..=12).map(|i| 1_050_000 + i * 160_000))
+    {
+        data.extend(timestamp.to_le_bytes());
+        data.extend(0.01_f64.to_le_bytes());
+    }
+    // One pre-roll observation plus a one-frame trim selects source row two.
+    let mut trim = b"TEO1\x01\x00\x01\x00\x01".to_vec();
+    trim.resize(28, 0);
+    records.push((61, 0, trim));
+    let Some(tail) = fixture_with_records(&source, &records) else {
+        return;
+    };
+    let sequence = RecordingSequence::single(InputSet::new(vec![source]).unwrap()).unwrap();
+    let output = temp.path().join("archive");
+    let report = extract_sequence(&sequence, &output, &AtomicBool::new(false), |_| {}).unwrap();
+    let rows = json_lines(&output.join("metadata/metadata/exposure.jsonl"));
+    assert_eq!(rows.len(), 18);
+    assert_eq!(rows[2]["timeline_timestamp_ns"], "0");
+    assert_eq!(rows[6]["timeline_timestamp_ns"], "166667000");
+    for i in [0, 1, 3, 4, 5, 17] {
+        assert!(rows[i]["timeline_timestamp_ns"].is_null());
+        assert!(rows[i]["camera_timestamp_ns"].is_string());
+    }
+    assert!(report
+        .warnings
+        .iter()
+        .any(|s| s.contains("original sample order")));
+    assert_eq!(
+        artifact_bytes(
+            &output,
+            &archived_artifact(&output, "extra-info", 0, "extra-info/tail.bin")
+        ),
+        tail
+    );
+}
+
+#[test]
+fn non_realtime_capture_clocks_preserve_originals_without_assigning_video_time() {
+    let temp = tempdir().unwrap();
+    let source = temp.path().join("source.insv");
+    let Some(tail) = fixture(&source) else {
+        return;
+    };
+    let base = fs::metadata(&source).unwrap().len() - tail.len() as u64;
+    for mapping in [1, 2] {
+        for (case, capture, extra, ordinary) in [
+            ("normal", 0, &[][..], true),
+            ("hdr", 6, &[0xf0, 1, 0], true),
+            ("moving", 2, &[], false),
+            ("static", 8, &[0xf0, 1, 0], false),
+            ("shift", 9, &[0xa8, 8, 0], false),
+            ("interval", 0, &[0xa8, 8, 20], false),
+            ("bad_seconds", 0, &[0xf2, 1, 0], false),
+            ("bad_units", 0, &[0xda, 3, 0], false),
+            ("bad_milliseconds", 0, &[0xaa, 8, 0], false),
+        ] {
+            let mut records = telemetry_records("Insta360 X5", 1_000_000, 10, mapping, Some(2_000));
+            records[0].2.extend([0xd2, 1, 2, 8, capture]);
+            records[0].2.extend_from_slice(extra);
+            // Supply more than enough observations for the real exposure mapper.
+            let exposures = &mut records[2].2;
+            exposures.clear();
+            for i in 0..12 {
+                exposures.extend((1_000_000_i64 + i * 166_667).to_le_bytes());
+                exposures.extend(0.01_f64.to_le_bytes());
+            }
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&source)
+                .unwrap()
+                .set_len(base)
+                .unwrap();
+            let tail = append_records(&source, &records);
+            let sequence =
+                RecordingSequence::single(InputSet::new(vec![source.clone()]).unwrap()).unwrap();
+            assert_eq!(
+                sequence.chapters[0].inspection.supports_realtime_clock(),
+                ordinary
+            );
+            let output = temp.path().join(format!("{case}-{mapping}"));
+            let report =
+                extract_sequence(&sequence, &output, &AtomicBool::new(false), |_| {}).unwrap();
+            for (file, count) in [("exposure.jsonl", 12), ("motion.jsonl", 3)] {
+                let rows = json_lines(&output.join("metadata/metadata").join(file));
+                assert_eq!(rows.len(), count);
+                assert!(rows
+                    .iter()
+                    .all(|row| row["camera_timestamp_ns"].is_string()));
+                if !ordinary {
+                    assert!(
+                        rows.iter()
+                            .all(|row| row["timeline_timestamp_ns"].is_null()),
+                        "{case}-{mapping}-{file}"
+                    );
+                } else if file == "exposure.jsonl" {
+                    assert_eq!(rows[0]["timeline_timestamp_ns"], "0", "{case}-{mapping}");
+                }
+            }
+            if !ordinary {
+                assert!(report
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.contains("mapping")));
+            }
+            assert_eq!(
+                artifact_bytes(
+                    &output,
+                    &archived_artifact(&output, "extra-info", 0, "extra-info/tail.bin")
+                ),
+                tail
+            );
+        }
+    }
+}
+
+#[test]
+fn a_companion_interval_prevents_ordinary_motion_mapping_on_both_lenses() {
+    let temp = tempdir().unwrap();
+    let sequence = split_file_sequence(temp.path(), Some(2_000), |records| {
+        // The companion starts 20 ms before its 2 s anchor.
+        if records[1].2.starts_with(&1_980_000_i64.to_le_bytes()) {
+            protobuf_integer(&mut records[0].2, 133, 1000);
+        }
+    });
+    let chapter = &sequence.chapters[0];
+    assert!(!chapter.inspection.supports_realtime_clock());
+    assert!(chapter.inspection.metadata.timelapse_interval_ms.is_none());
+    assert!(insta360_rs::media::ChapterMotionMetadata::open(chapter, None).is_err());
+    let output = temp.path().join("archive");
+    extract_sequence(&sequence, &output, &AtomicBool::new(false), |_| {}).unwrap();
+    for file in ["motion.jsonl", "exposure.jsonl"] {
+        let rows = json_lines(&output.join("metadata/metadata").join(file));
+        assert_eq!(rows.len(), 6);
+        assert!(rows
+            .iter()
+            .all(|row| row["timeline_timestamp_ns"].is_null()));
+    }
+}
+
+#[test]
 fn unsupported_metadata_clock_mapping_preserves_consolidated_original_records() {
     let temp = tempdir().expect("tempdir");
     let source = temp.path().join("source.insv");

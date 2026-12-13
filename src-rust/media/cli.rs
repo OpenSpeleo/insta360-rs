@@ -105,8 +105,6 @@ struct StitchArguments {
     #[arg(long)]
     underwater_strength: Option<f32>,
     #[arg(long)]
-    underwater_balance: Option<f32>,
-    #[arg(long)]
     underwater_style: Option<u32>,
     #[arg(long, value_enum, default_value_t = CliStabilization::DirectionLock)]
     stabilization: CliStabilization,
@@ -190,7 +188,6 @@ impl StitchArguments {
             underwater_color: UnderwaterColorOptions {
                 mode: self.underwater_color,
                 strength: self.underwater_strength,
-                balance: self.underwater_balance,
                 style: self.underwater_style,
             },
             stabilization: match self.stabilization {
@@ -617,11 +614,11 @@ mod tests {
                 "--mounting-accessory",
                 "dive-buddy",
                 "--underwater-color",
-                "legacy",
+                "ai",
                 "--underwater-strength",
                 "0.4",
-                "--underwater-balance",
-                "0.7",
+                "--underwater-style",
+                "2",
             ])
             .unwrap();
             let stitch = match arguments.command {
@@ -635,10 +632,9 @@ mod tests {
             assert_eq!(config.environment, Environment::Underwater);
             assert_eq!(config.lens_accessory, LensAccessory::None);
             assert_eq!(config.mounting_accessory, MountingAccessory::DiveBuddy);
-            assert_eq!(config.underwater_color.mode, UnderwaterColorMode::Legacy);
+            assert_eq!(config.underwater_color.mode, UnderwaterColorMode::Ai);
             assert_eq!(config.underwater_color.strength, Some(0.4));
-            assert_eq!(config.underwater_color.balance, Some(0.7));
-            assert_eq!(config.underwater_color.style, None);
+            assert_eq!(config.underwater_color.style, Some(2));
             config.underwater_color.validate().unwrap();
         }
         for (flag, value) in [

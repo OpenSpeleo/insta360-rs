@@ -185,14 +185,14 @@ impl UnderwaterProcessor {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "underwater-ai"))]
 mod tests {
     use super::*;
 
     #[test]
     fn underwater_resize_reuses_prepared_engine_and_keeps_same_size_history() {
         let options = UnderwaterColorOptions {
-            mode: UnderwaterColorMode::Legacy,
+            mode: UnderwaterColorMode::Ai,
             ..Default::default()
         };
         let mut processor = UnderwaterProcessor::new(options, Some(30.0)).unwrap();

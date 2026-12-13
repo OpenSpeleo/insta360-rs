@@ -30,15 +30,15 @@ Keep the normal path small:
   panorama rendering; encoder selection runs once when opening the writer, not
   per frame. Failure after encoding begins does not yet restart the complete
   export.
-- **Color conversion**: `Auto`, `Preserve`, or `ILogToRec709`. Auto applies the
-  bundled X5 Rec.709 LUT only to positively identified I-Log recordings.
-  Preserve keeps the recorded encoding; the explicit mode handles older unmarked
-  I-Log files. Both CPU and GPU exports apply the transform. See
+- **Color conversion** defaults to `Auto`, which applies the matching X5 or X6
+  Rec.709 LUT when recording metadata identifies I-Log. `Preserve` keeps the
+  recorded encoding. `ILogToRec709` handles older unmarked I-Log files from
+  those cameras. A conversion request for X4 fails because it has no matching
+  LUT. Both CPU and GPU exports apply the transform. See
   [asset usage](asset-usage.md).
-- **Underwater color**: `Off` (default), `Legacy`, or optional `Ai`.
-  `UnderwaterColorOptions` validates strength in 0–1, legacy balance in 0–1, and
-  AI style 0–3. Legacy defaults to strength 0.8/balance 0.5; AI defaults to
-  strength 1/style 0. Controls irrelevant to a mode are rejected.
+- **Underwater color** defaults to `Off`. The optional `Ai` mode accepts
+  strength from 0 to 1 and style 0–3. The defaults are strength 1 and style 0.
+  Off rejects both parameters.
 - **Output size**: an even, 2:1 equirectangular width/height.
 - **Licensed enhancement policy**: advanced, per feature: `Disabled`,
   `Automatic`, or `Required`. `Automatic` may use a present, compatible,

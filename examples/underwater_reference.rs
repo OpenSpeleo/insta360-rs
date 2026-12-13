@@ -6,7 +6,7 @@ fn main() -> insta360_rs::Result<()> {
     use insta360_rs::assets::BundledAssetProvider;
     use insta360_rs::underwater::{mnn_runtime_version, UnderwaterColorSession};
     use insta360_rs::{UnderwaterColorMode, UnderwaterColorOptions};
-    assert_eq!(mnn_runtime_version()?, "3.6.1");
+    assert_eq!(mnn_runtime_version()?, "3.6.2");
     let path = std::env::args_os().nth(1).expect("output fixture path");
     let mut output = b"MNNRGB1\0".to_vec();
     for style in 0..4 {
@@ -15,7 +15,6 @@ fn main() -> insta360_rs::Result<()> {
                 mode: UnderwaterColorMode::Ai,
                 strength: Some(1.0),
                 style: Some(style),
-                ..Default::default()
             },
             64,
             64,

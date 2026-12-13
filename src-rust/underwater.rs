@@ -6,6 +6,7 @@
 
 #[cfg(feature = "underwater-ai")]
 mod ai;
+#[cfg(any(feature = "underwater-ai", test))]
 mod ilut;
 #[cfg(all(feature = "gpu", test))]
 pub(crate) use ilut::IntegerLut;
@@ -23,13 +24,12 @@ pub(crate) mod resize;
     any(feature = "media", test)
 ))]
 pub(crate) use gpu::GpuUnderwaterFrame;
-mod legacy;
 #[cfg(feature = "underwater-ai")]
 mod model;
 #[cfg(feature = "underwater-ai")]
 mod style;
 
-use crate::assets::{AssetPolicy, AssetProvider, BundledAssetProvider};
+use crate::assets::AssetProvider;
 use crate::{Error, Result, UnderwaterColorMode, UnderwaterColorOptions};
 
 /// Returns the actual linked independent MNN library's version, not a build marker.
@@ -66,19 +66,18 @@ pub struct UnderwaterColorSession {
 
 enum Engine {
     Off,
-    Legacy(Box<legacy::LegacySession>),
     #[cfg(feature = "underwater-ai")]
     Ai(Box<ai::AiSession>),
 }
 
 impl UnderwaterColorSession {
     /// Actual primary inference backends for the feature and preset models.
-    /// Off/Legacy return `None`. GPU sessions can still use CPU for unsupported ops.
+    /// Off returns `None`. GPU sessions can still use CPU for unsupported ops.
     pub fn inference_backends(&self) -> Result<Option<[&'static str; 2]>> {
         match &self.engine {
             #[cfg(feature = "underwater-ai")]
             Engine::Ai(session) => session.backends().map(Some),
-            _ => Ok(None),
+            Engine::Off => Ok(None),
         }
     }
 
@@ -93,24 +92,11 @@ impl UnderwaterColorSession {
         provider: &dyn AssetProvider,
     ) -> Result<Self> {
         options.validate_dimensions(width, height, fps_numerator, fps_denominator)?;
+        #[cfg(not(feature = "underwater-ai"))]
+        let _ = provider;
         let area = width as usize * height as usize;
         let engine = match options.mode {
             UnderwaterColorMode::Off => Engine::Off,
-            UnderwaterColorMode::Legacy => {
-                let manifest = BundledAssetProvider::manifest()?;
-                let asset = manifest
-                    .load_verified(provider, "underwater-legacy-ilut", AssetPolicy::Required)?
-                    .expect("required asset");
-                Engine::Legacy(Box::new(legacy::LegacySession::new(
-                    width,
-                    height,
-                    fps_numerator,
-                    fps_denominator,
-                    options.effective_strength(),
-                    options.effective_balance(),
-                    ilut::IntegerLut::parse(&asset.bytes)?,
-                )?))
-            }
             UnderwaterColorMode::Ai => {
                 #[cfg(feature = "underwater-ai")]
                 {
@@ -144,7 +130,6 @@ impl UnderwaterColorSession {
     pub(crate) fn resize(&mut self, width: u32, height: u32) -> Result<()> {
         let mode = match &self.engine {
             Engine::Off => UnderwaterColorMode::Off,
-            Engine::Legacy(_) => UnderwaterColorMode::Legacy,
             #[cfg(feature = "underwater-ai")]
             Engine::Ai(_) => UnderwaterColorMode::Ai,
         };
@@ -156,7 +141,6 @@ impl UnderwaterColorSession {
         .validate_dimensions(width, height, 1, 1)?;
         match &mut self.engine {
             Engine::Off => {}
-            Engine::Legacy(session) => session.resize(width, height)?,
             #[cfg(feature = "underwater-ai")]
             Engine::Ai(session) => session.resize(width, height),
         }
@@ -166,11 +150,10 @@ impl UnderwaterColorSession {
     }
 
     /// Stable test identity for the retained boxed processing engine.
-    #[cfg(test)]
+    #[cfg(all(test, feature = "underwater-ai"))]
     pub(crate) fn engine_identity(&self) -> usize {
         match &self.engine {
             Engine::Off => 0,
-            Engine::Legacy(session) => std::ptr::from_ref(session.as_ref()) as usize,
             #[cfg(feature = "underwater-ai")]
             Engine::Ai(session) => std::ptr::from_ref(session.as_ref()) as usize,
         }
@@ -203,15 +186,10 @@ impl UnderwaterColorSession {
             ));
         }
         let elapsed_frames = self.prepare_timing(pts_seconds, continuous)?;
+        #[cfg(not(feature = "underwater-ai"))]
+        let _ = elapsed_frames;
         match &mut self.engine {
             Engine::Off => {}
-            Engine::Legacy(session) => {
-                if continuous {
-                    session.process_rgb8_continuous(pixels, pts_seconds, elapsed_frames)?;
-                } else {
-                    session.process_rgb8(pixels, pts_seconds)?;
-                }
-            }
             #[cfg(feature = "underwater-ai")]
             Engine::Ai(session) => {
                 if continuous {
@@ -261,7 +239,6 @@ impl UnderwaterColorSession {
         self.continuous = None;
         match &mut self.engine {
             Engine::Off => {}
-            Engine::Legacy(session) => session.reset(),
             #[cfg(feature = "underwater-ai")]
             Engine::Ai(session) => session.reset(),
         }
@@ -303,56 +280,40 @@ impl UnderwaterColorOptions {
                 "underwater color requires a positive rational frame rate".into(),
             ));
         }
-        if self.mode == UnderwaterColorMode::Legacy && (width < 64 || height < 64) {
-            return Err(Error::InvalidMedia(
-                "legacy underwater restoration requires dimensions >=64".into(),
-            ));
-        }
         Ok(())
     }
 
     /// Checks ranges and rejects controls that do not apply to the selected mode.
     pub fn validate(&self) -> Result<()> {
-        for (name, value) in [("strength", self.strength), ("balance", self.balance)] {
-            if value.is_some_and(|value| !value.is_finite() || !(0.0..=1.0).contains(&value)) {
-                return Err(Error::InvalidMedia(format!(
-                    "underwater color {name} must be finite and between 0 and 1"
-                )));
-            }
+        if self.mode == UnderwaterColorMode::Off
+            && (self.strength.is_some() || self.style.is_some())
+        {
+            return Err(Error::InvalidMedia(
+                "underwater color controls require Ai mode".into(),
+            ));
         }
-        match self.mode {
-            UnderwaterColorMode::Off
-                if self.strength.is_some() || self.balance.is_some() || self.style.is_some() =>
-            {
-                Err(Error::InvalidMedia(
-                    "underwater color controls require Legacy or Ai mode".into(),
-                ))
-            }
-            UnderwaterColorMode::Legacy if self.style.is_some() => Err(Error::InvalidMedia(
-                "underwater color style requires Ai mode".into(),
-            )),
-            UnderwaterColorMode::Ai if self.balance.is_some() => Err(Error::InvalidMedia(
-                "underwater color balance requires Legacy mode".into(),
-            )),
-            UnderwaterColorMode::Ai if self.style.is_some_and(|style| style > 3) => Err(
-                Error::InvalidMedia("underwater AI style must be between 0 and 3".into()),
-            ),
-            _ => Ok(()),
+        if self
+            .strength
+            .is_some_and(|value| !(0.0..=1.0).contains(&value))
+        {
+            return Err(Error::InvalidMedia(
+                "underwater color strength must be finite and between 0 and 1".into(),
+            ));
         }
+        if self.style.is_some_and(|style| style > 3) {
+            return Err(Error::InvalidMedia(
+                "underwater AI style must be between 0 and 3".into(),
+            ));
+        }
+        Ok(())
     }
 
     /// Returns the chosen strength, or the selected mode's reference default.
     pub fn effective_strength(&self) -> f32 {
         self.strength.unwrap_or(match self.mode {
             UnderwaterColorMode::Off => 0.0,
-            UnderwaterColorMode::Legacy => 0.8,
             UnderwaterColorMode::Ai => 1.0,
         })
-    }
-
-    /// Returns the legacy correction balance, defaulting to 0.5.
-    pub fn effective_balance(&self) -> f32 {
-        self.balance.unwrap_or(0.5)
     }
 
     /// Returns the AI style index, defaulting to style zero.
@@ -365,12 +326,15 @@ impl UnderwaterColorOptions {
 mod tests {
     use super::*;
 
+    #[cfg(feature = "underwater-ai")]
+    use crate::assets::BundledAssetProvider;
     use crate::assets::InMemoryAssetProvider;
 
+    #[cfg(feature = "underwater-ai")]
     #[test]
-    fn resizing_legacy_starts_fresh_and_invalid_dimensions_preserve_the_session() {
+    fn resizing_ai_starts_fresh_and_invalid_dimensions_preserve_the_session() {
         let options = UnderwaterColorOptions {
-            mode: UnderwaterColorMode::Legacy,
+            mode: UnderwaterColorMode::Ai,
             ..Default::default()
         };
         for continuous in [false, true] {
@@ -411,7 +375,7 @@ mod tests {
                 );
                 let previous_pts = session.previous_pts;
                 let frame_bytes = session.frame_bytes;
-                for (bad_width, bad_height) in [(0, 64), (63, 64), (u32::MAX, u32::MAX)] {
+                for (bad_width, bad_height) in [(0, 64), (64, 0), (u32::MAX, u32::MAX)] {
                     assert!(session.resize(bad_width, bad_height).is_err());
                     assert_eq!(session.previous_pts, previous_pts);
                     assert_eq!(session.frame_bytes, frame_bytes);
@@ -429,6 +393,10 @@ mod tests {
                 assert!(actual == expected, "invalid resize changed active history");
             }
         }
+    }
+
+    #[test]
+    fn resizing_off_changes_only_the_frame_size() {
         let mut off = UnderwaterColorSession::prepare(
             UnderwaterColorOptions::default(),
             2,
@@ -486,10 +454,11 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "underwater-ai")]
     #[test]
-    fn public_legacy_requires_verified_assets_and_zero_strength_preserves_every_byte() {
+    fn public_ai_requires_verified_assets_and_zero_strength_preserves_every_byte() {
         let options = UnderwaterColorOptions {
-            mode: UnderwaterColorMode::Legacy,
+            mode: UnderwaterColorMode::Ai,
             strength: Some(0.0),
             ..Default::default()
         };
@@ -503,11 +472,11 @@ mod tests {
         )
         .is_err());
         assert!(
-            UnderwaterColorSession::prepare(options, 63, 64, 30, 1, &BundledAssetProvider).is_err()
+            UnderwaterColorSession::prepare(options, 0, 64, 30, 1, &BundledAssetProvider).is_err()
         );
         let mut session =
             UnderwaterColorSession::prepare(options, 64, 64, 30, 1, &BundledAssetProvider).unwrap();
-        assert_eq!(session.inference_backends().unwrap(), None);
+        assert!(session.inference_backends().unwrap().is_some());
         let original: Vec<_> = (0..64 * 64 * 3).map(|index| (index % 256) as u8).collect();
         for pts in [0.0, 1.0, 0.0, 10.0] {
             let mut pixels = original.clone();
@@ -569,26 +538,6 @@ mod tests {
             .to_string();
             assert_eq!(actual, expected);
         }
-        let legacy = UnderwaterColorOptions {
-            mode: UnderwaterColorMode::Legacy,
-            ..off
-        };
-        legacy.validate_dimensions(64, 64, 30, 1).unwrap();
-        for (width, height) in [(63, 64), (64, 63)] {
-            assert!(legacy.validate_dimensions(width, height, 30, 1).is_err());
-            let actual = UnderwaterColorSession::prepare(
-                legacy,
-                width,
-                height,
-                30,
-                1,
-                &InMemoryAssetProvider::new(),
-            )
-            .err()
-            .unwrap()
-            .to_string();
-            assert!(actual.contains("dimensions >=64"));
-        }
     }
 
     #[test]
@@ -597,12 +546,6 @@ mod tests {
         assert_eq!(off.mode, UnderwaterColorMode::Off);
         assert_eq!(off.effective_strength(), 0.0);
         off.validate().unwrap();
-        let legacy = UnderwaterColorOptions {
-            mode: UnderwaterColorMode::Legacy,
-            ..off
-        };
-        assert_eq!(legacy.effective_strength(), 0.8);
-        assert_eq!(legacy.effective_balance(), 0.5);
         let ai = UnderwaterColorOptions {
             mode: UnderwaterColorMode::Ai,
             ..off
@@ -615,20 +558,8 @@ mod tests {
                 ..off
             },
             UnderwaterColorOptions {
-                balance: Some(0.0),
-                ..off
-            },
-            UnderwaterColorOptions {
                 style: Some(0),
                 ..off
-            },
-            UnderwaterColorOptions {
-                style: Some(0),
-                ..legacy
-            },
-            UnderwaterColorOptions {
-                balance: Some(0.5),
-                ..ai
             },
             UnderwaterColorOptions {
                 style: Some(4),
@@ -646,25 +577,12 @@ mod tests {
         ] {
             assert!(UnderwaterColorOptions {
                 strength: Some(value),
-                ..legacy
-            }
-            .validate()
-            .is_err());
-            assert!(UnderwaterColorOptions {
-                balance: Some(value),
-                ..legacy
+                ..ai
             }
             .validate()
             .is_err());
         }
         for strength in [0.0, 0.5, 1.0] {
-            UnderwaterColorOptions {
-                strength: Some(strength),
-                balance: Some(strength),
-                ..legacy
-            }
-            .validate()
-            .unwrap();
             for style in 0..=3 {
                 UnderwaterColorOptions {
                     strength: Some(strength),
@@ -676,10 +594,11 @@ mod tests {
             }
         }
     }
+    #[cfg(feature = "underwater-ai")]
     #[test]
     fn continuous_preview_resets_on_backward_pts_and_policy_changes() {
         let options = UnderwaterColorOptions {
-            mode: UnderwaterColorMode::Legacy,
+            mode: UnderwaterColorMode::Ai,
             ..Default::default()
         };
         let mut current =

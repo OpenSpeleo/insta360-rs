@@ -1,4 +1,4 @@
-"""Generate independent, full-tensor model-213 references with pinned CPU MNN.
+"""Generate independent, full-tensor model-13001 references with pinned CPU MNN.
 
 Pass the installed prefix reported by Cargo for mnn-src through --mnn-prefix. No vendor runtime is executed.
 """
@@ -21,8 +21,8 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[2]
 CASES = [(0, 0, False), (4, 0, False), (-4, 0, False), (0, 4, False),
          (0, -4, False), (4, 4, False), (4, 0, True)]
-ORIGINAL_SHA = "a855aa2106101edd5c28ed0922d21223c2e420c3520917cbd7d371b7437e0cce"
-DECODED_SHA = "2fc715cb0b4a8de1b079d74079039cfa2f32e22b4db182e7cff0014d603257cf"
+ORIGINAL_SHA = "c737532cc40757435ff395de0e82dfd45c603d9320b5447c96139cc6d2c36869"
+DECODED_SHA = "60689fd68cd0c8eba684604ebd8162f31b519bf252026b7c3416d2db25148e2a"
 
 
 def gray(x: int, y: int) -> float:
@@ -53,21 +53,28 @@ def generate() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--mnn-prefix", type=Path, required=True)
     prefix = parser.parse_args().mnn_prefix
-    asset = ROOT / "data/ai-stitch-video/assets/models/ai-seam-studio-video-213/model.ins"
+    asset = ROOT / "data/ai-stitch-video/assets/models/ai_stitcher.ins"
     original = asset.read_bytes()
-    assert hashlib.sha256(original).hexdigest() == ORIGINAL_SHA
+    if hashlib.sha256(original).hexdigest() != ORIGINAL_SHA:
+        raise ValueError("Unexpected original model 13001")
     # The reference decodes original bytes independently through OpenSSL. The
     # immutable wrapper key is read from its one production definition.
     source = (ROOT / "src-rust/mnn.rs").read_text()
     definition = re.search(r"const WRAPPER_KEY: \[u8; 32\] = \[([^]]+)\]", source)
     assert definition
     key = bytes(int(value) for value in re.findall(r"\d+", definition[1]))
-    model = bytearray(original[1:-1])
-    for start in (0, len(model)-2000):
-        result = subprocess.run(["openssl", "enc", "-aes-256-ecb", "-d", "-nopad", "-K", key.hex()],
-                                input=model[start:start+2000], capture_output=True, check=True)
-        model[start:start+2000] = result.stdout
-    assert hashlib.sha256(model).hexdigest() == DECODED_SHA
+    left, right, marker = struct.unpack("<IIB", original[-9:])
+    if (left, right, marker) != (16385, 8193, 0x80) or original[0] or original[-9-right]:
+        raise ValueError("Unexpected model 13001 wrapper")
+    edges = original[1:left] + original[-9-right+1:-9]
+    result = subprocess.run(["openssl", "enc", "-aes-256-ecb", "-d", "-nopad", "-K", key.hex()],
+                            input=edges, capture_output=True, check=False)
+    if result.returncode:
+        raise RuntimeError("OpenSSL failed decoding model 13001")
+    middle = bytes(byte ^ key[i % len(key)] for i, byte in enumerate(original[left:-9-right]))
+    model = result.stdout[:left-1] + middle + result.stdout[left-1:]
+    if hashlib.sha256(model).hexdigest() != DECODED_SHA:
+        raise ValueError("Unexpected decoded model 13001")
     with tempfile.TemporaryDirectory(prefix="insta360-seam-reference-") as temporary:
         directory = Path(temporary)
         executable = directory / "reference"
@@ -94,7 +101,7 @@ def generate() -> None:
         outputs = (directory / "outputs.bin").read_bytes()
     assert len(outputs) == len(CASES) * 2 * 2 * 136 * 16 * 4
     fixture = b"ISAIREF1" + struct.pack("<I", len(CASES)) + outputs
-    destination = ROOT / "tests/fixtures/seam-mnn-reference-v1.bin"
+    destination = ROOT / "tests/fixtures/seam-mnn-reference-13001.bin"
     destination.write_bytes(fixture)
     measurements = []
     for index, (dx, dy, masked) in enumerate(CASES):
@@ -103,7 +110,7 @@ def generate() -> None:
                                     for y in range(16, 120) for x in range(4, 12))
                    for channel in range(4)]
         measurements.append({"dx": dx, "dy": dy, "masked": masked, "interior_medians_fx_fy_bx_by": medians})
-    metadata = {"runtime": "MNN 3.6.2 CPU, Precision_High, one thread", "platform": sys.platform,
+    metadata = {"model_id": 13001, "runtime": "MNN 3.6.2 CPU, Precision_High, one thread", "platform": sys.platform,
                 "original_sha256": ORIGINAL_SHA, "decoded_sha256": DECODED_SHA,
                 "fixture_sha256": hashlib.sha256(fixture).hexdigest(), "cases": measurements}
     (destination.with_suffix(".json")).write_text(json.dumps(metadata, indent=2) + "\n")

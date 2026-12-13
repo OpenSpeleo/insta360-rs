@@ -493,7 +493,7 @@ fn unsupported_hdr() -> Error {
 }
 
 fn validate_sdr_metadata(metadata: &InsvMetadata) -> Result<()> {
-    if metadata.recorded_color_mode == Some(RecordedColorMode::Dolby) {
+    if metadata.has_hdr_declaration() {
         Err(unsupported_hdr())
     } else {
         Ok(())
@@ -530,32 +530,21 @@ fn color_lut_id(
     metadata: &InsvMetadata,
     conversion: ColorConversion,
 ) -> Result<Option<&'static str>> {
-    // Studio's older X5 path recognizes this exact spelling in gamma_mode.
-    // The legacy "log" string denotes a different curve and is insufficient.
-    let gamma_is_ilog = metadata.gamma_mode.as_deref() == Some("I_Log");
-    let mode_is_standard = matches!(
-        metadata.recorded_color_mode,
-        Some(RecordedColorMode::Standard | RecordedColorMode::Dolby)
-    );
-    let is_ilog = match metadata.recorded_color_mode {
-        Some(RecordedColorMode::ILog) => true,
-        None | Some(RecordedColorMode::Unknown) => gamma_is_ilog,
-        _ => false,
-    };
+    let mode = metadata.capture_color_mode();
     match conversion {
         ColorConversion::Preserve => return Ok(None),
-        _ if metadata.recorded_color_mode_invalid => {
+        _ if mode.is_err() => {
             return Err(Error::InvalidMedia(
                 "recording has malformed or conflicting capture color metadata; select Preserve to retain its encoding".into(),
             ));
         }
-        ColorConversion::Auto if gamma_is_ilog && mode_is_standard => {
-            return Err(Error::InvalidMedia(
-                "recording has conflicting I-Log gamma and standard/Dolby color metadata".into(),
-            ));
-        }
-        ColorConversion::Auto if !is_ilog => return Ok(None),
-        ColorConversion::ILogToRec709 if mode_is_standard => {
+        ColorConversion::Auto if mode != Ok(Some(RecordedColorMode::ILog)) => return Ok(None),
+        ColorConversion::ILogToRec709
+            if matches!(
+                mode,
+                Ok(Some(RecordedColorMode::Standard | RecordedColorMode::Dolby))
+            ) =>
+        {
             return Err(Error::InvalidMedia(
                 "I-Log conversion conflicts with the recording's explicit standard/Dolby color mode"
                     .into(),
@@ -564,14 +553,9 @@ fn color_lut_id(
         _ => {}
     }
 
-    let lut = metadata
-        .camera_name
-        .as_deref()
-        .and_then(crate::profile::camera_profile_for_name)
-        .and_then(|profile| profile.recording_formats().ilog_rec709_lut)
-        .ok_or_else(|| {
-            Error::MissingCapability("I-Log conversion requires a matching camera LUT".into())
-        })?;
+    let lut = metadata.ilog_rec709_lut().ok_or_else(|| {
+        Error::MissingCapability("I-Log conversion requires a matching camera LUT".into())
+    })?;
     Ok(Some(lut))
 }
 
@@ -927,7 +911,7 @@ impl StitchSession {
                     );
                 }
             }
-            // Legacy restoration retains its CPU algorithm and RGB encoder path.
+            // Zero strength bypasses inference and preserves the RGB encoder path.
             return self
                 .stitch(pair, calibration, projection, motion, cancel, color)
                 .map(StitchedVideoFrame::Rgb);
@@ -2649,6 +2633,54 @@ mod tests {
     }
 
     #[test]
+    fn hdr_video_declarations_cannot_be_hidden_by_duplicate_sdr() {
+        for space in [3, 4] {
+            // Tag 205 followed by an additional BT.709 declaration.
+            let metadata =
+                crate::container::decode_metadata_record(&[0xe8, 0x0c, space, 0xe8, 0x0c, 1])
+                    .unwrap();
+            assert!(matches!(
+                validate_color_metadata(&metadata, ColorConversion::Auto, true),
+                Err(Error::MissingCapability(_))
+            ));
+            assert!(validate_color_metadata(&metadata, ColorConversion::Preserve, false).is_ok());
+        }
+    }
+
+    #[test]
+    fn conflicting_shooting_parameters_cannot_hide_dolby_in_preserve() {
+        for wire in [
+            &[0xa2, 13, 4, 64, 3, 64, 1][..],
+            &[0xa2, 13, 4, 64, 1, 64, 3],
+            &[0xa2, 13, 2, 64, 1, 0xa2, 13, 2, 64, 3],
+            &[0xa2, 13, 2, 64, 3, 0xa2, 13, 2, 64, 1],
+            &[0xa2, 13, 1, 64, 0xa2, 13, 2, 64, 3],
+            &[0xa2, 13, 2, 64, 3, 0xa2, 13, 1, 64],
+            &[0xa2, 13, 3, 64, 3, 64],
+            &[0xa2, 13, 4, 66, 0, 64, 3],
+        ] {
+            let metadata = crate::container::decode_metadata_record(wire).unwrap();
+            assert!(metadata.recorded_color_mode_invalid);
+            assert!(metadata.recorded_color_mode.is_none());
+            assert!(validate_color_metadata(&metadata, ColorConversion::Auto, true).is_err());
+            assert!(
+                matches!(
+                    validate_color_metadata(&metadata, ColorConversion::Preserve, true),
+                    Err(Error::MissingCapability(_))
+                ),
+                "{wire:?}"
+            );
+            validate_color_metadata(&metadata, ColorConversion::Preserve, false).unwrap();
+        }
+        let repeated =
+            crate::container::decode_metadata_record(&[0xa2, 13, 4, 64, 3, 64, 3]).unwrap();
+        assert_eq!(repeated.recorded_color_mode, Some(RecordedColorMode::Dolby));
+        let non_hdr =
+            crate::container::decode_metadata_record(&[0xa2, 13, 4, 64, 1, 64, 2]).unwrap();
+        validate_color_metadata(&non_hdr, ColorConversion::Preserve, true).unwrap();
+    }
+
+    #[test]
     fn metadata_color_validation_handles_sdr_and_ilog_without_resources() {
         let mut metadata = InsvMetadata {
             camera_name: Some("Insta360 X5".into()),
@@ -2698,13 +2730,7 @@ mod tests {
         metadata.gamma_mode = Some("I_Log".into());
         assert!(resolve_color_lut(&metadata, ColorConversion::Auto)
             .unwrap()
-            .is_some());
-        metadata.recorded_color_mode = Some(RecordedColorMode::Standard);
-        assert!(matches!(
-            resolve_color_lut(&metadata, ColorConversion::Auto),
-            Err(Error::InvalidMedia(_))
-        ));
-        metadata.gamma_mode = None;
+            .is_none());
         for mode in [RecordedColorMode::Standard, RecordedColorMode::Dolby] {
             metadata.recorded_color_mode = Some(mode);
             assert!(resolve_color_lut(&metadata, ColorConversion::Auto)
@@ -2725,6 +2751,15 @@ mod tests {
         assert_eq!(lut.size(), 65);
         assert_ne!(lut.sample([0.5; 3]), [0.5; 3]);
         metadata.camera_name = Some("Insta360 X6".into());
+        let x6 = resolve_color_lut(&metadata, ColorConversion::Auto)
+            .unwrap()
+            .unwrap();
+        assert_eq!(x6.size(), 65);
+        assert_ne!(x6.sample([0.5; 3]), lut.sample([0.5; 3]));
+        for component in x6.sample([0.5; 3]) {
+            assert!((component - 0.540_207_5).abs() < 1e-6);
+        }
+        metadata.camera_name = Some("Insta360 X4".into());
         assert!(matches!(
             resolve_color_lut(&metadata, ColorConversion::Auto),
             Err(Error::MissingCapability(_))
@@ -2988,6 +3023,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "underwater-ai")]
     fn assert_restoration_fixture(frame: &PanoramaFrame, color: [u8; 3], session: &StitchSession) {
         // Identical solid lenses cover the whole synthetic panorama. Check the
         // signal independently before comparing restoration paths with each other.
@@ -3000,7 +3036,7 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "gpu")]
+    #[cfg(all(feature = "gpu", feature = "underwater-ai"))]
     fn restoration_gpu_available() -> bool {
         if !crate::gpu::available_adapters().is_empty() {
             return true;
@@ -3012,8 +3048,9 @@ mod tests {
         false
     }
 
+    #[cfg(feature = "underwater-ai")]
     #[test]
-    fn restoration_bridge_applies_legacy_once_after_color_conversion() {
+    fn restoration_bridge_applies_ai_once_after_color_conversion() {
         ffmpeg::init().unwrap();
         let calibration = crate::calibration::synthetic_dual_fisheye_calibration(32, 32).unwrap();
         let projection = EquirectangularProjection {
@@ -3023,7 +3060,7 @@ mod tests {
         let motion = FrameMotion::global(Orientation::IDENTITY).unwrap();
         let cancel = AtomicBool::new(false);
         let options = crate::UnderwaterColorOptions {
-            mode: crate::UnderwaterColorMode::Legacy,
+            mode: crate::UnderwaterColorMode::Ai,
             ..Default::default()
         };
         let metadata = InsvMetadata {
@@ -3110,7 +3147,7 @@ mod tests {
                         StitchedVideoFrame::Rgb(frame) => frame,
                         #[cfg(feature = "gpu")]
                         StitchedVideoFrame::Yuv420(_) => {
-                            panic!("Legacy retains CPU restoration and RGB encoding")
+                            panic!("RGB source layouts must retain RGB encoding")
                         }
                     }
                 } else {
@@ -3219,7 +3256,7 @@ mod tests {
                 )
                 .unwrap();
             let StitchedVideoFrame::Rgb(video) = video else {
-                panic!("zero strength retains the historical RGB restoration fallback");
+                panic!("zero strength must preserve the RGB encoder path");
             };
             assert_eq!(image.as_rgb8(), expected.as_rgb8());
             assert_eq!(video.as_rgb8(), expected.as_rgb8());

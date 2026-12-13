@@ -862,6 +862,129 @@ fn packed_ten_bit_sdr_retains_native_samples_and_exports_explicit_eight_bit_outp
 }
 
 #[test]
+fn split_lens_processing_honors_evidence_on_either_input_without_changing_the_archive() {
+    use insta360_rs::media::{NativeColorProcessor, RecordingFrameRenderer};
+    use insta360_rs::ColorConversion;
+    let dir = tempfile::tempdir().unwrap();
+    let camera = "Insta360 X5";
+    let inputs = fixture(dir.path(), camera, 113, 6, Layout::Legacy, 6, "0", false);
+    let initial_tail = trailer(camera, 113, 6, Layout::Legacy);
+    let movie_sizes: Vec<_> = inputs
+        .paths()
+        .iter()
+        .map(|path| fs::metadata(path).unwrap().len() - initial_tail.len() as u64)
+        .collect();
+    let replace_trailers = |lens, fields: [&[u8]; 2]| {
+        for ((path, size), extra) in inputs.paths().iter().zip(&movie_sizes).zip(fields) {
+            let mut file = OpenOptions::new().append(true).open(path).unwrap();
+            file.set_len(*size).unwrap();
+            file.write_all(&trailer_with_fields(camera, lens, 6, Layout::Legacy, extra))
+                .unwrap();
+        }
+        RecordingSequence::single(inputs.clone()).unwrap()
+    };
+    let settings = StitchConfig {
+        color_conversion: ColorConversion::Preserve,
+        ..config()
+    };
+    let cancel = AtomicBool::new(false);
+    for (extra, normal, reason) in [
+        (&[0xe8, 12, 3][..], &[][..], "tone mapper"),
+        (&[0xe8, 12, 4], &[], "tone mapper"),
+        (&[0xa2, 13, 4, 64, 1, 64, 3], &[], "tone mapper"),
+        (&[0x80, 2, 1], &[], "projection"),
+        (&[0x88, 8, 1], &[], "projection"),
+        (&[0xd0, 11, 17], &[], "lens filter"),
+        (
+            &[0xa0, 4, 6, 0xc0, 6, 1],
+            &[0xa0, 4, 6, 0xc0, 6, 2],
+            "conflicting optical",
+        ),
+    ] {
+        for side in 0..2 {
+            let mut fields = [normal; 2];
+            fields[side] = extra;
+            let sequence = replace_trailers(113, fields);
+            let meta = &sequence.chapters[0].inspection.metadata;
+            if reason == "tone mapper" {
+                assert!(meta.has_hdr_declaration());
+                let mut native = NativeColorProcessor::new(
+                    sequence.clone(),
+                    ColorConversion::Preserve,
+                    Default::default(),
+                )
+                .unwrap();
+                assert!(!native.requires_processing(0).unwrap());
+                assert!(PairedReader::open(&sequence, Duration::ZERO)
+                    .unwrap()
+                    .next_pair(&cancel)
+                    .unwrap()
+                    .is_some());
+            } else if reason == "projection" {
+                assert!(!meta.supports_ai_stitching());
+                assert!(
+                    PairedPreviewReader::new(&sequence, PreviewAcceleration::Software).is_err()
+                );
+            } else {
+                let optics = insta360_rs::probe(&inputs).unwrap().optics;
+                assert!(optics.detected.is_none());
+                assert!(optics.ambiguity.unwrap().contains(reason));
+            }
+            let error = RecordingFrameRenderer::preflight(
+                &sequence,
+                &settings,
+                settings.projection,
+                &cancel,
+            )
+            .unwrap_err();
+            assert!(
+                error.to_string().contains(reason),
+                "{extra:?} on {side}: {error}"
+            );
+            let exporter = Exporter::from_sequence(sequence, settings.clone()).unwrap();
+            let error = exporter
+                .preflight_video(&VideoExportOptions::default())
+                .unwrap_err();
+            assert!(
+                error.to_string().contains(reason),
+                "{extra:?} on {side}: {error}"
+            );
+            let output = dir.path().join("blocked");
+            assert!(exporter
+                .export_frames(
+                    &output,
+                    FrameSelection::Indices(vec![0]),
+                    ImageExportOptions::default()
+                )
+                .wait()
+                .is_err());
+            assert!(!output.exists());
+        }
+    }
+    let fields = [
+        &[0xa2, 13, 4, 64, 3, 64, 1][..],
+        &[0xe8, 12, 3, 0x80, 2, 1, 0xd0, 11, 17][..],
+    ];
+    let _ = replace_trailers(113, fields);
+    let archive = dir.path().join("archived");
+    insta360_rs::extract(&inputs, &archive).unwrap();
+    for (input, extra) in fields.iter().enumerate() {
+        assert_eq!(
+            fs::read(archive.join(format!("input-{input:02}/extra-info/tail.bin"))).unwrap(),
+            trailer_with_fields(camera, 113, 6, Layout::Legacy, extra)
+        );
+    }
+    for (lens, fields) in [
+        (113, [&[][..], &[0xe8, 12, 1][..]]),
+        (115, [&[0xa0, 4, 8, 0xd0, 11, 17][..], &[0xa0, 4, 8][..]]),
+    ] {
+        let sequence = replace_trailers(lens, fields);
+        RecordingFrameRenderer::preflight(&sequence, &settings, settings.projection, &cancel)
+            .unwrap();
+    }
+}
+
+#[test]
 fn pq_hlg_and_dolby_reject_stitched_export_even_when_color_preserve_is_requested() {
     let directory = tempfile::tempdir().unwrap();
     let original = fixture(
@@ -1049,10 +1172,8 @@ fn legacy_and_packed_chapters_keep_recording_order_preview_boundaries_and_global
     }
 }
 
-fn restoration_exports_match_standalone_color_stage(
-    mode: insta360_rs::UnderwaterColorMode,
-    backend: ProcessingBackend,
-) {
+#[cfg(feature = "underwater-ai")]
+fn restoration_exports_match_standalone_color_stage(backend: ProcessingBackend) {
     let directory = tempfile::tempdir().unwrap();
     let input_path = directory.path().join("VID_restoration_00_001.insv");
     run(Command::new("ffmpeg")
@@ -1100,7 +1221,7 @@ fn restoration_exports_match_standalone_color_stage(
         )
         .wait()
         .unwrap();
-    settings.underwater_color.mode = mode;
+    settings.underwater_color.mode = insta360_rs::UnderwaterColorMode::Ai;
     let exporter = Exporter::new(inputs, settings.clone()).unwrap();
     let restored = exporter
         .export_frames(
@@ -1175,26 +1296,15 @@ fn restoration_exports_match_standalone_color_stage(
     );
 }
 
-#[test]
-fn legacy_restoration_is_applied_to_selected_images_and_stitched_video() {
-    restoration_exports_match_standalone_color_stage(
-        insta360_rs::UnderwaterColorMode::Legacy,
-        ProcessingBackend::Cpu,
-    );
-}
-
 #[cfg(feature = "underwater-ai")]
 #[test]
 fn ai_restoration_is_applied_to_selected_images_and_stitched_video() {
-    restoration_exports_match_standalone_color_stage(
-        insta360_rs::UnderwaterColorMode::Ai,
-        ProcessingBackend::Cpu,
-    );
+    restoration_exports_match_standalone_color_stage(ProcessingBackend::Cpu);
 }
 
-#[cfg(feature = "gpu")]
+#[cfg(all(feature = "gpu", feature = "underwater-ai"))]
 #[test]
-fn gpu_video_uses_rgb_restoration_when_underwater_color_is_enabled() {
+fn gpu_video_applies_ai_restoration_to_selected_images_and_stitched_video() {
     if insta360_rs::gpu::available_adapters().is_empty() {
         assert!(
             std::env::var_os("INSTA360_RS_REQUIRE_GPU").is_none(),
@@ -1202,10 +1312,7 @@ fn gpu_video_uses_rgb_restoration_when_underwater_color_is_enabled() {
         );
         return;
     }
-    restoration_exports_match_standalone_color_stage(
-        insta360_rs::UnderwaterColorMode::Legacy,
-        ProcessingBackend::Gpu,
-    );
+    restoration_exports_match_standalone_color_stage(ProcessingBackend::Gpu);
 }
 
 #[cfg(not(feature = "underwater-ai"))]
@@ -1533,11 +1640,10 @@ fn instance_preflight_retains_preparation_and_recovers_after_failed_rechecks() {
         .unwrap();
     let mut settings = config();
     settings.projection = None;
-    settings.underwater_color.mode = if cfg!(feature = "underwater-ai") {
-        insta360_rs::UnderwaterColorMode::Ai
-    } else {
-        insta360_rs::UnderwaterColorMode::Legacy
-    };
+    #[cfg(feature = "underwater-ai")]
+    {
+        settings.underwater_color.mode = insta360_rs::UnderwaterColorMode::Ai;
+    }
     let mut renderer = RecordingFrameRenderer::new(sequence, settings).unwrap();
     let reports = renderer.prepare_all(None, &cancel).unwrap();
     let projection = EquirectangularProjection {
@@ -1553,8 +1659,8 @@ fn instance_preflight_retains_preparation_and_recovers_after_failed_rechecks() {
     assert!(renderer
         .prepare_all(
             Some(EquirectangularProjection {
-                width: 16384,
-                height: 8192,
+                width: 127,
+                height: 64,
             }),
             &cancel,
         )
@@ -1594,85 +1700,83 @@ fn instance_preflight_retains_preparation_and_recovers_after_failed_rechecks() {
 fn native_color_needs_no_calibration_and_applies_ilog_before_independent_restoration() {
     use insta360_rs::media::NativeColorProcessor;
     use insta360_rs::{ColorConversion, UnderwaterColorMode, UnderwaterColorOptions};
-    let directory = tempfile::tempdir().unwrap();
-    let inputs = fixture(
-        directory.path(),
-        "Insta360 X5",
-        113,
-        6,
-        Layout::Tracks,
-        3,
-        "0.25",
-        false,
-    );
-    let mut sequence = RecordingSequence::single(inputs).unwrap();
-    sequence.chapters[0].inspection.metadata.offsets.clear();
-    sequence.chapters[0].inspection.metadata.recorded_color_mode =
-        Some(insta360_rs::container::RecordedColorMode::ILog);
-    let cancel = AtomicBool::new(false);
-    let mut reader = PairedReader::open(&sequence, Duration::ZERO).unwrap();
-    let pair = reader.next_pair(&cancel).unwrap().unwrap();
-    let mut original = NativeColorProcessor::new(
-        sequence.clone(),
-        ColorConversion::Preserve,
-        UnderwaterColorOptions::default(),
-    )
-    .unwrap();
-    assert!(!original.requires_processing(0).unwrap());
-    let original = original.process(&pair, None, &cancel).unwrap();
-    let lut = insta360_rs::color::CubeLut::load_bundled("studio-i-log-x5-rec709").unwrap();
-    #[cfg(not(feature = "underwater-ai"))]
-    let modes = [UnderwaterColorMode::Off, UnderwaterColorMode::Legacy];
-    #[cfg(feature = "underwater-ai")]
-    let modes = [
-        UnderwaterColorMode::Off,
-        UnderwaterColorMode::Legacy,
-        UnderwaterColorMode::Ai,
-    ];
-    for mode in modes {
-        let options = UnderwaterColorOptions {
-            mode,
-            ..UnderwaterColorOptions::default()
-        };
-        let mut processor =
-            NativeColorProcessor::new(sequence.clone(), ColorConversion::Auto, options).unwrap();
-        assert!(
-            processor.requires_processing(0).unwrap(),
-            "Auto resolves I-Log even when restoration is Off"
+    for (name, lens_id, lut_id) in [
+        ("Insta360 X5", 113, "studio-i-log-x5-rec709"),
+        ("Insta360 X6", 193, "studio-i-log-x6-rec709"),
+    ] {
+        let directory = tempfile::tempdir().unwrap();
+        let inputs = fixture(
+            directory.path(),
+            name,
+            lens_id,
+            6,
+            Layout::Tracks,
+            3,
+            "0.25",
+            false,
         );
-        assert_eq!(
-            processor.preflight(Some(128), &cancel).unwrap()[0].width,
-            64,
-            "native processing does not upscale"
-        );
-        let actual = processor.process(&pair, None, &cancel).unwrap();
-        let repeated = processor.process(&pair, None, &cancel).unwrap();
-        let mut reference = insta360_rs::underwater::UnderwaterColorSession::prepare(
-            options,
-            64,
-            64,
-            12,
-            1,
-            &insta360_rs::assets::BundledAssetProvider,
+        let mut sequence = RecordingSequence::single(inputs).unwrap();
+        sequence.chapters[0].inspection.metadata.offsets.clear();
+        sequence.chapters[0].inspection.metadata.recorded_color_mode =
+            Some(insta360_rs::container::RecordedColorMode::ILog);
+        let cancel = AtomicBool::new(false);
+        let mut reader = PairedReader::open(&sequence, Duration::ZERO).unwrap();
+        let pair = reader.next_pair(&cancel).unwrap().unwrap();
+        let mut original = NativeColorProcessor::new(
+            sequence.clone(),
+            ColorConversion::Preserve,
+            UnderwaterColorOptions::default(),
         )
         .unwrap();
-        for index in 0..2 {
-            let mut expected = original[index].as_rgb8().to_vec();
-            lut.apply_rgb8(&mut expected).unwrap();
-            reference.reset();
-            reference
-                .process_rgb8(&mut expected, pair.timestamp_micros as f64 / 1_000_000.0)
-                .unwrap();
-            assert_eq!(actual[index].as_rgb8(), expected);
-            assert_eq!(actual[index].as_rgb8(), repeated[index].as_rgb8());
-        }
-        assert!(matches!(
-            processor.process(&pair, None, &AtomicBool::new(true)),
-            Err(insta360_rs::Error::Cancelled)
-        ));
-        if mode == UnderwaterColorMode::Legacy {
-            assert!(processor.preflight(Some(32), &cancel).is_err());
-        } else {
+        assert!(!original.requires_processing(0).unwrap());
+        let original = original.process(&pair, None, &cancel).unwrap();
+        let lut = insta360_rs::color::CubeLut::load_bundled(lut_id).unwrap();
+        for mode in [
+            UnderwaterColorMode::Off,
+            #[cfg(feature = "underwater-ai")]
+            UnderwaterColorMode::Ai,
+        ] {
+            let options = UnderwaterColorOptions {
+                mode,
+                ..UnderwaterColorOptions::default()
+            };
+            let mut processor =
+                NativeColorProcessor::new(sequence.clone(), ColorConversion::Auto, options)
+                    .unwrap();
+            assert!(
+                processor.requires_processing(0).unwrap(),
+                "Auto resolves I-Log even when restoration is Off"
+            );
+            assert_eq!(
+                processor.preflight(Some(128), &cancel).unwrap()[0].width,
+                64,
+                "native processing does not upscale"
+            );
+            let actual = processor.process(&pair, None, &cancel).unwrap();
+            let repeated = processor.process(&pair, None, &cancel).unwrap();
+            let mut reference = insta360_rs::underwater::UnderwaterColorSession::prepare(
+                options,
+                64,
+                64,
+                12,
+                1,
+                &insta360_rs::assets::BundledAssetProvider,
+            )
+            .unwrap();
+            for index in 0..2 {
+                let mut expected = original[index].as_rgb8().to_vec();
+                lut.apply_rgb8(&mut expected).unwrap();
+                reference.reset();
+                reference
+                    .process_rgb8(&mut expected, pair.timestamp_micros as f64 / 1_000_000.0)
+                    .unwrap();
+                assert_eq!(actual[index].as_rgb8(), expected);
+                assert_eq!(actual[index].as_rgb8(), repeated[index].as_rgb8());
+            }
+            assert!(matches!(
+                processor.process(&pair, None, &AtomicBool::new(true)),
+                Err(insta360_rs::Error::Cancelled)
+            ));
             let scaled = processor.process(&pair, Some(32), &cancel).unwrap();
             assert_eq!((scaled[0].width(), scaled[0].height()), (32, 32));
         }
@@ -1694,14 +1798,21 @@ fn frame_preflight_checks_dimensions_color_resources_and_exact_pair_contract() {
         false,
     );
     let sequence = RecordingSequence::single(inputs).unwrap();
-    let mut settings = config();
-    settings.underwater_color.mode = insta360_rs::UnderwaterColorMode::Legacy;
+    let settings = StitchConfig {
+        #[cfg(feature = "underwater-ai")]
+        underwater_color: insta360_rs::UnderwaterColorOptions {
+            mode: insta360_rs::UnderwaterColorMode::Ai,
+            ..Default::default()
+        },
+        ..config()
+    };
     let cancel = AtomicBool::new(false);
     for projection in [
         EquirectangularProjection {
-            width: 64,
+            width: 63,
             height: 32,
         },
+        #[cfg(feature = "underwater-ai")]
         EquirectangularProjection {
             width: 16384,
             height: 8192,
@@ -1735,6 +1846,7 @@ fn frame_preflight_checks_dimensions_color_resources_and_exact_pair_contract() {
     assert!(renderer.render(&pair, projection, &cancel).is_err());
 }
 
+#[cfg(feature = "underwater-ai")]
 #[test]
 fn continuous_renderers_retain_independent_color_history_and_reset_for_stills() {
     use insta360_rs::media::{NativeColorProcessor, RecordingFrameRenderer};
@@ -1753,7 +1865,7 @@ fn continuous_renderers_retain_independent_color_history_and_reset_for_stills() 
     ))
     .unwrap();
     let options = UnderwaterColorOptions {
-        mode: UnderwaterColorMode::Legacy,
+        mode: UnderwaterColorMode::Ai,
         ..Default::default()
     };
     let cancel = AtomicBool::new(false);
@@ -1878,6 +1990,7 @@ fn continuous_renderers_retain_independent_color_history_and_reset_for_stills() 
     );
 }
 
+#[cfg(feature = "underwater-ai")]
 #[test]
 fn failed_second_lens_resets_both_continuous_color_histories() {
     use insta360_rs::media::NativeColorProcessor;
@@ -1896,7 +2009,7 @@ fn failed_second_lens_resets_both_continuous_color_histories() {
     ))
     .unwrap();
     let options = UnderwaterColorOptions {
-        mode: UnderwaterColorMode::Legacy,
+        mode: UnderwaterColorMode::Ai,
         ..Default::default()
     };
     let processor =

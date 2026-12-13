@@ -1,7 +1,7 @@
 //! Independent MNN execution of the verified Studio neural restoration graph.
 use super::resize::rgb8 as resize_rgb8;
 use super::{
-    ilut::IntegerLut,
+    ilut::{IntegerLut, EDGE, ENTRIES},
     model::Model,
     style::{Database, Style},
 };
@@ -10,8 +10,6 @@ use crate::{
     Result,
 };
 
-const EDGE: usize = 17;
-const ENTRIES: usize = EDGE * EDGE * EDGE;
 const UPDATE_INTERVAL: u64 = 10;
 
 #[derive(Clone, Copy)]
@@ -149,7 +147,7 @@ impl AiSession {
             output: vec![0.0; ENTRIES * 3],
             smoothed: vec![0.0; ENTRIES * 3],
             style_vector: [0.0; 256],
-            lut: IntegerLut::from_grid(16, 17, vec![[0; 3]; ENTRIES])?,
+            lut: IntegerLut::new(),
             frame: 0,
             preview_clock: PreviewClock::default(),
         })

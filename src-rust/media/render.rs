@@ -299,7 +299,7 @@ impl RecordingFrameRenderer {
         fallback: Option<GpuFailure>,
         context: &ExportContext,
     ) -> Result<Self> {
-        config.seam_mode.validate_capabilities()?;
+        config.seam_mode.validate_for(&sequence)?;
         let dimensions = inspect_frame_dimensions(&sequence)?;
         if let Some(projection) = config.projection {
             validate_projection(projection)?;

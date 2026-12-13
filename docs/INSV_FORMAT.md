@@ -504,13 +504,17 @@ and broad purpose are defined.
 | `0x1C` | Static ISP           | X5/X6 sized ISP block with opaque processing parameters                 |
 | `0x1D` | AE flicker           | X5/X6 camera-clock timestamps and recorded state bytes                  |
 | `0x1E` | Vehicle info         | Opaque vehicle-specific telemetry                                       |
+| `0x39` | Panorama rotation    | Descriptor label only. The payload remains opaque.                      |
+| `0x3D` | Trim offsets         | Studio `TEO1` frame counts for main and proxy exposure clocks           |
 | `0x80` | Time map             | Opaque edited-to-original time mapping                                  |
 
-Unknown IDs and formats are extension points. A reader MAY expose their payload
-bytes without decoding them. A preserving writer SHOULD retain unknown records
-and MUST NOT replace them with an empty or guessed interpretation. Historical
-variants can assign different semantics to IDs `0x11` and `0x12`; these records
-remain opaque without an identified encoding profile.
+The [ExtraType list](insv-evidence/extra-info.json) also names records 31–42 and
+48–61. The declaration for ID 57 is panorama rotation. The descriptor reserves
+zero as a query for all records. Unknown IDs and formats are extension points. A
+reader MAY expose their payload bytes without decoding them. A preserving writer
+SHOULD retain unknown records and MUST NOT replace them with an empty or guessed
+interpretation. Historical variants can assign different semantics to IDs `0x11`
+and `0x12`; these records remain opaque without an identified encoding profile.
 
 ### X4 auxiliary records
 
@@ -604,9 +608,13 @@ coerced into the expected type.
 ### Field registry
 
 This registry defines the metadata subset covered by this specification.
-Implementation coverage is identified below. Unlisted fields remain opaque.
-Numeric values and field presence MUST be retained separately; an absent field
-is not necessarily equivalent to the enum's `Unknown` value.
+Implementation coverage is identified below. Unlisted fields remain opaque. The
+[Studio field inventory](insv-evidence/extra-info.json) records the 211
+top-level fields, their wire declarations, selected nested definitions and the
+57 ExtraType values. Presence and numeric values carry independent information.
+A descriptor name alone does not establish units or decoding support. Both the
+unpack manifest and photogrammetry record inventory include `record_type` when
+known. The numeric ID and payload encoding remain separate.
 
 | Field | Wire        | Meaning                                                                                                                                                      |
 | ----: | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -623,14 +631,14 @@ is not necessarily equivalent to the enum's `Unknown` value.
 |    27 | 2, message  | Crop window, defined below                                                                                                                                   |
 |    28 | 1, `f64`    | Gyro timestamp adjustment; interpreted as milliseconds by the project                                                                                        |
 |    29 | 0, bool     | Whether gyro timestamp adjustment is declared                                                                                                                |
-|    30 | 0, `u32`    | Legacy timelapse interval; field 59 selects milliseconds versus seconds                                                                                      |
+|    30 | 0, `u32`    | Integer timelapse interval with units declared by field 59                                                                                                   |
 |    31 | 2, bytes    | Recorded IMU calibration; observed X5 layout is six little-endian f64 values followed by u64 (56 bytes); bias semantics and timestamp unit remain unverified |
 |    44 | 2, vector   | Intended rendered/exported dimensions                                                                                                                        |
 |    53 | 2, string   | Current V2 calibration                                                                                                                                       |
 |    54 | 2, string   | Current V3 calibration                                                                                                                                       |
 |    55 | 2, string   | Original V2 calibration                                                                                                                                      |
 |    56 | 2, string   | Original V3 calibration                                                                                                                                      |
-|    59 | 0, bool     | Legacy interval is in milliseconds when true, seconds when false                                                                                             |
+|    59 | 0, bool     | Field 30 uses milliseconds when true and seconds when false                                                                                                  |
 |    62 | 0, bool     | Raw inertial sample layout flag                                                                                                                              |
 |    64 | 0, enum     | Gyro/video presentation-time mapping strategy                                                                                                                |
 |    65 | 2, message  | Inertial measurement ranges, defined below                                                                                                                   |
@@ -658,14 +666,32 @@ is not necessarily equivalent to the enum's `Unknown` value.
 |   186 | 0, enum     | Lens-accessory mapping recognized by the project                                                                                                             |
 |   193 | 0, bool     | X5 P3 correction/fallback flag recognized by the project                                                                                                     |
 
-Field `30` is defined here as an integer. The current parser instead interprets
-a wire-5 float at this field number and retains the wire-0 integer as an unknown
-field. Float acceptance is an implementation behavior whose applicability to
-recorded files is not established by this specification. Field `133`, when
-present, takes precedence over a derived legacy interval. Fields `145`, `186`,
-and `193` are extension interpretations and MUST NOT be required for general
-metadata decoding. Field `145` is not an authoritative accessory-selection field
-merely because profile-like messages occur within it.
+Field `30` is a uint32 varint. A value with another wire type remains in
+`unknown_fields`. A positive direct interval in field 133 takes priority.
+`InsvMetadata::timelapse_duration` applies the field 59 unit marker to the
+remaining interval. Positive intervals and group subtypes 2, 8 and 9 prevent
+ordinary motion alignment. A subtype alone supplies no interval. Field 20 is
+signed. Only positive nominal frame rates can substitute for missing sample
+timing. The declaration in field 145 is outside this Studio descriptor. Embedded
+profile names alone cannot establish accessory state.
+
+`InsvMetadata::capture_details` decodes additional fields on demand. Repeated
+declarations retain their order, including unknown enum codes. The original wire
+fields remain available for inspection and archiving.
+
+| Fields       | Interpretation                                                                                                                           |
+| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| 32           | EVO mode, where 1 means 180 degrees and 2 means 360 degrees. Only an unambiguous 360 declaration qualifies for panoramic identification. |
+| 78, 195, 196 | Declared, original and final positive rational rates. Track sample timestamps determine presentation order.                              |
+| 107, 157     | Recorded AI switch and separate stitching recommendation. Recommendation 1 is AI 2.                                                      |
+| 154, 155     | Unsigned trim boundaries. These values do not establish an exposure-clock origin.                                                        |
+| 187, 192     | Accessory offset and individual camera, dual and refined calibration strings.                                                            |
+| 197, 206     | V8 offset and ordered pairs of signed version and offset string. These declarations never substitute for a qualified projection.         |
+| 203, 204     | Main and optional video depths. Codes 1 through 4 denote 8, 10, 12 and 16 bits.                                                          |
+| 205          | BT.709, Display P3, BT.2020 HLG or Dolby Vision 8.4. Any HLG or Dolby declaration blocks SDR stitching and restoration.                  |
+| 212          | Nested fields 7, 8 and 9 carry the LUT name, capture color mode and LUT level. Only the camera profile can select an installed LUT.      |
+| 215, 221     | Variable-frame-rate marker and small thumbnail encoding. Both thumbnail enums include HEVC.                                              |
+| 222          | Electronic stabilization crop with float height, width and shifts plus a validity flag. Sensor geometry uses field 27 independently.     |
 
 ### Layout and processing enums
 
@@ -681,13 +707,11 @@ respective enum; they MUST NOT select the first known variant by default.
 |   130 | `0` unknown; `1` 0 degrees; `2` 90 degrees; `3` 180 degrees; `4` 270 degrees                                                                     |
 |   131 | `0` unknown; `1` single-stream file; `2` two streams in separate files; `3` two tracks in one file; `4` two tracks in reversed order             |
 |   132 | `0` unknown; `1` H.264; `2` H.265; `3` MJPEG; `4` H.264 intra; `5` H.265 intra                                                                   |
-|   136 | `0` unknown; `1` V1; `2` V2; `3` V3; `4` V6                                                                                                      |
+|   136 | `0` unknown, `1` V1, `2` V2, `3` V3, `4` V6, `5` V8                                                                                              |
 
-The value `4` in field `136` means calibration V6, not calibration V4. The
-project currently maps codec field `132` differently: `1` unknown, `2` H.264,
-`3` H.265, and `4` MJPEG. This mapping conflicts with the wire enum above.
-Preserve the raw number and determine the encoded codec from the actual track
-sample entry; do not dispatch a decoder from the project's metadata enum alone.
+Field 136 enumerates capture generations. The numeric projection value in an
+offset string uses a separate numbering scheme. Field 132 now follows the wire
+enum above. Decoder selection uses the actual video track.
 
 Fields exposed by an API as `videoTrackCount` and `reverseVideoTrackOrder` can
 be derived from actual tracks and fields `80`/`131`; they are not additional
@@ -713,15 +737,20 @@ needed to render that state.
 |             10 | Dive Case Pro underwater                    |
 |             11 | Dive Case Pro above water                   |
 |             12 | ND128                                       |
+|             13 | Filter joystick                             |
+|             14 | G01 protector                               |
 
 | Field | Values                                                                                                                                                                                                                                                    |
 | ----: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 |   104 | `0` unknown; `1` plastic; `2` glass; `3` off; `4` averaged plastic/glass; `5` ND16; `6` ND32; `7` ND64; `8` ND128                                                                                                                                         |
 |   186 | `0` unknown; `1` standard; `2` black-mist filter; `3` wide-angle lens; `4` adjustable macro; `5` anamorphic; `6` star filter; `7` ND filter; `8` micro lens; `9` 5 cm micro lens; `10` 11.6 cm micro lens; `11` 21.5 cm micro lens; `12` 38 cm micro lens |
 
-Camera identity is part of accessory interpretation. The same numeric lens ID
-can have different camera-family meanings. A missing or unsupported accessory
-conversion MUST NOT silently use bare-air calibration.
+The [lens accessory enum](insv-evidence/extra-info.json) includes codes 13–31.
+In particular, codes 16, 17 and 18 identify ND16, ND32 and ND64. Code 21
+identifies a diving housing. These codes have a different numbering scheme from
+field 68. Camera identity is part of accessory interpretation. The same numeric
+lens ID can have different camera-family meanings. A missing or unsupported
+accessory conversion MUST NOT silently use bare-air calibration.
 
 ### Nested crop and inertial configuration
 
@@ -778,8 +807,11 @@ Startrail photo, `23` dashcam video, and `24` virtual-PTZ video. Photo values
 share the metadata namespace; they do not make still-image payloads part of this
 INSV video specification. Unlisted values remain unknown.
 
-Grouping, dimension-vector, and rational-frame-rate messages are currently
-retained as top-level unknown values by the project rather than interpreted.
+The [Studio descriptor](insv-evidence/extra-info.json) lists the complete
+`SubMediaType` enum through 36, including ordinary video (25), IEV video (27),
+concert (33), dual scene (34) and portrait video (36). The parser retains the
+raw group subtype in `RecordingGroup::capture_type`. Dimension vectors and
+rational frame rates remain available through `capture_details()`.
 
 ## Lens calibration encoding
 
@@ -998,6 +1030,25 @@ common profile, they are milliseconds. The shutter value remains seconds in both
 profiles. General exposure-to-video mapping can require additional mapping data;
 the timestamp/shutter pair alone does not implement field-64 strategy `2`.
 
+### Trim exposure offsets
+
+Exposure-file mapping reads record `0x3D`. Its format-0 version-1 payload has a
+28-byte prefix. All integer fields are little-endian.
+
+| Byte offset |   Size | Meaning                                                                 |
+| ----------: | -----: | ----------------------------------------------------------------------- |
+|           0 |      4 | ASCII `TEO1`                                                            |
+|           4 |      2 | Unsigned version                                                        |
+|           6 |      2 | Unsigned presence mask                                                  |
+|       8, 12 | 4 each | Signed frame offsets for `0x04` and `0x0C`, mask bits 0 and 1           |
+|      16, 20 | 4 each | Signed frame offsets for proxy channels `0x34` and `0x36`, bits 2 and 3 |
+|          24 |      4 | Preserved, meaning unconfirmed                                          |
+
+A nonnegative offset with its bit set advances the corresponding base exposure
+index. See
+[exposure alignment](stabilization.md#aligning-exposure-indexed-recordings) for
+compaction, nearest-sample ties, trimming and coverage.
+
 ### Frame timestamps, GPS, and edited time
 
 Frame-PTS record `0x06` contains consecutive LE `i64` values without per-value
@@ -1181,7 +1232,7 @@ and end-to-end media export are separate support levels.
 | Capability                                     | Current support                                                                                                                                                 |
 | ---------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Input discovery                                | One or two existing files; conventional `_00_`/`_10_` pairing; primary ordered first                                                                            |
-| Camera identification                          | ONE X, ONE X2, X3, X4, X5, X6 and registered aliases; unknown names retained                                                                                    |
+| Camera identification                          | ONE, ONE R/RS 360, ONE X, ONE X2, X3, X4, X4 Air, X5, X6 and registered aliases. Other named cameras may be inspection-only                                     |
 | V3 indexed inspection                          | Boxed and unboxed tails supported within parser limits, including empty directories and record regions                                                          |
 | V3 sequential inspection                       | Boxed and unboxed backward-chain parsing supported, including empty/header-only tails                                                                           |
 | Genuine V2 tail                                | Extraction preserves JSON metadata and gyro envelope; bounded `InsvReader` inspection is not implemented                                                        |
@@ -1193,7 +1244,7 @@ and end-to-end media export are separate support levels.
 | CPU/GPU projection                             | V1, V2, V3, V6 subject to registered lens geometry and valid model normalization                                                                                |
 | Accessory conversion                           | Verified V6 routes for X5, X4, X4 Air supplier lenses and X6; X5 standard and Pro routes use native lens-ID curves; see [housing contracts](housings.md)        |
 | Primary gyro                                   | Common and packed raw V3 samples; explicit raw flag required                                                                                                    |
-| Exposure                                       | Flat V3 primary and secondary payload decoders                                                                                                                  |
+| Exposure                                       | V3 primary and secondary clocks with signature-qualified trim offsets                                                                                           |
 | Frame PTS, GPS, secondary IMU, other telemetry | Raw record access; no complete typed processing path                                                                                                            |
 | Calibrated panorama image/video export         | Registered V1/V2/V3/V6 calibration with validated dual-track, two-file or metadata-proven packed panoramas; see the housing catalog and decoded-layout contract |
 | Stabilization                                  | Qualified X4/X5/X6 compact-raw IMU, gravity fusion and exposure/PTS alignment; readout correction in qualified X4/X5/X6 sensor modes                            |

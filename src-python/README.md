@@ -38,11 +38,11 @@ print(report.manifest_path, report.stream_count, report.record_count)
 ```
 
 The target folder must be absent or empty and must not be a symbolic link. A
-single path discovers its legacy sibling; an explicit pair can be supplied as a
-list. Extraction preserves raw packets and records, writes decoded metadata and
-playable stream copies where supported, and publishes a JSON manifest. Video and
-audio are copied without decoding or re-encoding. The call releases the GIL and
-returns an `ExtractionReport` containing absolute output paths, counts, and
+single path discovers its paired lens file; an explicit pair can be supplied as
+a list. Extraction preserves raw packets and records, writes decoded metadata
+and playable stream copies where supported, and publishes a JSON manifest. Video
+and audio are copied without decoding or re-encoding. The call releases the GIL
+and returns an `ExtractionReport` containing absolute output paths, counts, and
 warnings.
 
 Media acceleration is selected separately from the stitching backend. The

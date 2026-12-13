@@ -99,12 +99,57 @@ mod tests {
                 OpenCvLinearSvm::parse_xml(&asset.bytes).unwrap();
             }
         }
-        let group = bundle.group("ai-seam-coreml-v22").unwrap();
-        assert_eq!(group.members.len(), 8);
+        let video = bundle.group("ai-seam-studio-video-13001").unwrap();
+        assert_eq!(video.members.len(), 6);
         assert_eq!(
-            group.compatibility.qualification,
+            video.compatibility.qualification,
             AssetQualification::Unqualified
         );
+        assert!(video.members.iter().any(|id| id == "desktop-ai-stitcher"));
+        for member in &video.members {
+            let asset = bundle.asset(member).unwrap();
+            assert_eq!(asset.kind, AssetKind::AiStitch);
+            assert_eq!(asset.compatibility, video.compatibility);
+        }
+    }
+
+    #[test]
+    fn selected_video_model_matches_the_bundled_studio_catalog() {
+        let bundle = BundledAssetProvider::manifest().unwrap();
+        let catalog = bundle
+            .load_verified(
+                &BundledAssetProvider,
+                "studio-model-catalog",
+                AssetPolicy::Required,
+            )
+            .unwrap()
+            .unwrap();
+        let catalog: serde_json::Value = serde_json::from_slice(&catalog.bytes).unwrap();
+        let entries = catalog["model_config"].as_array().unwrap();
+        let ids: std::collections::HashSet<_> = entries
+            .iter()
+            .map(|entry| entry["id"].as_u64().unwrap())
+            .collect();
+        assert_eq!(ids.len(), 87);
+        assert_eq!(ids.len(), entries.len());
+        let video = entries.iter().find(|entry| entry["id"] == 13001).unwrap();
+        let group = bundle.group("ai-seam-studio-video-13001").unwrap();
+        for member in &group.members {
+            let asset = bundle.asset(member).unwrap();
+            let kind = if member == "desktop-ai-stitcher" {
+                "mnn_model"
+            } else {
+                "coreml_model"
+            };
+            let basename = video[kind]["model"].as_str().unwrap();
+            assert!(asset
+                .provenance
+                .source_path
+                .as_deref()
+                .unwrap()
+                .split('/')
+                .any(|part| part == basename));
+        }
     }
 
     #[test]

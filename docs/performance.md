@@ -4,10 +4,18 @@
 
 GPU projection, seam analysis and underwater restoration are separate stages.
 The renderer applies the AquaVision integer LUT on GPU and reads back only a
-224×224 analysis image when its CPU neural session needs an update. The final
+224×224 analysis image when its neural session needs an update. The final
 RGB/YUV output is still read back; native decoder-surface import is not implied.
 See
 [restoration architecture](housings.md#gpu-pixel-processing-and-cpu-fallback).
+
+MNN uses high precision for neural inference. On Metal, the SDK disables
+per-session kernel timing so independent sessions use the same convolution
+selection. Different winning kernels can change rounding near an integer LUT
+boundary. This keeps GPU inference active and trades the search for the fastest
+kernel for repeatable results. The sequence export tests compare every RGB byte
+on fresh, backward and repeated still requests with restoration both off and on.
+Vulkan keeps its existing tuning policy.
 
 Seam analysis shares image pyramids, caches integer reference gradients,
 combines chroma support/interpolation, and prepares grayscale/validity in one
@@ -100,10 +108,9 @@ their mask, motion and color state for each frame.
 Adaptive preview sizes also reuse restoration preparation. AI models consume
 fixed 224×224 and 256×256 tensors independently of preview dimensions, so a
 resize updates source dimensions and history while retaining model sessions,
-verified style data, LUT storage and all inference allocations. Legacy keeps its
-verified, strength-adjusted LUT and reuses scratch capacity for resized images.
-This avoids model/asset preparation during each adaptive tier transition. It
-does not remove inference or per-pixel restoration work from displayed frames.
+verified style data, LUT storage and all inference allocations. This avoids
+model/asset preparation during each adaptive tier transition. It does not remove
+inference or per-pixel restoration work from displayed frames.
 
 Source housing masks are prepared at decoded lens resolution even for a small
 panorama preview. The fixed-point distance transform uses separate forward and

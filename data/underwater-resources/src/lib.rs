@@ -13,10 +13,6 @@ pub const PAYLOADS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/underwater/model198.ins"),
     ),
     (
-        "underwater/underwater.ilut",
-        include_bytes!("../assets/underwater/underwater.ilut"),
-    ),
-    (
         "underwater/style-database.bin",
         include_bytes!("../assets/underwater/style-database.bin"),
     ),

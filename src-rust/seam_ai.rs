@@ -48,23 +48,32 @@ impl SeamModel {
     pub fn new() -> Result<Self> {
         #[cfg(feature = "ai-stitching")]
         {
-            use crate::assets::{AssetPolicy, BundledAssetProvider};
-            let bundle = BundledAssetProvider::manifest()?;
-            let asset = bundle
-                .load_verified(
-                    &BundledAssetProvider,
-                    "ai-seam-studio-video-213-mnn",
-                    AssetPolicy::Required,
-                )?
-                .expect("required asset");
-            Ok(Self {
-                model: crate::mnn::Model::open(&asset.bytes, 213)?,
-            })
+            Self::with_backend(crate::mnn::BackendPreference::Auto)
         }
         #[cfg(not(feature = "ai-stitching"))]
         Err(crate::Error::MissingCapability(
             unavailable_reason().expect("disabled feature").into(),
         ))
+    }
+
+    #[cfg(feature = "ai-stitching")]
+    fn with_backend(preference: crate::mnn::BackendPreference) -> Result<Self> {
+        use crate::assets::{AssetPolicy, BundledAssetProvider};
+        let asset = BundledAssetProvider::manifest()?
+            .load_verified(
+                &BundledAssetProvider,
+                "desktop-ai-stitcher",
+                AssetPolicy::Required,
+            )?
+            .expect("required asset");
+        Ok(Self {
+            model: crate::mnn::Model::open_with_backend(
+                &asset.bytes,
+                crate::mnn::VIDEO_MODEL_ID,
+                1,
+                preference,
+            )?,
+        })
     }
 
     /// Inputs are NCHW `[1,3,544,64]`: the native preprocessing replicates
@@ -118,6 +127,8 @@ impl SeamModel {
 pub(crate) mod tests {
     use super::*;
 
+    const REFERENCE: &[u8] = include_bytes!("../tests/fixtures/seam-mnn-reference-13001.bin");
+
     fn gray(x: i32, y: i32) -> f32 {
         let (gx, rx) = (x.div_euclid(8), x.rem_euclid(8));
         let (gy, ry) = (y.div_euclid(8), y.rem_euclid(8));
@@ -143,20 +154,9 @@ pub(crate) mod tests {
         plane.repeat(3)
     }
 
-    fn model_with_backend(preference: crate::mnn::BackendPreference) -> Result<SeamModel> {
-        let original = insta360_rs_data_ai_stitch_video::PAYLOADS
-            .iter()
-            .find(|(path, _)| *path == "models/ai-seam-studio-video-213/model.ins")
-            .unwrap()
-            .1;
-        Ok(SeamModel {
-            model: crate::mnn::Model::open_with_backend(original, 213, 1, preference)?,
-        })
-    }
-
     #[test]
     fn every_flow_value_matches_independent_direct_mnn_reference() {
-        let model = model_with_backend(crate::mnn::BackendPreference::Cpu).unwrap();
+        let model = SeamModel::with_backend(crate::mnn::BackendPreference::Cpu).unwrap();
         assert_eq!(model.model.backend().unwrap(), "cpu");
         assert_complete_reference(model);
     }
@@ -165,7 +165,7 @@ pub(crate) mod tests {
     #[ignore = "requires an isolated MNN GPU process; run the GPU shipping check"]
     fn gpu_every_flow_value_matches_independent_direct_mnn_reference() {
         for _ in 0..2 {
-            let model = match model_with_backend(crate::mnn::BackendPreference::Gpu) {
+            let model = match SeamModel::with_backend(crate::mnn::BackendPreference::Gpu) {
                 Ok(model) => model,
                 Err(crate::Error::MissingCapability(message))
                     if std::env::var("INSTA360_RS_REQUIRE_MNN_GPU").as_deref() != Ok("1") =>
@@ -193,7 +193,7 @@ pub(crate) mod tests {
     fn assert_complete_reference(mut model: SeamModel) {
         // The reference uses the direct MNN C++ API, without this adapter or
         // shim. See tests/reference/README.md for generation and input recipe.
-        let bytes = include_bytes!("../tests/fixtures/seam-mnn-reference-v1.bin");
+        let bytes = REFERENCE;
         assert_eq!(&bytes[..8], b"ISAIREF1");
         assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 7);
         let mut references = bytes[12..]
@@ -259,7 +259,7 @@ pub(crate) mod tests {
 
     #[test]
     fn rejects_wrong_shapes_nonfinite_values_and_invalid_coverage() {
-        let mut model = model_with_backend(crate::mnn::BackendPreference::Cpu).unwrap();
+        let mut model = SeamModel::with_backend(crate::mnn::BackendPreference::Cpu).unwrap();
         let mut first = input(0, 0);
         let second = first.clone();
         let mut mask = vec![1.0; 544 * 64];
@@ -278,18 +278,28 @@ pub(crate) mod tests {
 
     #[test]
     fn verifies_original_and_decoded_resource_identity_before_native_parsing() {
+        use crate::assets::sha256;
+        let reference: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/seam-mnn-reference-13001.json"
+        ))
+        .unwrap();
+        assert_eq!(reference["model_id"], crate::mnn::VIDEO_MODEL_ID);
+        assert_eq!(reference["fixture_sha256"], sha256(REFERENCE).to_hex());
         let original = insta360_rs_data_ai_stitch_video::PAYLOADS
             .iter()
-            .find(|(path, _)| path.ends_with("/model.ins"))
+            .find(|(path, _)| *path == "models/ai_stitcher.ins")
             .unwrap()
             .1;
-        let decoded = crate::mnn::decode_model(original, 213).unwrap();
-        assert_eq!(decoded.len(), 4_002_160);
-        assert!(crate::mnn::decode_model(&original[..2000], 213).is_err());
+        let decoded = crate::mnn::decode_model(original, 13_001).unwrap();
+        assert_eq!(reference["original_sha256"], sha256(original).to_hex());
+        assert_eq!(reference["decoded_sha256"], sha256(&decoded).to_hex());
+        assert_eq!(decoded.len(), 2_034_040);
+        assert!(crate::mnn::decode_model(&original[..2000], 13_001).is_err());
+        assert!(crate::mnn::decode_model(original, 213).is_err());
         assert!(crate::mnn::decode_model(original, 214).is_err());
         let mut corrupt = original.to_vec();
         corrupt[4000] ^= 1;
-        assert!(crate::mnn::decode_model(&corrupt, 213).is_err());
+        assert!(crate::mnn::decode_model(&corrupt, 13_001).is_err());
     }
 }
 
