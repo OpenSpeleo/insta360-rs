@@ -213,6 +213,9 @@ class FrameExportIntegrationTests(ExportFixtureMixin, unittest.TestCase):
         self.assertEqual(report.target_lens_id, 113)
         self.assertEqual(report.evidence, "encoded_lens")
         self.assertFalse(report.sensor_crop_applied)
+        self.assertFalse(report.cooling_shell)
+        self.assertFalse(report.bullet_time)
+        self.assertFalse(report.guard_material_unknown)
         assert_readonly(self, result, ["optics"])
         assert_readonly(
             self,
@@ -225,8 +228,24 @@ class FrameExportIntegrationTests(ExportFixtureMixin, unittest.TestCase):
                 "source_lens_id",
                 "target_lens_id",
                 "sensor_crop_applied",
+                "cooling_shell",
+                "bullet_time",
+                "guard_material_unknown",
             ],
         )
+
+    def test_cooling_shell_requires_a_selected_mode(self):
+        for mode, expected in [(0, False), (1, True), (2, True), (3, False)]:
+            metadata = calibrated_metadata() + varint(105 << 3) + varint(mode)
+            metadata += varint(106 << 3) + varint(1)
+            source = self.root / f"cooling-{mode}.insv"
+            source.write_bytes(
+                (self.fixture_root / "dual-lens.mp4").read_bytes() + trailer(metadata)
+            )
+            result = api.export_frames(
+                source, self.root / f"frames-{mode}", indices=[0], config=cpu_config()
+            )
+            self.assertIs(result.optics.cooling_shell, expected)
 
     def test_explicit_optics_recover_a_conflict_with_the_default_mount(self):
         metadata = calibrated_metadata() + varint(68 << 3) + varint(0)

@@ -16,7 +16,11 @@ pub(crate) use ilut::IntegerLut;
     any(feature = "media", test)
 ))]
 mod gpu;
-#[cfg(any(feature = "gpu", feature = "underwater-ai"))]
+#[cfg(any(
+    feature = "gpu",
+    feature = "underwater-ai",
+    all(feature = "media", feature = "ai-stitching")
+))]
 pub(crate) mod resize;
 #[cfg(all(
     feature = "gpu",

@@ -106,6 +106,12 @@ builder can prepare a matching prefix if the artifact expired or the build
 environment changed. Cargo builds MNN from the locked `mnn-src` package. Maturin
 builds fresh release distributions.
 
+The wheel runtime links the private 10-bit x265 implementation into the public
+shared library alongside the 8-bit implementation. The repaired wheel job
+requires software Main 10 via `INSTA360_RS_REQUIRE_MAIN10`. It verifies
+automatic and forced 10-bit export, decoded samples, AAC packets, and a
+ColorPlus 8-bit export with a diagnostic on the same catalog recording.
+
 The separate system `ffmpeg`/`ffprobe` executables generate test fixtures; the
 application links the prepared FFmpeg libraries. Fixture generation needs
 MPEG-4, AAC, ALAC, AC3, and 10-bit-capable libx265 encoders and lavfi sources.

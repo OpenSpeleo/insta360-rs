@@ -14,7 +14,8 @@ use insta360_rs::{
     ImageFormat as CoreImageFormat, InputSet, MediaAcceleration as CoreMediaAcceleration,
     ProcessingBackend as CoreProcessingBackend,
     RollingShutterCorrection as CoreRollingShutterCorrection, SeamMode as CoreSeamMode,
-    Stabilization as CoreStabilization, StitchConfig as CoreStitchConfig, VideoExportOptions,
+    Stabilization as CoreStabilization, StitchConfig as CoreStitchConfig,
+    VideoBitDepth as CoreVideoBitDepth, VideoExportOptions,
 };
 use insta360_rs::{
     DecodedVideoFrame as CoreDecodedVideoFrame, EncodedPacket as CoreEncodedPacket,
@@ -288,6 +289,41 @@ impl From<PyMediaAcceleration> for CoreMediaAcceleration {
 }
 
 #[pyclass(
+    name = "VideoBitDepth",
+    module = "insta360_rs._native",
+    eq,
+    eq_int,
+    from_py_object,
+    rename_all = "SCREAMING_SNAKE_CASE"
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PyVideoBitDepth {
+    Auto,
+    Eight,
+    Ten,
+}
+
+impl From<PyVideoBitDepth> for CoreVideoBitDepth {
+    fn from(value: PyVideoBitDepth) -> Self {
+        match value {
+            PyVideoBitDepth::Auto => Self::Auto,
+            PyVideoBitDepth::Eight => Self::Eight,
+            PyVideoBitDepth::Ten => Self::Ten,
+        }
+    }
+}
+
+impl From<CoreVideoBitDepth> for PyVideoBitDepth {
+    fn from(value: CoreVideoBitDepth) -> Self {
+        match value {
+            CoreVideoBitDepth::Auto => Self::Auto,
+            CoreVideoBitDepth::Eight => Self::Eight,
+            CoreVideoBitDepth::Ten => Self::Ten,
+        }
+    }
+}
+
+#[pyclass(
     name = "ExportPhase",
     module = "insta360_rs._native",
     eq,
@@ -343,6 +379,10 @@ struct PyStitchConfig {
     #[pyo3(get, set)]
     color_conversion: PyColorConversion,
     #[pyo3(get, set)]
+    color_plus: bool,
+    #[pyo3(get, set)]
+    deflicker: bool,
+    #[pyo3(get, set)]
     width: Option<u32>,
     #[pyo3(get, set)]
     height: Option<u32>,
@@ -351,7 +391,7 @@ struct PyStitchConfig {
 #[pymethods]
 impl PyStitchConfig {
     #[new]
-    #[pyo3(signature = (*, housing=None, environment=None, lens_accessory=None, mounting_accessory=None, underwater_color=None, stabilization=None, rolling_shutter=None, backend=None, seam_mode=None, color_conversion=None, width=None, height=None))]
+    #[pyo3(signature = (*, housing=None, environment=None, lens_accessory=None, mounting_accessory=None, underwater_color=None, stabilization=None, rolling_shutter=None, backend=None, seam_mode=None, color_conversion=None, color_plus=false, deflicker=false, width=None, height=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         housing: Option<PyHousing>,
@@ -364,6 +404,8 @@ impl PyStitchConfig {
         backend: Option<PyProcessingBackend>,
         seam_mode: Option<PySeamMode>,
         color_conversion: Option<PyColorConversion>,
+        color_plus: bool,
+        deflicker: bool,
         width: Option<u32>,
         height: Option<u32>,
     ) -> PyResult<Self> {
@@ -378,6 +420,8 @@ impl PyStitchConfig {
             backend: backend.unwrap_or(PyProcessingBackend::Auto),
             seam_mode: seam_mode.unwrap_or(PySeamMode::Fixed),
             color_conversion: color_conversion.unwrap_or(PyColorConversion::Auto),
+            color_plus,
+            deflicker,
             width,
             height,
         };
@@ -386,7 +430,7 @@ impl PyStitchConfig {
     }
 
     #[staticmethod]
-    #[pyo3(signature = (*, housing=None, mounting_accessory=None, underwater_color=None, rolling_shutter=None, backend=None, seam_mode=None, color_conversion=None, width=None, height=None))]
+    #[pyo3(signature = (*, housing=None, mounting_accessory=None, underwater_color=None, rolling_shutter=None, backend=None, seam_mode=None, color_conversion=None, color_plus=false, deflicker=false, width=None, height=None))]
     #[allow(clippy::too_many_arguments)]
     fn underwater_photogrammetry(
         housing: Option<PyHousing>,
@@ -396,6 +440,8 @@ impl PyStitchConfig {
         backend: Option<PyProcessingBackend>,
         seam_mode: Option<PySeamMode>,
         color_conversion: Option<PyColorConversion>,
+        color_plus: bool,
+        deflicker: bool,
         width: Option<u32>,
         height: Option<u32>,
     ) -> PyResult<Self> {
@@ -410,6 +456,8 @@ impl PyStitchConfig {
             backend: backend.unwrap_or(PyProcessingBackend::Auto),
             seam_mode: seam_mode.unwrap_or(PySeamMode::Fixed),
             color_conversion: color_conversion.unwrap_or(PyColorConversion::Auto),
+            color_plus,
+            deflicker,
             width,
             height,
         };
@@ -420,8 +468,8 @@ impl PyStitchConfig {
 
     fn __repr__(&self) -> String {
         format!(
-            "StitchConfig(housing={:?}, environment={:?}, lens_accessory={:?}, mounting_accessory={:?}, underwater_color={:?}, stabilization={:?}, rolling_shutter={:?}, backend={:?}, seam_mode={:?}, color_conversion={:?}, width={:?}, height={:?})",
-            self.housing, self.environment, self.lens_accessory, self.mounting_accessory, self.underwater_color, self.stabilization, self.rolling_shutter, self.backend, self.seam_mode, self.color_conversion, self.width, self.height
+            "StitchConfig(housing={:?}, environment={:?}, lens_accessory={:?}, mounting_accessory={:?}, underwater_color={:?}, stabilization={:?}, rolling_shutter={:?}, backend={:?}, seam_mode={:?}, color_conversion={:?}, color_plus={:?}, deflicker={:?}, width={:?}, height={:?})",
+            self.housing, self.environment, self.lens_accessory, self.mounting_accessory, self.underwater_color, self.stabilization, self.rolling_shutter, self.backend, self.seam_mode, self.color_conversion, self.color_plus, self.deflicker, self.width, self.height
         )
     }
 }
@@ -451,6 +499,8 @@ impl PyStitchConfig {
             backend: self.backend.into(),
             seam_mode: self.seam_mode.into(),
             color_conversion: self.color_conversion.into(),
+            color_plus: self.color_plus,
+            deflicker: self.deflicker,
             projection,
             ..CoreStitchConfig::default()
         })
@@ -652,6 +702,10 @@ impl From<CoreBackendReport> for PyBackendReport {
 #[derive(Clone, Debug)]
 struct PyExportResult {
     #[pyo3(get)]
+    warnings: Vec<String>,
+    #[pyo3(get)]
+    video_bit_depth: Option<PyVideoBitDepth>,
+    #[pyo3(get)]
     optics: Option<PyOpticalResolution>,
     #[pyo3(get)]
     outputs: Vec<PathBuf>,
@@ -666,6 +720,8 @@ struct PyExportResult {
 impl From<CoreExportResult> for PyExportResult {
     fn from(value: CoreExportResult) -> Self {
         Self {
+            warnings: value.warnings,
+            video_bit_depth: value.video_bit_depth.map(Into::into),
             optics: value.optics.map(Into::into),
             outputs: value.outputs,
             frames_written: value.frames_written,
@@ -1300,6 +1356,7 @@ fn py_export_video(
     start: Option<f64>,
     duration: Option<f64>,
     acceleration: Option<PyMediaAcceleration>,
+    bit_depth: Option<PyVideoBitDepth>,
 ) -> PyResult<PyExportResult> {
     let job = start_video_job(
         inputs,
@@ -1310,6 +1367,7 @@ fn py_export_video(
         start,
         duration,
         acceleration,
+        bit_depth,
     )?;
     py.detach(move || job.wait())
         .map(PyExportResult::from)
@@ -1327,6 +1385,7 @@ fn py_start_export_video(
     start: Option<f64>,
     duration: Option<f64>,
     acceleration: Option<PyMediaAcceleration>,
+    bit_depth: Option<PyVideoBitDepth>,
 ) -> PyResult<PyExportJob> {
     start_video_job(
         inputs,
@@ -1337,6 +1396,7 @@ fn py_start_export_video(
         start,
         duration,
         acceleration,
+        bit_depth,
     )
     .map(PyExportJob::new)
 }
@@ -1427,6 +1487,7 @@ fn start_video_job(
     start: Option<f64>,
     duration: Option<f64>,
     acceleration: Option<PyMediaAcceleration>,
+    bit_depth: Option<PyVideoBitDepth>,
 ) -> PyResult<CoreExportJob> {
     validate_quality(quality)?;
     let (start, duration) = make_video_interval(start, duration).map_err(to_py_error)?;
@@ -1437,6 +1498,7 @@ fn start_video_job(
             quality,
             audio: audio.into(),
             acceleration: core_media_acceleration(acceleration),
+            bit_depth: bit_depth.unwrap_or(PyVideoBitDepth::Auto).into(),
             projection: None,
             start,
             duration,
@@ -1528,6 +1590,8 @@ fn default_py_config() -> PyStitchConfig {
         backend: PyProcessingBackend::Auto,
         seam_mode: PySeamMode::Fixed,
         color_conversion: PyColorConversion::Auto,
+        color_plus: false,
+        deflicker: false,
         width: None,
         height: None,
     }
@@ -1699,6 +1763,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyImageFormat>()?;
     module.add_class::<PyAudioPolicy>()?;
     module.add_class::<PyMediaAcceleration>()?;
+    module.add_class::<PyVideoBitDepth>()?;
     module.add_class::<PyExportPhase>()?;
     module.add_class::<PyStitchConfig>()?;
     module.add_class::<PyVideoTrackInfo>()?;

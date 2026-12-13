@@ -81,12 +81,21 @@ X4 guard and damaged intervals, X5 Pro optics and fourth timecode track, and X6
 Main10 video, two exposure channels and padded trailer. Package builds exclude
 all three camera payloads.
 
-The [corpus catalog](../tests/fixtures/recordings.json) supplies the
-expectations for Rust, the Python bindings and FrameForge. Each fixture ID
-identifies `insta360-<id>.insv`. The optional per-recording override has the
-form `INSTA360_RS_<ID>_SAMPLE`, including `INSTA360_RS_X5_SAMPLE`. A single
-directory variable selects the entire corpus. CI verifies a one-to-one match
-between the catalog and tracked LFS files.
+The [corpus catalog](../tests/fixtures/recordings.json) separates physical
+`layouts` from media expectations in `recordings`. A layout orders temporal
+chapters, then simultaneous inputs within each chapter. Core tests open the
+originals in reverse selection order, check split and group declarations, verify
+capture clock eligibility and compare the resolved order. Discoverable layouts
+must also resolve from each individual original. FrameForge checks that the
+selected parts survive import and restore. The three current layouts each have
+one original. No multi-file camera capture has been qualified here.
+
+Rust, the Python bindings and FrameForge share the full media expectations for
+each qualified original. The optional override for one file has the form
+`INSTA360_RS_<ID>_SAMPLE`, including `INSTA360_RS_X5_SAMPLE`. Use
+`INSTA360_RS_RECORDINGS_DIR` for the whole corpus and for multi-file layouts. CI
+verifies every catalog filename and byte stream against the committed LFS
+pointers before exposing the directory to consumers.
 
 ## Required checks
 
@@ -281,11 +290,11 @@ INSV/FFmpeg comparison results.
 
 ## Housing, layout and underwater contracts
 
-The shared model decoder has direct `mnn::tests` coverage for all three audited
-models (197, 198 and 13001). Tests reassemble the split model and compare
-decoded bytes with independently measured SHA-256 identities. They check the V1
-underwater models’ clear middle region and encrypted edges, plus the V2 video
-model’s encoded body, edge boundaries and nine-byte footer. Unknown or
+The shared model decoder has direct `mnn::tests` coverage for the five inference
+models (54, 197, 198, 207 and 13001). Tests reassemble the split model and
+compare decoded bytes with independently measured SHA-256 identities. They check
+the V1 underwater models’ clear middle region and encrypted edges, plus the V2
+video model’s encoded body, edge boundaries and nine-byte footer. Unknown or
 mismatched identities, truncation, extra bytes, wrapper corruption and
 corruption on either side of the encryption boundaries must return typed errors
 before native model parsing. These tests use bundled assets without initializing
@@ -302,14 +311,18 @@ SDK setup and link prerequisites still apply. After changing optional
 dependencies, verify their enabled feature builds: formatting or default-feature
 tests alone cannot establish that the changed dependency API compiles.
 
-Synthetic fixtures exercise camera-scoped V1/V2/V3/V6 profiles, dual-track,
-two-file and explicitly marked packed panoramas, rational timestamp pairing,
-chapter boundaries, audio packet identity and bounded queue stress. Calibration
-tests cover metadata state versus encoded ID, independent overrides, strict
-conflicts, Pro 119/120 versus standard 117/118, per-unit parameter preservation
-and sensor-crop normalization without double application. CPU/GPU tests use
-identical prepared masks, invalid-tap exclusion and independent angular
-ownership expectations.
+Hydrated recording tests exercise both metadata and
+[image-derived optics](housings.md#image-based-resolution), adjacent-frame
+enhancement and still resets. The native precision test uses encoder reports and
+the actual decoded HEVC to check 10-bit retention where supported. These
+contracts use the same catalog as the FrameForge application. Synthetic fixtures
+exercise camera-scoped V1/V2/V3/V6 profiles, dual-track, two-file and explicitly
+marked packed panoramas, rational timestamp pairing, chapter boundaries, audio
+packet identity and bounded queue stress. Calibration tests cover metadata state
+versus encoded ID, independent overrides, strict conflicts, Pro 119/120 versus
+standard 117/118, per-unit parameter preservation and sensor-crop normalization
+without double application. CPU/GPU tests use identical prepared masks,
+invalid-tap exclusion and independent angular ownership expectations.
 
 AI tests execute both original models through the independently built pinned MNN
 engine, all four styles, repeated analysis updates and reset reproducibility.

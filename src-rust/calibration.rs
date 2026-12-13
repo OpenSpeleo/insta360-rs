@@ -489,6 +489,20 @@ impl CalibrationResolver {
         optical_selection: &OpticalSelection,
         source: OffsetSource,
     ) -> Result<ResolvedCalibration> {
+        if metadata.ambiguous_metadata {
+            return Err(Error::MissingCalibration(
+                "ambiguous recording metadata".into(),
+            ));
+        }
+        if metadata
+            .companion
+            .as_ref()
+            .is_some_and(|companion| companion.conflicting_offsets)
+        {
+            return Err(Error::MissingCalibration(
+                "simultaneous lens files declare conflicting calibration offsets".into(),
+            ));
+        }
         let declared_camera = metadata
             .camera_name
             .as_deref()
@@ -520,6 +534,23 @@ impl CalibrationResolver {
         apply_registered_setup(&mut calibration, camera, &resolved_setup)?;
         optical_resolution.sensor_crop_applied = crop_applied;
         optical_resolution.target_lens_id = calibration.lenses[0].lens_type;
+        // Studio IsSupportCoolingShell (0xd0f4ac) gates X4/X5. This resolver
+        // handles panoramic optics only, never the separate selfie torch mode.
+        let camera_model = camera.map(|profile| &profile.camera);
+        let target = optical_resolution.target_lens_id;
+        if matches!(
+            (camera_model, target),
+            (Some(CameraModel::X4), 71 | 106..=108) | (Some(CameraModel::X5), 113 | 115 | 156)
+        ) && !metadata.has_unsupported_projection()
+        {
+            optical_resolution.cooling_shell = crate::optics::CoolingShell::resolve(metadata)?;
+        }
+        optical_resolution.bullet_time =
+            matches!((camera_model, target), (Some(CameraModel::X6), 193))
+                && metadata
+                    .recording_group
+                    .as_ref()
+                    .is_some_and(|group| group.capture_type == 1);
         calibration.optical_resolution = Some(optical_resolution);
         calibration.camera_model = camera.map(|profile| profile.camera.clone());
         populate_render_geometry(&mut calibration, camera, metadata.blend_angle)?;
@@ -757,10 +788,31 @@ fn resolve_optical_selection(
             effective,
             evidence,
             sensor_crop_applied: false,
+            cooling_shell: false,
+            bullet_time: false,
+            guard_material_unknown: false,
             source_lens_id: calibration.lenses[0].lens_type,
             target_lens_id: calibration.lenses[0].lens_type,
         },
     ))
+}
+
+#[test]
+fn cooling_mask_respects_explicit_and_automatic_selection() {
+    use crate::container::decode_metadata_record;
+    use crate::optics::CoolingShell;
+    assert!(!CoolingShell::resolve(&decode_metadata_record(&[0xd0, 6, 1]).unwrap()).unwrap());
+    for (selection, detection, expected) in [
+        (0, 1, false),
+        (1, 1, true),
+        (1, 2, false),
+        (2, 2, true),
+        (3, 1, false),
+        (9, 1, false),
+    ] {
+        let metadata = decode_metadata_record(&[0xc8, 6, selection, 0xd0, 6, detection]).unwrap();
+        assert_eq!(CoolingShell::resolve(&metadata).unwrap(), expected);
+    }
 }
 
 fn recorded_optics(
@@ -1297,7 +1349,10 @@ fn consensus_lens_profile(lens_type: u32) -> Option<&'static LensProfile> {
         .all(|candidate| {
             candidate.optical_profile == first.optical_profile
                 && candidate.fallback == first.fallback
-                && candidate.mask_recipe == first.mask_recipe
+                // A shared housing ID cannot select a camera family. The
+                // renderer needs that family to dispatch a source mask.
+                && candidate.mask_recipe.is_none()
+                && first.mask_recipe.is_none()
         })
         .then_some(first)
 }

@@ -25,7 +25,9 @@ Optical setup selection follows this order:
 1. explicit caller selection;
 2. explicit recorded accessory/offset state;
 3. the current offset's encoded lens type;
-4. an ambiguity error. Image classifiers are not run during optical selection.
+4. [image alignment](housings.md#image-based-resolution) for eligible unresolved
+   declarations during media preparation;
+5. an ambiguity error.
 
 Registry data supplies documented fallbacks such as lens-family FOV and blend
 angles. Recorded values take precedence whenever the media provides them.
@@ -160,8 +162,9 @@ without OpenCV. A model is not a usable classifier by itself: camera- specific
 ROI selection, resizing, color conversion, HOG/feature ordering, and
 normalization must also match the vendor implementation. Until that
 preprocessing has a labeled golden corpus, the crate exposes parsed model data
-and the exact linear `decision_value` for caller-supplied feature vectors, but
-no successful image accessory-detection capability.
+and the exact linear `decision_value` for caller-supplied feature vectors. The
+calibrated image comparison in media preparation operates independently of those
+classifiers.
 
 ### AI seam flow
 
@@ -180,10 +183,12 @@ between frames, it remains opt-in and requires photogrammetry stability metrics.
 
 ### Radiometric and restoration models
 
-ColorPlus, defringe, deflicker, and denoise are optional image-processing
-stages. They must declare their changes independently from stitch geometry.
-Underwater workflows should default them off until matching, temporal
-consistency, and reprojection tests prove they do not damage reconstruction.
+ColorPlus and deflicker use the bundled models 54 and 207 in independent opt-in
+RGB8 stages. [Runtime asset usage](asset-usage.md#colorplus-and-deflicker)
+covers the tensor contracts, temporal model and Studio comparison limits.
+Defringe and denoise remain inactive. Leave these stages disabled for
+photogrammetry until matching, temporal consistency and reprojection tests
+confirm reconstruction quality.
 
 ## Qualification
 

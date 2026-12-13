@@ -274,6 +274,15 @@ groups all three for motion. These capture modes require a separate verified
 mapper even when the interval is absent or zero. A positive eligibility result
 still requires validation of the anchors, sample coverage and units.
 
+The ordinary clock also excludes slow-motion subtype 17, non-unit time scale
+(tag 73), variable-rate capture (215), and disagreement among original and final
+frame-rate declarations (195 and 196). Compare positive rational rates by
+integer cross multiplication so equivalent declarations agree. A malformed rate
+or flag cannot authorize ordinary mapping. These exclusions are a conservative
+reader policy. They do not infer a retiming curve from frame counts, nominal FPS
+or the capture preset. Original packet timing and camera measurements remain
+available for extraction.
+
 ### Aligning exposure-indexed recordings
 
 File stabilization, per-frame motion metadata and archive timestamps share the

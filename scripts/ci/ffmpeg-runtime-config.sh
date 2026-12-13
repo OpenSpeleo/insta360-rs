@@ -46,6 +46,24 @@ x265_options=(
     -DNATIVE_BUILD=OFF
 )
 
+# Link the private 10-bit implementation into the public 8-bit shared
+# library. FFmpeg discovers both profiles through x265_api_get at runtime.
+build_x265() {
+    local cmake=$1 platform=$2 source="$build_dir/x265_$x265_version/source"
+    local high="$build_dir/x265-main10" main="$build_dir/x265-build"
+    local archive="$high/libx265.a"
+    if [[ $platform == windows ]]; then
+        archive=$(cygpath -m "$high/x265-static.lib")
+    fi
+    "$cmake" -S "$source" -B "$high" "${x265_options[@]}" \
+        -DHIGH_BIT_DEPTH=ON -DEXPORT_C_API=OFF -DENABLE_SHARED=OFF
+    "$cmake" --build "$high" --target x265-static --parallel "$INSTA360_WHEEL_JOBS"
+    "$cmake" -S "$source" -B "$main" "${x265_options[@]}" \
+        -DLINKED_10BIT=ON "-DEXTRA_LIB=$archive"
+    "$cmake" --build "$main" --parallel "$INSTA360_WHEEL_JOBS"
+    "$cmake" --install "$main"
+}
+
 # Keep packet/container support broad and restrict codecs to supported media.
 # CI's fixture-generator executable is separate from this shared runtime.
 ffmpeg_options=(

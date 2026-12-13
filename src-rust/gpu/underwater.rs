@@ -171,7 +171,7 @@ impl GpuStitcher {
             resources.underwater = Some(self.underwater_pipelines.prepare(
                 &self.device,
                 &self.queue,
-                &resources._output_buffer,
+                &resources.output_buffer,
                 dimensions,
                 &self.adapter,
             )?);

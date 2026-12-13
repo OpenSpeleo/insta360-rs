@@ -1,4 +1,63 @@
 {
+  "layouts": {
+    "x4": {
+      "discover": true,
+      "complete": true,
+      "chapters": [
+        [
+          {
+            "name": "insta360-x4.insv",
+            "split": "NotSplit",
+            "group": {
+              "capture_type": 0,
+              "index": 0,
+              "total": 0,
+              "identified": true
+            },
+            "realtime_clock": true
+          }
+        ]
+      ]
+    },
+    "x5": {
+      "discover": true,
+      "complete": true,
+      "chapters": [
+        [
+          {
+            "name": "insta360-x5.insv",
+            "split": "NotSplit",
+            "group": {
+              "capture_type": 0,
+              "index": 0,
+              "total": 0,
+              "identified": true
+            },
+            "realtime_clock": true
+          }
+        ]
+      ]
+    },
+    "x6": {
+      "discover": true,
+      "complete": true,
+      "chapters": [
+        [
+          {
+            "name": "insta360-x6.insv",
+            "split": "NotSplit",
+            "group": {
+              "capture_type": 20,
+              "index": 0,
+              "total": 0,
+              "identified": true
+            },
+            "realtime_clock": true
+          }
+        ]
+      ]
+    }
+  },
   "recordings": [
     {
       "id": "x4",
@@ -60,6 +119,10 @@
         }
       ],
       "sdk": {
+        "image_detection": {
+          "class": "guard",
+          "target_lens": 108
+        },
         "boxes": [
           "ftyp",
           "wide",
@@ -426,6 +489,10 @@
         }
       ],
       "sdk": {
+        "image_detection": {
+          "class": "housing",
+          "target_lens": 120
+        },
         "boxes": [
           "ftyp",
           "wide",
@@ -653,7 +720,22 @@
           "exposure_us": [42914846, 42914846],
           "record_ids": [4, 4]
         },
+        "profile_extension": {
+          "sha256": "88f6f876b0a3fe7a59e216a180d61b9234979f5356e49e59fc253c4a317d9fd5",
+          "groups": [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 3, 3, 3],
+          "scalars": [200.0, 195.0, 195.0, 195.0, 190.0, 190.0]
+        },
         "capture_values": {
+          "hdr_process": {"code": 0, "name": "HDR_PROCESS_EXTERNAL"},
+          "hdr_mode": {"code": 1, "name": "HDR_MODE_OFF"},
+          "audio_track_count": 1,
+          "audio_track": {"volume": 0, "delay_time": 384, "channel_mode": null, "focus_mode": null},
+          "material_3a_info": {"ev": 0.0, "white_balance": 0, "iso": 0, "shutter": null, "nonfinite_shutter": true},
+          "mctf_process": {"code": 2, "name": "MCTF_PROCESS_TYPE_AMBA"},
+          "low_light_stabilization": {"code": 2, "name": "LOWLIGHT_STABILIZATION_MODE_ANTI_FLICKER"},
+          "ev_map": {"code": 0, "name": "EVMAP_LEVEL_OFF"},
+          "ae_state": 0,
+          "sharpen_state": {"code": 0, "name": "SHARPEN_EXTERNAL_OFF"},
           "recommended_stitch": "Ai2",
           "dimension": [
             3840,
@@ -787,6 +869,10 @@
         }
       ],
       "sdk": {
+        "image_detection": {
+          "class": "guard",
+          "target_lens": 193
+        },
         "boxes": [
           "ftyp",
           "free",
@@ -1018,6 +1104,27 @@
           "record_ids": [12, 4]
         },
         "capture_values": {
+          "total_frames": 324,
+          "drop_frame_occurred": false,
+          "audio_track_count": 1,
+          "audio_track": {
+            "volume": null,
+            "delay_time": null,
+            "channel_mode": {"code": 1, "name": "AUDIO_CHANNEL_MODE_MONO"},
+            "focus_mode": {"code": 1, "name": "AUDIO_FOCUS_MODE_OMNIDIRECTIONAL"}
+          },
+          "material_3a_info": {"ev": 0.0, "white_balance": 0, "iso": 0, "shutter": 0.0, "nonfinite_shutter": false},
+          "mctf_process": {"code": 4, "name": "MCTF_PROCESS_TYPE_PUREVIDEO"},
+          "low_light_stabilization": {"code": 2, "name": "LOWLIGHT_STABILIZATION_MODE_ANTI_FLICKER"},
+          "ev_map": {"code": 1, "name": "EVMAP_LEVEL_LOW"},
+          "ae_state": 5,
+          "sharpen_state": {"code": 1, "name": "SHARPEN_EXTERNAL_ON"},
+          "ae_flicker": {"code": 3, "name": "AEFLICKER_TYPE_50HZ"},
+          "thumbnail_rotation": {
+            "still": [0.9540356993675232, -0.04876118525862694, -0.13202685117721558, 0.26458871364593506],
+            "hero_offset": [0.8604268431663513, 0.04091513901948929, 0.3606049418449402, -0.35770896077156067],
+            "timestamp": 10314421
+          },
           "recommended_stitch": "Ai2",
           "main_video_bit_depth": "Bits10",
           "optional_video_bit_depth": "Bits8",

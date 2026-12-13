@@ -2,7 +2,7 @@ use std::fs;
 use std::time::Duration;
 
 use insta360_rs::container::FileSplitType;
-use insta360_rs::{InputSet, InsvReader, RecordingSequence};
+use insta360_rs::{probe, InputSet, InsvReader, RecordingSequence};
 
 fn varint(out: &mut Vec<u8>, mut value: u64) {
     while value >= 128 {
@@ -36,6 +36,18 @@ fn metadata_for_capture(
     identity: &str,
     capture_type: u32,
 ) -> Vec<u8> {
+    let mut data = group_metadata(index, total, split, identity, capture_type);
+    integer(&mut data, 80, 2);
+    integer(&mut data, 131, 3);
+    data
+}
+fn group_metadata(
+    index: u32,
+    total: u32,
+    split: u32,
+    identity: &str,
+    capture_type: u32,
+) -> Vec<u8> {
     let mut data = Vec::new();
     bytes(&mut data, 1, b"SERIAL-1");
     bytes(&mut data, 2, b"Insta360 X5");
@@ -46,8 +58,6 @@ fn metadata_for_capture(
     integer(&mut group, 4, total.into());
     bytes(&mut data, 26, &group);
     integer(&mut data, 88, split.into());
-    integer(&mut data, 80, 2);
-    integer(&mut data, 131, 3);
     data
 }
 fn trailer(data: &[u8]) -> Vec<u8> {
@@ -113,6 +123,216 @@ fn write(
     fs::write(&path, fixture(&metadata(index, total, split, identity))).unwrap();
     path
 }
+const OFFSET: &[u8] = b"2_30_32_32_0_0_0_30_96_32_0_0_180_128_64_1025";
+
+fn split_eye(index: u32, stamp: Option<u64>, offset: Option<&[u8]>) -> Vec<u8> {
+    let mut data = group_metadata(index, 0, 2, "lens-group", 20);
+    integer(&mut data, 79, 1);
+    integer(&mut data, 131, 2);
+    integer(&mut data, 62, 1);
+    if let Some(stamp) = stamp {
+        integer(&mut data, 24, stamp);
+    }
+    if let Some(value) = offset {
+        bytes(&mut data, 5, value);
+    }
+    data
+}
+
+fn write_eye(path: &std::path::Path, metadata: &[u8], codec: &[u8; 4]) {
+    let mut video = track();
+    let sample = video.windows(4).position(|value| value == b"mp4v").unwrap();
+    video[sample..sample + 4].copy_from_slice(codec);
+    let mut file = bmff(b"ftyp", b"isom\0\0\0\0isom");
+    file.extend(bmff(b"moov", &video));
+    file.extend(trailer(metadata));
+    fs::write(path, file).unwrap();
+}
+
+#[test]
+fn explicitly_selected_renamed_pairs_require_identity_and_one_offset_owner() {
+    let dir = tempfile::tempdir().unwrap();
+    let primary = dir.path().join("front.insv");
+    let secondary = dir.path().join("back.insv");
+    let original = split_eye(0, Some(123), Some(OFFSET));
+    let companion = split_eye(0, Some(123), None);
+    write_eye(&primary, &original, b"mp4v");
+    write_eye(&secondary, &companion, b"mp4v");
+    let reversed = vec![secondary.clone(), primary.clone()];
+    let inputs = InputSet::new(reversed.clone()).unwrap();
+    assert_eq!(inputs.paths(), &[primary.clone(), secondary.clone()]);
+    assert_eq!(
+        InputSet::selected_pairs(&reversed).unwrap(),
+        std::slice::from_ref(&inputs)
+    );
+    assert_eq!(
+        RecordingSequence::single(inputs.clone())
+            .unwrap()
+            .chapters
+            .len(),
+        1
+    );
+    assert_eq!(probe(&inputs).unwrap().video_tracks.len(), 2);
+    let mut wrong_layout = group_metadata(0, 0, 2, "lens-group", 20);
+    integer(&mut wrong_layout, 79, 2);
+    for (data, codec) in [
+        (split_eye(1, Some(123), None), b"mp4v"),
+        (split_eye(0, Some(124), None), b"mp4v"),
+        (original, b"mp4v"),
+        (wrong_layout, b"mp4v"),
+        (companion.clone(), b"hvc1"),
+    ] {
+        write_eye(&secondary, &data, codec);
+        assert!(InputSet::new(reversed.clone()).is_err());
+        assert!(RecordingSequence::single(inputs.clone()).is_err());
+        assert!(probe(&inputs).is_err());
+    }
+    write_eye(&secondary, &companion, b"mp4v");
+    write_eye(&primary, &split_eye(0, Some(123), Some(b"2_")), b"mp4v");
+    assert!(InputSet::new(reversed).is_err());
+    assert!(RecordingSequence::single(inputs.clone()).is_err());
+    assert!(probe(&inputs).is_err());
+}
+
+#[test]
+fn paired_names_cannot_hide_conflicting_clocks_codecs_or_group_declarations() {
+    let dir = tempfile::tempdir().unwrap();
+    let primary = dir.path().join("VID_00_001.insv");
+    let secondary = dir.path().join("VID_10_001.insv");
+    write_eye(
+        &primary,
+        &split_eye(0, Some(2_000_000), Some(OFFSET)),
+        b"mp4v",
+    );
+    for (clock, codec) in [(Some(62_000_000), b"mp4v"), (Some(2_000_000), b"hvc1")] {
+        write_eye(&secondary, &split_eye(0, clock, None), codec);
+        for path in [&primary, &secondary] {
+            assert!(RecordingSequence::discover(path).is_err());
+        }
+        let inputs = InputSet::new(vec![secondary.clone(), primary.clone()]).unwrap();
+        assert!(probe(&inputs).is_err());
+        assert!(RecordingSequence::new(vec![inputs.clone()]).is_err());
+        // Raw recovery must retain the original independent sensor clocks.
+        assert!(RecordingSequence::single(inputs).is_ok());
+    }
+    write_eye(&secondary, &split_eye(0, None, None), b"mp4v");
+    assert!(RecordingSequence::discover(&primary).is_ok());
+    let mut malformed = Vec::new();
+    bytes(&mut malformed, 26, &[0x12, 1, 0]);
+    write_eye(&primary, &[], b"mp4v");
+    write_eye(&secondary, &malformed, b"mp4v");
+    assert!(RecordingSequence::discover(&primary).is_err());
+}
+
+#[test]
+fn mixed_selection_claims_each_eye_before_looking_for_neighbors() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = [
+        "VID_00_001.insv",
+        "VID_10_001.insv",
+        "a.insv",
+        "b.insv",
+        "VID_00_003.insv",
+        "d.insv",
+    ]
+    .map(|name| dir.path().join(name));
+    for (i, path) in paths.iter().enumerate() {
+        let group_index = (i / 2 * 2) as u32;
+        write_eye(
+            path,
+            &split_eye(
+                group_index,
+                Some(u64::from(group_index) + 1),
+                (i % 2 == 0).then_some(OFFSET),
+            ),
+            b"mp4v",
+        );
+    }
+    // The two last chapters have either one or both markers missing. Never
+    // pair their files just because they happen to be in the same directory.
+    assert_eq!(
+        RecordingSequence::discover(&paths[1])
+            .unwrap()
+            .chapters
+            .len(),
+        1
+    );
+    assert!(RecordingSequence::discover(&paths[4]).is_err());
+    for order in [
+        vec![1, 0, 3, 2, 4, 5],
+        vec![5, 4, 2, 3, 3, 0],
+        vec![3, 2, 4, 5],
+    ] {
+        let selected = order.iter().map(|&i| paths[i].clone()).collect::<Vec<_>>();
+        let result = RecordingSequence::from_selection(&selected, true).unwrap();
+        assert_eq!(result.len(), 1);
+        let (anchor, recording) = &result[0];
+        assert_eq!(anchor, &selected[0].canonicalize().unwrap());
+        assert_eq!(recording.chapters.len(), 3);
+        assert_eq!(
+            recording.paths().cloned().collect::<Vec<_>>(),
+            paths.each_ref().map(|p| p.canonicalize().unwrap())
+        );
+    }
+    let separate = RecordingSequence::from_selection(&paths, false).unwrap();
+    assert_eq!(separate.len(), 3);
+    assert!(separate
+        .iter()
+        .all(|(_, seq)| seq.complete && seq.chapters.len() == 1));
+    let duplicate = dir.path().join("other.insv");
+    fs::copy(&paths[3], &duplicate).unwrap();
+    assert!(RecordingSequence::from_selection(
+        &[paths[2].clone(), paths[3].clone(), duplicate],
+        true
+    )
+    .is_err());
+}
+
+#[test]
+fn per_eye_opaque_profiles_do_not_veto_named_archives() {
+    let dir = tempfile::tempdir().unwrap();
+    let primary = dir.path().join("VID_00_001.insv");
+    let secondary = dir.path().join("VID_10_001.insv");
+    let data = split_eye(0, None, Some(OFFSET));
+    let mut ab = data.clone();
+    let mut ba = data.clone();
+    bytes(&mut ab, 145, &[10, 0, 66, 1, 7]);
+    bytes(&mut ba, 145, &[66, 1, 7, 10, 0]);
+    for (a, b) in [(&data, &ab), (&ba, &data), (&ab, &ba)] {
+        write_eye(&primary, a, b"mp4v");
+        write_eye(&secondary, b, b"mp4v");
+        let sequence = RecordingSequence::discover(&primary).unwrap();
+        assert_eq!(sequence.paths().count(), 2);
+        assert_eq!(
+            sequence.chapters[0].inspection.metadata.profile_extensions,
+            insta360_rs::container::decode_metadata_record(a)
+                .unwrap()
+                .profile_extensions
+        );
+    }
+
+    // A distinct measured offset affects calibration, unlike opaque profiles.
+    let mut other_offset = OFFSET.to_vec();
+    other_offset[3] = b'1';
+    write_eye(
+        &secondary,
+        &split_eye(0, None, Some(&other_offset)),
+        b"mp4v",
+    );
+    let sequence = RecordingSequence::discover(&primary).unwrap();
+    assert_eq!(sequence.paths().count(), 2);
+    let error = insta360_rs::CalibrationResolver::default()
+        .resolve_metadata(
+            &sequence.chapters[0].inspection.metadata,
+            &insta360_rs::OpticalSelection::default(),
+            insta360_rs::calibration::OffsetSource::Current,
+        )
+        .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("conflicting calibration offsets"));
+}
+
 #[test]
 fn chapter_audio_count_includes_the_secondary_input_without_changing_primary_inspection() {
     let directory = tempfile::tempdir().unwrap();

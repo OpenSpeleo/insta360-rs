@@ -162,6 +162,7 @@ class WrapperContractTests(ExportFixtureMixin, unittest.TestCase):
                     if isinstance(result, sdk.ExportJob):
                         result = result.wait()
                     self.assert_cpu_result(result, 1)
+                    self.assertIsNone(result.video_bit_depth)
                     self.assertEqual(result.outputs, [images / "frame_00000002.png"])
                     self.assertTrue(
                         result.outputs[0].read_bytes().startswith(b"\x89PNG")
@@ -177,10 +178,12 @@ class WrapperContractTests(ExportFixtureMixin, unittest.TestCase):
                         start=0.2,
                         duration=0.3,
                         acceleration=sdk.MediaAcceleration.SOFTWARE,
+                        bit_depth=sdk.VideoBitDepth.EIGHT,
                     )
                     if isinstance(result, sdk.ExportJob):
                         result = result.wait()
                     self.assert_cpu_result(result, 3)
+                    self.assertEqual(result.video_bit_depth, sdk.VideoBitDepth.EIGHT)
                     self.assertEqual(result.outputs, [movie])
                     (stream,) = media_description(movie)["streams"]
                     self.assertEqual(

@@ -94,7 +94,9 @@ print(report.manifest_path)
 
 A single CLI/Python input discovers its conventional `_00_`/`_10_` sibling. Rust
 callers use `InputSet::discover` for discovery or `InputSet::new` for an
-explicit set. Each file has its own output directory. Optional proxies and
+explicit set. Supplying both originals also permits
+[renamed simultaneous lenses](recording-sequences.md) with one unambiguous
+calibration owner. Each file has its own output directory. Optional proxies and
 continuation segments are separate inputs to `extract`; that API does not
 recursively search unrelated captures. Use a verified `RecordingSequence` and
 `extract_sequence` for camera-split recordings.
@@ -205,11 +207,11 @@ first frame uses the nearest exposure to the recorded anchor, plus any
 Camera times between frame exposures interpolate on this mapping, including the
 valid gyro adjustment. Pre-roll, trailing measurements and non-increasing
 exposure rows omitted from the clock retain a null timeline timestamp. Malformed
-clocks, ambiguous records, time-lapse, TimeShift and edited frame maps preserve
-the raw payload and emit a warning. The archive retains independent camera
-timestamps for each input. If either lens rules out ordinary mapping, both
-lenses keep null timeline times. No video decode or optical calibration is
-required.
+clocks, ambiguous records, time-lapse, TimeShift, slow motion, variable-rate
+capture, conflicting rate declarations and edited frame maps preserve the raw
+payload and emit a warning. The archive retains independent camera timestamps
+for each input. If either lens rules out ordinary mapping, both lenses keep null
+timeline times. No video decode or optical calibration is required.
 
 All raw packet PTS/DTS values remain unchanged. Continuous files use one
 video-based time origin shared with audio per input, then add the chapter's
@@ -290,6 +292,21 @@ sequential tails, and empty V3 directories are supported by the extractor.
 Metadata whose interpretation is unavailable remains available as original
 bytes. Invalid tail structures produce explicit warnings and bounded raw
 preservation where possible; they are never treated as valid decoded records.
+
+Field 145 contributes an original extension artifact and individual child
+artifacts to the calibration list, in wire order. Exact names can repeat. Use
+the manifest path, extension index and group to identify a child. The decoded
+record JSON retains the full extension bytes. Manifest previews omit those
+arrays to avoid duplicating binary data.
+
+One extraction job shares a V3 expansion allowance of 1 MiB of record-1 input
+and 4,096 optional JSON and calibration files across all lenses and chapters.
+Even a small extension can contain thousands of empty children. Before expanding
+a record the extractor checks the remaining allowance. A record that does not
+fit gets `metadata_expansion_limited: true` and keeps its original payload, size
+and offset. The job reports a single warning. Its recording-wide view also marks
+affected inputs instead of expanding their payload again. Tests cover both
+limits, repeated records and byte recovery.
 
 Media descriptions include every video, audio, data, subtitle, attachment, and
 unknown stream exposed by the demuxer, plus file tags and chapters. Tag keys and

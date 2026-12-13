@@ -163,23 +163,45 @@ pub(super) struct PreparedChapter {
     pub(super) color_lut: Option<Arc<CubeLut>>,
 }
 
-/// Retains only the active chapter. Backward seeks replay metadata preparation,
-/// never video decoding, so direction-lock continuity matches sequential export.
+/// Retain resolved optics across seeks, but only the active chapter's motion
+/// history. Backward seeks replay motion preparation for direction lock.
 pub(super) struct PreparedRecording {
     sequence: RecordingSequence,
     config: StitchConfig,
     current: Option<PreparedChapter>,
+    calibrations: Vec<Option<Box<ResolvedCalibration>>>,
     motion_range: Option<(Duration, Duration)>,
 }
 
 impl PreparedRecording {
     pub(super) fn new(sequence: RecordingSequence, config: StitchConfig) -> Self {
         Self {
+            calibrations: vec![None; sequence.chapters.len()],
             sequence,
             config,
             current: None,
             motion_range: None,
         }
+    }
+
+    pub(super) fn calibration(
+        &mut self,
+        index: usize,
+        cancel: &AtomicBool,
+    ) -> Result<&ResolvedCalibration> {
+        check_cancel(cancel)?;
+        let slot = self
+            .calibrations
+            .get_mut(index)
+            .ok_or_else(|| Error::InvalidMedia("chapter is outside the recording".into()))?;
+        if slot.is_none() {
+            let chapter = &self.sequence.chapters[index];
+            validate_source_color(chapter)?;
+            let calibration = resolve_chapter_calibration(chapter, &self.config, cancel)?;
+            calibration.validate_for_stitching()?;
+            *slot = Some(Box::new(calibration));
+        }
+        Ok(slot.as_deref().expect("calibration prepared"))
     }
 
     pub(super) fn set_motion_range(&mut self, start: Duration, end: Duration) -> bool {
@@ -223,11 +245,8 @@ impl PreparedRecording {
         }
         let start = self.current.as_ref().map_or(0, |current| current.index + 1);
         for current_index in start..=index {
-            check_cancel(cancel)?;
+            let calibration = self.calibration(current_index, cancel)?.clone();
             let chapter = &self.sequence.chapters[current_index];
-            validate_source_color(chapter)?;
-            let calibration = resolve_calibration(&chapter.inspection.metadata, &self.config)?;
-            calibration.validate_for_stitching()?;
             let color_lut =
                 resolve_color_lut(&chapter.inspection.metadata, self.config.color_conversion)?;
             let file = File::open(&chapter.inputs.paths()[0])
@@ -267,6 +286,7 @@ pub struct RecordingFrameRenderer {
     prepared: PreparedRecording,
     dimensions: Vec<FrameDimensions>,
     stitcher: StitchSession,
+    enhancements: enhancements::Enhancements,
     underwater: underwater_color::UnderwaterProcessor,
     frame_rate: Option<f64>,
     continuous: ContinuousFrameState,
@@ -287,6 +307,7 @@ impl RecordingFrameRenderer {
         let context = ExportContext {
             cancel: Arc::new(AtomicBool::new(false)),
             events,
+            warnings: Default::default(),
         };
         let requested = config.backend;
         Self::for_attempt(sequence, config, requested, None, &context)
@@ -310,6 +331,7 @@ impl RecordingFrameRenderer {
         let mut stitcher = StitchSession::select(config.backend, requested, fallback, context)?;
         stitcher.set_seam_mode(config.seam_mode)?;
         Ok(Self {
+            enhancements: enhancements::Enhancements::new(&config)?,
             prepared: PreparedRecording::new(sequence, config),
             dimensions,
             stitcher,
@@ -472,6 +494,7 @@ impl RecordingFrameRenderer {
     pub fn reset_continuous(&mut self) {
         self.continuous = ContinuousFrameState::default();
         self.underwater.reset();
+        self.enhancements.reset();
     }
 
     fn render_with_fallback(
@@ -530,6 +553,7 @@ impl RecordingFrameRenderer {
         };
         if !continuous || self.continuous.starts_new_sequence(pair, size) {
             self.underwater.reset();
+            self.enhancements.reset();
         }
         self.stitcher.planner.set_interactive(continuous);
         let panorama = self.stitcher.stitch(
@@ -540,6 +564,8 @@ impl RecordingFrameRenderer {
             cancel,
             Some(self.underwater.frame(pair.timestamp_micros, continuous)),
         )?;
+        check_cancel(cancel)?;
+        let panorama = self.enhancements.process(panorama, pair.timestamp_micros)?;
         let stitch_plan = self.retained_stitch_plan.clone().or_else(|| {
             self.stitcher.current_plan.as_ref().map(|prepared| {
                 Arc::new(FrameStitchPlan {

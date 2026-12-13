@@ -191,22 +191,22 @@ fn source_with_group(
 }
 
 fn exporter(sequence: RecordingSequence) -> Exporter {
-    Exporter::from_sequence(
-        sequence,
-        StitchConfig {
-            housing: Housing::InvisibleDiveCase,
-            environment: Environment::Underwater,
-            stabilization: Stabilization::Off,
-            rolling_shutter: RollingShutterCorrection::Off,
-            backend: ProcessingBackend::Cpu,
-            projection: Some(EquirectangularProjection {
-                width: 128,
-                height: 64,
-            }),
-            ..StitchConfig::default()
-        },
-    )
-    .unwrap()
+    Exporter::from_sequence(sequence, cpu_config()).unwrap()
+}
+
+fn cpu_config() -> StitchConfig {
+    StitchConfig {
+        housing: Housing::InvisibleDiveCase,
+        environment: Environment::Underwater,
+        stabilization: Stabilization::Off,
+        rolling_shutter: RollingShutterCorrection::Off,
+        backend: ProcessingBackend::Cpu,
+        projection: Some(EquirectangularProjection {
+            width: 128,
+            height: 64,
+        }),
+        ..StitchConfig::default()
+    }
 }
 
 fn options(audio: AudioPolicy) -> VideoExportOptions {
@@ -429,6 +429,36 @@ fn decoded(path: &Path) -> Vec<u8> {
         String::from_utf8_lossy(&output.stderr)
     );
     output.stdout
+}
+
+#[cfg(feature = "ai-stitching")]
+#[test]
+fn enhancements_reach_encoded_video_without_delaying_or_dropping_frames() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = source(directory.path(), 0, 1, false);
+    let sequence = RecordingSequence::single(InputSet::discover(path).unwrap()).unwrap();
+    let render = |name: &str, config: StitchConfig| {
+        let exporter = Exporter::from_sequence(sequence.clone(), config).unwrap();
+        let output = directory.path().join(name);
+        let clip = VideoExportOptions {
+            duration: Some(Duration::from_millis(300)),
+            ..options(AudioPolicy::Drop)
+        };
+        assert_eq!(run(&exporter, &output, clip).0, 3);
+        let rgb = decoded(&output);
+        assert_eq!(rgb.len(), 3 * 128 * 64 * 3);
+        rgb
+    };
+    let original = render("original.mp4", cpu_config());
+    let enhanced = render(
+        "enhanced.mp4",
+        StitchConfig {
+            color_plus: true,
+            deflicker: true,
+            ..cpu_config()
+        },
+    );
+    assert!(original != enhanced);
 }
 
 #[test]

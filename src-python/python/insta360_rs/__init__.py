@@ -61,6 +61,7 @@ from ._native import (
     UnderwaterColorMode,
     UnderwaterColorOptions,
     UnsupportedCameraError,
+    VideoBitDepth,
     VideoFrameReader,
     VideoTrackInfo,
     __version__,
@@ -124,6 +125,7 @@ def export_video(
     start: float | None = None,
     duration: float | None = None,
     acceleration: MediaAcceleration = MediaAcceleration.AUTO,
+    bit_depth: VideoBitDepth = VideoBitDepth.AUTO,
 ) -> ExportResult:
     """Export a stitched video interval and block until it completes.
 
@@ -140,6 +142,7 @@ def export_video(
         start,
         duration,
         acceleration,
+        bit_depth,
     )
 
 
@@ -153,6 +156,7 @@ def start_export_video(
     start: float | None = None,
     duration: float | None = None,
     acceleration: MediaAcceleration = MediaAcceleration.AUTO,
+    bit_depth: VideoBitDepth = VideoBitDepth.AUTO,
 ) -> ExportJob:
     """Start a stitched-video export and return a cancellable job."""
 
@@ -165,6 +169,7 @@ def start_export_video(
         start,
         duration,
         acceleration,
+        bit_depth,
     )
 
 
@@ -288,6 +293,7 @@ __all__ = [
     "TrailerInfo",
     "UnsupportedCameraError",
     "VideoTrackInfo",
+    "VideoBitDepth",
     "VideoFrameReader",
     "capabilities",
     "mnn_runtime_version",

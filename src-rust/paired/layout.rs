@@ -25,6 +25,12 @@ impl DecodedLayout {
     }
 
     pub(crate) fn inspect(chapter: &RecordingChapter) -> Result<Self> {
+        chapter.inspection.metadata.validate_lens_streams()?;
+        Self::physical_layout(chapter)
+    }
+
+    /// Map the physical sources independently of simultaneous frame eligibility.
+    pub(crate) fn physical_layout(chapter: &RecordingChapter) -> Result<Self> {
         let metadata = &chapter.inspection.metadata;
         if metadata
             .file_rotation
@@ -88,8 +94,8 @@ impl DecodedLayout {
                         "recorded layout contradicts the legacy lens-file pair",
                     ));
                 }
-                // InputSet validates a common filename identity and orders _00_
-                // before _10_. Those identify lenses independently of caller order.
+                // InputSet establishes the primary from the standard names or
+                // recorded identity and unique calibration ownership.
                 Ok(Self {
                     packed: None,
                     lenses: [
@@ -99,7 +105,7 @@ impl DecodedLayout {
                 })
             }
             _ => Err(missing(
-                "paired decoding requires declared dual tracks, a validated _00_/_10_ pair, or proven packed lens coordinates",
+                "paired decoding requires declared dual tracks, a validated simultaneous lens pair, or proven packed lens coordinates",
             )),
         }
     }

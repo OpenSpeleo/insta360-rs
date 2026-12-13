@@ -1,5 +1,8 @@
 //! Run each real-camera contract for every entry in the Git LFS recording catalog.
 #[cfg(feature = "media")]
+#[path = "camera_recordings/accessory.rs"]
+mod accessory;
+#[cfg(feature = "media")]
 #[path = "camera_recordings/media.rs"]
 mod media;
 #[cfg(feature = "media")]
@@ -39,6 +42,7 @@ struct Sdk {
     #[cfg(feature = "media")]
     metadata_capture: MetadataCapture,
     capture_values: Value,
+    profile_extension: Option<ProfileExtension>,
     #[serde(default)]
     intrinsics: Vec<[f64; 4]>,
     #[cfg(feature = "media")]
@@ -61,6 +65,13 @@ struct Sdk {
     movie: Movie,
     #[cfg(feature = "media")]
     damage: Option<Damage>,
+}
+
+#[derive(Deserialize)]
+struct ProfileExtension {
+    sha256: String,
+    groups: Vec<u32>,
+    scalars: Vec<f64>,
 }
 
 #[derive(Deserialize)]
@@ -139,6 +150,90 @@ fn videos(recording: &Recording) -> impl Iterator<Item = &recording_corpus::Corp
 #[cfg(feature = "media")]
 fn micros(ordinal: u64, fps: [u32; 2]) -> u64 {
     ordinal * u64::from(fps[1]) * 1_000_000 / u64::from(fps[0])
+}
+
+#[test]
+fn catalog_keeps_layout_and_media_qualification_distinct() {
+    use std::collections::BTreeSet;
+
+    let profiles = recording_corpus::recordings();
+    let ids = profiles
+        .iter()
+        .map(|entry| entry.id.clone())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(ids.len(), profiles.len());
+    let expected = recording_corpus::layouts()
+        .into_iter()
+        .filter_map(|(id, layout)| {
+            if layout.layout_only {
+                return None;
+            }
+            // Full packet, movie and optical references describe one original.
+            assert!(layout.chapters.len() == 1 && layout.chapters[0].len() == 1);
+            Some(id)
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(ids, expected);
+}
+
+#[test]
+#[ignore = "requires hydrated recording corpus"]
+fn lfs_recording_layouts() {
+    use insta360_rs::RecordingSequence;
+    for (id, layout) in recording_corpus::layouts() {
+        let paths = layout.paths(&id);
+        let check_sequence = |sequence: RecordingSequence| {
+            assert_eq!(sequence.complete, layout.complete, "{id}");
+            assert_eq!(sequence.chapters.len(), paths.len(), "{id}");
+            for (chapter, expected) in sequence.chapters.iter().zip(&paths) {
+                assert_eq!(chapter.inputs.paths(), expected.as_slice(), "{id}");
+            }
+        };
+        let mut identity = None;
+        let mut inputs = Vec::new();
+        for (files, chapter) in paths.iter().zip(&layout.chapters) {
+            for (path, original) in files.iter().zip(chapter) {
+                let mut reader = InsvReader::new(File::open(path).unwrap()).unwrap();
+                let inspection = reader.inspect().unwrap();
+                assert_eq!(
+                    inspection.supports_realtime_clock(),
+                    original.realtime_clock,
+                    "{id}"
+                );
+                let metadata = inspection.metadata;
+                assert!(!metadata.sequence_metadata_invalid, "{id}");
+                assert_eq!(
+                    serde_json::to_value(metadata.file_split_type).unwrap(),
+                    serde_json::to_value(&original.split).unwrap(),
+                    "{id}"
+                );
+                assert_eq!(
+                    metadata.recording_group.is_some(),
+                    original.group.is_some(),
+                    "{id}"
+                );
+                if let (Some(actual), Some(expected)) = (metadata.recording_group, &original.group)
+                {
+                    assert_eq!(
+                        (actual.capture_type, actual.index, actual.total),
+                        (expected.capture_type, expected.index, expected.total),
+                        "{id}"
+                    );
+                    assert_eq!(!actual.identity.is_empty(), expected.identified, "{id}");
+                    if expected.identified {
+                        let common = identity.get_or_insert_with(|| actual.identity.clone());
+                        assert!(*common == actual.identity, "mismatched group in {id}");
+                    }
+                }
+                if layout.discover {
+                    check_sequence(RecordingSequence::discover(path).unwrap());
+                }
+            }
+            inputs.push(InputSet::new(files.iter().rev().cloned().collect()).unwrap());
+        }
+        inputs.reverse();
+        check_sequence(RecordingSequence::new(inputs).unwrap());
+    }
 }
 
 #[test]
@@ -292,6 +387,25 @@ fn lfs_recording_inventory() {
                     assert!((actual - want).abs() < 1e-6, "{actual} vs {want}");
                 }
             }
+        }
+        if let Some(extension) = &expectations.profile_extension {
+            assert_eq!(metadata.profile_extensions.len(), 1);
+            assert_eq!(
+                sha256(&metadata.profile_extensions[0]).to_hex(),
+                extension.sha256
+            );
+            let profiles: Vec<_> = metadata.profile_entries().collect();
+            assert_eq!(
+                profiles.iter().map(|entry| entry.group).collect::<Vec<_>>(),
+                extension.groups
+            );
+            assert_eq!(
+                profiles
+                    .iter()
+                    .filter_map(|entry| entry.scalar)
+                    .collect::<Vec<_>>(),
+                extension.scalars
+            );
         }
         let mut capture = serde_json::Map::new();
         for entry in metadata.capture_details() {

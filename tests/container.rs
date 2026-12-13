@@ -867,7 +867,7 @@ fn v3_reader_accepts_empty_tails_and_requires_both_directory_marker_bytes() {
 
 #[test]
 fn typed_v3_reader_rejects_unknown_trailer_versions_as_unsupported() {
-    for version in [0_u32, 2, 4, 256] {
+    for version in [0_u32, 4, 256] {
         let mut fixture = x5_fixture();
         let version_offset = fixture.len() - 36;
         fixture[version_offset..version_offset + 4].copy_from_slice(&version.to_le_bytes());
@@ -888,6 +888,73 @@ fn fixture_with_record_region(mut payload: Vec<u8>) -> Vec<u8> {
     let mut fixture = bmff_box(*b"ftyp", b"isom\0\0\0\0isom");
     fixture.extend_from_slice(&bmff_box(*b"inst", &payload));
     fixture
+}
+
+#[test]
+fn conflicting_metadata_records_never_select_a_clock_or_projection_by_position() {
+    let mut first = Vec::new();
+    protobuf_bytes(&mut first, 2, b"Insta360 X6");
+    protobuf_varint(&mut first, 32, 2);
+    let mut second = first.clone();
+    *second.last_mut().unwrap() = 1;
+    for indexed in [true, false] {
+        for originals in [[&first, &second], [&second, &first], [&first, &first]] {
+            let mut payload = Vec::new();
+            let mut index = Vec::new();
+            for bytes in originals {
+                let size = (bytes.len() as u32).to_le_bytes();
+                index.extend([1, 1]);
+                index.extend(size);
+                index.extend((payload.len() as u32).to_le_bytes());
+                payload.extend_from_slice(bytes);
+                payload.extend([1, 1]);
+                payload.extend(size);
+            }
+            if indexed {
+                payload.extend(&index);
+                payload.extend([0, 0]);
+                payload.extend((index.len() as u32).to_le_bytes());
+            }
+            let mut reader =
+                InsvReader::new(Cursor::new(fixture_with_record_region(payload))).unwrap();
+            let inspection = reader.inspect().unwrap();
+            let conflicts = originals[0] != originals[1];
+            assert_eq!(inspection.metadata.ambiguous_metadata, conflicts);
+            assert_eq!(inspection.metadata.has_unsupported_projection(), conflicts);
+            assert_eq!(inspection.supports_realtime_clock(), !conflicts);
+            assert_eq!(reader.metadata().unwrap(), inspection.metadata);
+            let mut records = reader.records().unwrap();
+            records.sort_by_key(|record| record.offset);
+            assert_eq!(records.len(), 2);
+            for (record, original) in records.iter().zip(originals) {
+                assert_eq!(
+                    &reader.read_record_payload(record, record.size).unwrap(),
+                    original
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn conflicting_singular_layout_and_clock_fields_are_never_last_value_wins() {
+    for tag in [24, 62, 64, 79, 80, 129, 130, 131, 132] {
+        for values in [[1, 2], [2, 1], [1, 1]] {
+            let mut wire = Vec::new();
+            for value in values {
+                protobuf_varint(&mut wire, tag, value);
+            }
+            let metadata = parse_fixture_metadata(wire);
+            assert_eq!(metadata.ambiguous_metadata, values[0] != values[1]);
+            if metadata.ambiguous_metadata {
+                assert_eq!(metadata.unknown_fields.len(), 2);
+                assert_eq!(metadata.reverse_video_track_order, None);
+                assert!(
+                    insta360_rs::telemetry::decode_exposure_record(&[0; 16], &metadata).is_err()
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1555,6 +1622,39 @@ fn supplemental_video_declarations_keep_order_without_changing_projection() {
 }
 
 #[test]
+fn tag_212_shooting_controls_survive_without_a_lut_or_color_mode() {
+    use insta360_rs::container::CaptureDetail;
+    let parameters = [8, 0, 16, 4, 24, 3, 32, 1, 40, 4, 48, 99];
+    let mut data = Vec::new();
+    protobuf_bytes(&mut data, 212, &parameters);
+    protobuf_bytes(&mut data, 212, &[0x12, 0]);
+    let metadata = parse_fixture_metadata(data);
+    assert_eq!(metadata.recorded_color_mode, None);
+    assert_eq!(metadata.unknown_fields.len(), 2);
+    let details = metadata.capture_details();
+    let [CaptureDetail::ShootingLut(params)] = details.as_slice() else {
+        panic!("the malformed message must remain opaque");
+    };
+    assert_eq!(params.contrast_level, Some(0));
+    assert_eq!(params.saturation_level, Some(4));
+    assert_eq!(
+        params.sharpness_level.unwrap().name,
+        Some("SHARPNESS_LEVEL_HIGH")
+    );
+    assert_eq!(
+        params.metering_mode.unwrap().name,
+        Some("METERING_MODE_AVERAGE")
+    );
+    assert_eq!(
+        params.focus_mode.unwrap().name,
+        Some("FOCUS_MODE_CAF_VIDEO")
+    );
+    assert_eq!(params.fovc_flag.unwrap().code, 99);
+    assert_eq!(params.fovc_flag.unwrap().name, None);
+    assert_eq!(params.lut_type, None);
+}
+
+#[test]
 fn malformed_declarations_remain_archivable() {
     let mut data = Vec::new();
     protobuf_bytes(&mut data, 78, &[8, 30, 16, 0]);
@@ -1603,5 +1703,231 @@ fn record_types_follow_the_studio_descriptor() {
     assert!(
         matches!(&parse_fixture_metadata(data).capture_details()[..],
         [insta360_rs::container::CaptureDetail::SmallThumbnailType(c)] if c.name==Some("THUMBNAIL_TYPE_H265"))
+    );
+}
+
+fn v2_fixture(json: &[u8], gyro: Option<&[u8]>) -> Vec<u8> {
+    let mut bytes = bmff_box(*b"ftyp", b"isom\0\0\0\0isom");
+    bytes.extend(bmff_box(*b"mdat", &[0; 48]));
+    if let Some(gyro) = gyro {
+        bytes.extend(gyro);
+        bytes.extend((gyro.len() as u32).to_le_bytes());
+        bytes.extend([0x44; 8]);
+        bytes.extend(b"9c792b1ac55c40418d36ffb0d1d16b58");
+    }
+    bytes.extend(json);
+    bytes.extend((json.len() as u32).to_le_bytes());
+    bytes.extend(2_u32.to_le_bytes());
+    bytes.extend(MAGIC);
+    bytes
+}
+
+#[test]
+fn v2_regions_are_separate_from_v3_records_and_render_metadata() {
+    let json = br#"{"camera":"Nano","offset":"2_3","future":[true,1]}"#;
+    for gyro in [None, Some(&[0x0a, 2, 0x20, 1][..]), Some(&[][..])] {
+        let bytes = v2_fixture(json, gyro);
+        let mut reader = InsvReader::new(Cursor::new(&bytes)).unwrap();
+        let inspection = reader.inspect().unwrap();
+        assert_eq!(inspection.trailer.version, 2);
+        assert_eq!(inspection.trailer.offset, 76);
+        assert_eq!(inspection.trailer.size, bytes.len() as u64 - 76);
+        assert_eq!(inspection.trailer.record_count, 0);
+        assert!(inspection.records.is_empty());
+        assert!(reader.records().unwrap().is_empty());
+        assert_eq!(reader.metadata().unwrap(), inspection.metadata);
+        assert!(!inspection.supports_realtime_clock());
+        assert!(inspection.metadata.offsets.is_empty());
+        assert_eq!(
+            inspection.metadata.json_metadata.unwrap()["future"],
+            serde_json::json!([true, 1])
+        );
+        assert_eq!(
+            inspection.metadata.v2_gyro.map(|g| (g.offset, g.size)),
+            gyro.map(|g| (76, g.len() as u64))
+        );
+    }
+}
+
+#[test]
+fn damaged_v2_boundaries_and_json_cannot_become_typed_metadata() {
+    for index in [76 + 4, 76 + 4 + 44 + 2] {
+        let mut bytes = v2_fixture(b"{}", Some(b"gyro"));
+        bytes[index..index + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        assert!(InsvReader::new(Cursor::new(bytes))
+            .unwrap()
+            .inspect()
+            .is_err());
+    }
+    let mut bytes = v2_fixture(b"{}", None);
+    bytes[20..24].copy_from_slice(&0_u32.to_be_bytes());
+    assert!(InsvReader::new(Cursor::new(bytes))
+        .unwrap()
+        .inspect()
+        .is_err());
+    let mut bytes = x5_fixture();
+    let version = bytes.len() - 36;
+    bytes[version..version + 4].copy_from_slice(&2_u32.to_le_bytes());
+    assert!(matches!(
+        InsvReader::new(Cursor::new(bytes)).unwrap().records(),
+        Err(insta360_rs::Error::InvalidMedia(_))
+    ));
+    for invalid in [&b"{"[..], &[0xff], &[]] {
+        let mut reader = InsvReader::new(Cursor::new(v2_fixture(invalid, None))).unwrap();
+        assert!(reader.trailer_info().is_ok());
+        assert!(reader.metadata().is_err());
+    }
+}
+
+#[test]
+fn v3_json_stays_inspectable_without_assuming_protobuf_keys() {
+    let mut region = br#"{"camera":"Nano"}"#.to_vec();
+    let len = region.len() as u32;
+    region.extend([2, 1]);
+    region.extend(len.to_le_bytes());
+    let mut reader = InsvReader::new(Cursor::new(fixture_with_record_region(region))).unwrap();
+    let result = reader.inspect().unwrap();
+    assert_eq!(result.trailer.version, 3);
+    assert_eq!(result.metadata.json_metadata.unwrap()["camera"], "Nano");
+    assert_eq!(result.metadata.camera_name, None);
+}
+
+#[test]
+fn repeated_optical_profiles_survive_reordering_and_unknown_groups() {
+    let mut scalar = Vec::new();
+    protobuf_bytes(&mut scalar, 1, b"bare");
+    protobuf_fixed64(&mut scalar, 2, 200f64.to_bits());
+    let mut transform = Vec::new();
+    protobuf_bytes(&mut transform, 1, b"bare");
+    for v in [0f64, 1., 2., 3., 4., 5.] {
+        protobuf_fixed64(&mut transform, 2, v.to_bits());
+    }
+    let mut future = Vec::new();
+    protobuf_bytes(&mut future, 1, b"future");
+    let mut raw = Vec::new();
+    protobuf_bytes(&mut raw, 2, &scalar);
+    protobuf_bytes(&mut raw, 1, &transform);
+    protobuf_bytes(&mut raw, 2, &scalar);
+    protobuf_bytes(&mut raw, 7, &future);
+    protobuf_bytes(&mut raw, 7, &[0xff]);
+    let mut data = Vec::new();
+    protobuf_bytes(&mut data, 145, &raw);
+    protobuf_bytes(&mut data, 145, &[0x80]);
+    protobuf_bytes(&mut data, 145, &raw);
+    let metadata = parse_fixture_metadata(data);
+    assert_eq!(
+        metadata.profile_extensions,
+        vec![raw.clone(), vec![0x80], raw]
+    );
+    assert_eq!(metadata.profiles.len(), 1);
+    assert_eq!(metadata.profiles[0].payload, transform);
+    let entries: Vec<_> = metadata.profile_entries().collect();
+    assert_eq!(entries.len(), 10);
+    assert_eq!(entries[0].scalar, Some(200.));
+    assert_eq!(entries[0].payload, scalar);
+    assert_eq!(entries[0], entries[2]);
+    assert_eq!(entries[1].scalar, None);
+    assert_eq!(entries[3].name, Some("future"));
+    assert_eq!(entries[4].name, None);
+    assert_eq!(entries[5].extension_index, 2);
+}
+
+#[test]
+fn retiming_evidence_never_synthesizes_a_camera_clock() {
+    let inspect = |bytes| {
+        InsvReader::new(Cursor::new(x5_fixture_with_metadata(bytes)))
+            .unwrap()
+            .inspect()
+            .unwrap()
+    };
+    let mut group = Vec::new();
+    protobuf_bytes(&mut group, 26, &[8, 17]);
+    assert!(!inspect(group).supports_realtime_clock());
+    let mut rates = Vec::new();
+    protobuf_bytes(&mut rates, 195, &[8, 120, 16, 4]);
+    protobuf_bytes(&mut rates, 196, &[8, 30, 16, 1]);
+    assert!(inspect(rates.clone()).supports_realtime_clock());
+    for (tag, value) in [(73, 1), (215, 1)] {
+        let mut encoded = rates.clone();
+        protobuf_varint(&mut encoded, tag, value);
+        assert!(!inspect(encoded).supports_realtime_clock());
+    }
+    for rate in [
+        &[8, 120, 16, 1][..],
+        &[8, 60, 8, 30, 16, 1],
+        &[8, 30, 16, 0],
+        &[0xff],
+    ] {
+        let mut encoded = rates.clone();
+        protobuf_bytes(&mut encoded, 195, rate);
+        let inspected = inspect(encoded);
+        assert!(!inspected.supports_realtime_clock());
+        assert_eq!(inspected.metadata.unknown_fields.len(), 3);
+    }
+}
+
+#[test]
+fn capture_enum_names_follow_studio_even_for_modes_outside_the_recording_corpus() {
+    let schema: serde_json::Value =
+        serde_json::from_str(include_str!("../docs/insv-evidence/extra-info.json")).unwrap();
+    let mut bytes = Vec::new();
+    let mut expected = Vec::new();
+    for tag in [
+        18, 46, 47, 51, 57, 61, 73, 74, 75, 81, 97, 105, 106, 107, 118, 119, 123, 124, 126, 149,
+        150, 151, 152, 156, 161, 163, 164, 188, 199, 221,
+    ] {
+        let declaration = schema["ExtraMetadata"][tag.to_string()].as_str().unwrap();
+        let (_, kind) = declaration.split_once(" enum ").unwrap();
+        for (number, name) in schema["enums"][kind].as_object().unwrap() {
+            let code = number.parse::<u64>().unwrap();
+            protobuf_varint(&mut bytes, tag, code);
+            expected.push(serde_json::json!({"code": code, "name": name}));
+        }
+        protobuf_varint(&mut bytes, tag, 1024);
+        expected.push(serde_json::json!({"code": 1024, "name": null}));
+    }
+    let actual = parse_fixture_metadata(bytes).capture_details();
+    assert_eq!(actual.len(), expected.len());
+    for (detail, reference) in actual.iter().zip(expected) {
+        let value = serde_json::to_value(detail).unwrap();
+        assert_eq!(
+            value.as_object().unwrap().values().next().unwrap(),
+            &reference
+        );
+    }
+}
+
+#[test]
+fn capture_scalars_and_repeated_audio_tracks_preserve_wire_order() {
+    use insta360_rs::container::CaptureDetail as D;
+
+    let mut bytes = Vec::new();
+    for (tag, value) in [(172, 7), (176, 1), (180, 0), (184, 1), (185, u64::MAX)] {
+        protobuf_varint(&mut bytes, tag, value);
+    }
+    let mut audio = Vec::new();
+    protobuf_varint(&mut audio, 1, u64::MAX);
+    protobuf_varint(&mut audio, 2, 384);
+    protobuf_bytes(&mut bytes, 121, &audio);
+    protobuf_bytes(&mut bytes, 121, &[24, 3, 32, 2]);
+    protobuf_bytes(&mut bytes, 121, &[0xff]);
+    protobuf_bytes(&mut bytes, 109, &[8, 1]);
+    protobuf_bytes(&mut bytes, 213, &[10, 2, 8, 0]);
+    let metadata = parse_fixture_metadata(bytes);
+    assert_eq!(metadata.unknown_fields.len(), 10);
+    let details = metadata.capture_details();
+    let [D::PreRecFranoSec(7), D::IsAfLens(true), D::BeautyModeOn(false), D::BeautySupported(true), D::RecordStartTimestampMs(-1), D::AudioTrack(first), D::AudioTrack(second)] =
+        details.as_slice()
+    else {
+        panic!("unexpected capture declarations");
+    };
+    assert_eq!((first.volume, first.delay_time), (Some(-1), Some(384)));
+    assert_eq!(
+        second.channel_mode.unwrap().name,
+        Some("AUDIO_CHANNEL_MODE_STEREO")
+    );
+    assert_eq!(
+        second.focus_mode.unwrap().name,
+        Some("AUDIO_FOCUS_MODE_FORWARD")
     );
 }

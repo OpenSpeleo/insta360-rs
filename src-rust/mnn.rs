@@ -15,11 +15,23 @@ const WRAPPER_KEY: [u8; 32] = [
     50, 118, 103, 115, 105, 107, 118, 106, 118, 97, 50,
 ];
 
+pub(crate) const COLOR_PLUS_MODEL_ID: u32 = 54;
+pub(crate) const DEFLICKER_MODEL_ID: u32 = 207;
 pub(crate) const VIDEO_MODEL_ID: u32 = 13_001;
 
 /// Only audited identities may cross the native model parsing boundary.
 pub(crate) fn decode_model(original: &[u8], id: u32) -> Result<Vec<u8>> {
     let (length, original_hash, decoded_hash) = match id {
+        COLOR_PLUS_MODEL_ID => (
+            5_276_998,
+            "8864c23f677a589145aaadaeb9ab28fd9454d4fa5cb33a232c1876a71b561dcd",
+            "f6aae37207a6db2476298e106e775ade461688711893429e1f9743ee9c45b2b1",
+        ),
+        DEFLICKER_MODEL_ID => (
+            1_989_846,
+            "e5c6c98df6f2db99cbc4a0bd070c4166bf6b26a7f96dc689275d13646264e47b",
+            "71fc391a59f7a418f5bd51734f8aa3f26917e6d673015ea017b0b191d2d24f5c",
+        ),
         197 => (
             15_009_214,
             "53a24a86a41673adfbb56709cda53ec16584801d8918ad5ee0306f5027a92d5e",
@@ -71,7 +83,7 @@ pub(crate) fn decode_model(original: &[u8], id: u32) -> Result<Vec<u8>> {
         decoded.extend_from_slice(&payload[tail_start + 1..]);
         (decoded, HEAD, TAIL)
     } else {
-        // V1 underwater payloads have a clear middle and outer markers.
+        // V1 payloads have a clear middle and outer markers.
         if original[length - 1] != 0 {
             return Err(mismatch());
         }
@@ -226,6 +238,8 @@ impl Model {
 
     pub(crate) fn run(&mut self, inputs: &[&[f32]], outputs: &mut [&mut [f32]]) -> Result<()> {
         let (expected_inputs, expected_outputs): (&[usize], &[usize]) = match self.id {
+            COLOR_PLUS_MODEL_ID => (&[3 * 256 * 256], &[3 * 33 * 33 * 33]),
+            DEFLICKER_MODEL_ID => (&[544 * 960, 544 * 960], &[2 * 136 * 240]),
             197 => (&[3 * 17 * 17 * 17, 3 * 256 * 256, 256], &[3 * 17 * 17 * 17]),
             198 => (&[3 * 224 * 224], &[576]),
             VIDEO_MODEL_ID => (
@@ -293,6 +307,19 @@ mod tests {
 
     fn original_model(id: u32) -> Vec<u8> {
         match id {
+            COLOR_PLUS_MODEL_ID | DEFLICKER_MODEL_ID => {
+                let filename = if id == COLOR_PLUS_MODEL_ID {
+                    "models/colorplus_model.ins"
+                } else {
+                    "models/deflicker_86ccba0d.ins"
+                };
+                insta360_rs_data_enhancement::PAYLOADS
+                    .iter()
+                    .find(|(path, _)| *path == filename)
+                    .unwrap()
+                    .1
+                    .to_vec()
+            }
             197 => [
                 insta360_rs_data_underwater_model_a::PAYLOADS[0].1,
                 insta360_rs_data_underwater_model_b::PAYLOADS[0].1,
@@ -335,6 +362,20 @@ mod tests {
             &decoded[2000..tail],
             &payload[2000..tail],
             "model {id} plaintext body changed"
+        );
+    }
+
+    #[test]
+    fn decodes_enhancements_to_audited_plaintext() {
+        assert_decoded_model(
+            COLOR_PLUS_MODEL_ID,
+            5_276_996,
+            "f6aae37207a6db2476298e106e775ade461688711893429e1f9743ee9c45b2b1",
+        );
+        assert_decoded_model(
+            DEFLICKER_MODEL_ID,
+            1_989_844,
+            "71fc391a59f7a418f5bd51734f8aa3f26917e6d673015ea017b0b191d2d24f5c",
         );
     }
 
@@ -392,7 +433,13 @@ mod tests {
 
     #[test]
     fn rejects_truncated_and_extended_models_without_panicking() {
-        for id in [197, 198, VIDEO_MODEL_ID] {
+        for id in [
+            COLOR_PLUS_MODEL_ID,
+            DEFLICKER_MODEL_ID,
+            197,
+            198,
+            VIDEO_MODEL_ID,
+        ] {
             let mut original = original_model(id);
             for length in [0, 1, 16, 2001, original.len() - 1] {
                 assert_identity_rejected(&original[..length], id);
@@ -404,7 +451,7 @@ mod tests {
 
     #[test]
     fn rejects_corruption_in_wrapper_encrypted_edges_and_plaintext_body() {
-        for id in [197, 198] {
+        for id in [COLOR_PLUS_MODEL_ID, DEFLICKER_MODEL_ID, 197, 198] {
             let mut original = original_model(id);
             let length = original.len();
             // Include both wrapper markers and both sides of each boundary

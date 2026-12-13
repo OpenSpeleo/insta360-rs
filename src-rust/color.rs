@@ -25,6 +25,34 @@ pub struct CubeLut {
 }
 
 impl CubeLut {
+    /// Allocate the verified 33³ ColorPlus grid once per rendering session.
+    #[cfg(all(feature = "media", feature = "ai-stitching"))]
+    pub(crate) fn color_plus() -> Self {
+        Self {
+            size: 33,
+            domain_min: [0.; 3],
+            domain_max: [1.; 3],
+            values: vec![[0.; 4]; 33 * 33 * 33],
+        }
+    }
+
+    /// Studio's planar LUT uses blue-fastest indexing. Convert it to the
+    /// shared red-fastest sampler and blend adjacent byte-quantized tables.
+    #[cfg(all(feature = "media", feature = "ai-stitching"))]
+    pub(crate) fn update_color_plus(&mut self, planar: &[f32], weight: f32) {
+        let count = self.values.len();
+        debug_assert_eq!(planar.len(), 3 * count);
+        for (index, entry) in self.values.iter_mut().enumerate() {
+            let source = (index % 33) * 1089 + (index / 33 % 33) * 33 + index / 1089;
+            for c in 0..3 {
+                let byte = (planar[c * count + source] * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0);
+                entry[c] = lerp(entry[c] * 255., byte, weight).round() / 255.;
+            }
+        }
+    }
+
     /// Parses an Iridas or Resolve CUBE containing a single 3D LUT.
     ///
     /// Supports quoted `TITLE`, comments, `DOMAIN_MIN`/`DOMAIN_MAX`, and Resolve's
@@ -340,6 +368,25 @@ mod tests {
                 "expected {expected}, got {actual}"
             );
         }
+    }
+
+    #[cfg(all(feature = "media", feature = "ai-stitching"))]
+    #[test]
+    fn color_plus_transposes_planar_rgb_and_blends_quantized_tables() {
+        let mut lut = CubeLut::color_plus();
+        let volume = 33 * 33 * 33;
+        let mut predicted = vec![0.0; 3 * volume];
+        let index = (8 * 33 + 16) * 33 + 24;
+        let position = [0.25, 0.5, 0.75];
+        predicted[index] = 220.0 / 255.;
+        predicted[volume + index] = 110.0 / 255.;
+        predicted[2 * volume + index] = 40.0 / 255.;
+        lut.update_color_plus(&predicted, 1.);
+        assert_close(lut.sample(position), [220. / 255., 110. / 255., 40. / 255.]);
+        assert_close(lut.sample([0.75, 0.5, 0.25]), [0.; 3]);
+        predicted.fill(0.);
+        lut.update_color_plus(&predicted, 0.1);
+        assert_close(lut.sample(position), [198. / 255., 99. / 255., 36. / 255.]);
     }
 
     #[test]

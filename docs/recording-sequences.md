@@ -1,9 +1,31 @@
 # Recording chapters and exact lens pairs
 
 `RecordingSequence` represents one camera recording as ordered temporal
-`RecordingChapter` values. Each chapter contains an existing `InputSet`: one
-multi-track file or the simultaneous `_00_`/`_10_` lens pair. Separating these
+`RecordingChapter` values. Each chapter contains one `InputSet` with a
+dual-track or packed original, or two simultaneous lens files. Separating these
 levels prevents a continuation file from being mistaken for the other camera.
+
+When selecting both originals, `InputSet::selected_pairs` groups candidates
+whose conventional markers are incomplete. `InputSet::new` also verifies an
+explicit renamed pair. Both must declare split-file panoramas with one video
+track per file, compatible geometry, rate, duration, codec and camera identity.
+They must agree on the recording group, subtype and chapter index, or have a
+common serial and positive first-frame timestamp in the absence of a group. The
+first-frame declarations must agree. Exactly one original must own a parseable
+two-lens calibration. That file supplies lens A. A contradictory marker,
+competing partners or uncertain ownership prevents pairing. Selecting renamed
+files never triggers a directory search for a guessed lens partner.
+`RecordingSequence::new` still validates temporal split status independently.
+
+`RecordingSequence::from_selection(paths, discover)` returns the first selected
+canonical path alongside each recording in selection order. It claims both paths
+of each selected pair before scanning directories. A split group can therefore
+mix renamed pairs with ordinary chapters. Each relevant directory is scanned
+once and each group is assembled once, even when the user selected every part.
+Unselected single eyes never become chapters. Disabling discovery returns each
+selected chapter separately with its simultaneous files intact. Project restore
+can use the saved input sets with `new` or `single` without including any newly
+arrived neighbors.
 
 `RecordingSequence::discover(path)` examines siblings only when metadata field
 88 explicitly declares temporal splitting (`2`). It matches the field-26 group
@@ -18,7 +40,14 @@ fields or parsing both trailers again for every frame. Neither file can hide an
 unsupported projection, HDR source, unsafe clock or conflicting optical setup on
 the other. Both chapter comparison and automatic color conversion use the
 unambiguous capture mode from the pair. Unmodified extraction still reads each
-file's own metadata.
+file's own metadata. Reopening a renamed pair through a sequence or `probe`
+rechecks the two current files together, including their calibration owner.
+Known codec and first-frame clock conflicts prevent automatic association and
+paired decoding even when both filenames match and the two streams start at the
+same presentation time. Explicit `single` can retain an otherwise valid named
+pair for raw recovery with separate sensor epochs. Opaque profile extensions can
+differ between eyes. Conflicting factory offsets prevent calibrated output while
+the original bytes remain available.
 
 The field-26 protobuf schema and field-88 enum were checked against supplied SDK
 metadata. Field-26 `type` is the capture subtype (`VIDEO_HDR=6`,
@@ -80,16 +109,17 @@ continuity is a separate stabilization preflight responsibility; a camera group
 identity alone does not prove that motion can be extrapolated across a telemetry
 gap.
 
-With the `media` feature, `PairedReader` opens the original file directly and
-uses one demuxer with two decoders. `next_pair()` returns FFmpeg-owned frame
-buffers without RGB conversion, along with chapter identity, original PTS/time
-bases, and recording-relative microseconds for presentation. Pair identity
-compares rational PTS using FFmpeg's exact timestamp comparator. Equal rounded
+With the `media` feature, `PairedReader` reads each original directly.
+Dual-track files require declared lens order. A simultaneous pair uses one track
+from each file, ordered by its conventional names or proven calibration
+ownership. A packed single stream requires an unrotated full dual-fisheye
+declaration, a `VID_` filename, even 2:1 geometry and calibrated lens centers in
+their respective halves. `next_pair()` returns FFmpeg-owned frame buffers
+without RGB conversion, along with chapter identity, original PTS/time bases,
+and recording-relative microseconds for presentation. Pair identity compares
+rational PTS using FFmpeg's exact timestamp comparator. Equal rounded
 microseconds are insufficient. Missing, duplicated, nonmonotonic, corrupt, or
-unmatched frames fail; there is no ordinal or nearest-frame fallback. Recorded
-lens order is required. Current decoded support is one file with exactly two
-video tracks; paired lens files and packed fisheye frames remain available to
-lossless unpack.
+unmatched frames fail. There is no ordinal or nearest-frame fallback.
 
 Seeking uses FFmpeg's microsecond seek convention and retains a preceding
 indexed GOP for each lens: MP4 decode timestamps can otherwise skip dependencies

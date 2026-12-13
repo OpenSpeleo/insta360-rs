@@ -133,6 +133,11 @@ impl ExposureClockDecoder {
 /// exposure records. Legacy recordings use milliseconds. Samples captured
 /// before the first video frame are omitted.
 pub fn decode_exposure_record(data: &[u8], metadata: &InsvMetadata) -> Result<Vec<ExposureSample>> {
+    if !metadata.supports_realtime_clock() {
+        return Err(Error::MissingCapability(
+            "exposure/video alignment requires a qualified camera-time mapper".into(),
+        ));
+    }
     if !data.len().is_multiple_of(EXPOSURE_SAMPLE_SIZE) {
         return Err(Error::InvalidMedia(format!(
             "exposure record size {} is not divisible by {EXPOSURE_SAMPLE_SIZE}",

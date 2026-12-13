@@ -434,8 +434,17 @@ impl PairedReader {
         Ok(())
     }
 
-    pub(crate) fn validate_chapter(chapter: &crate::RecordingChapter) -> Result<()> {
-        ChapterReader::open(chapter, Duration::ZERO).map(|_| ())
+    /// Validate the actual decoders and return their native format and color descriptions.
+    /// Packed panoramas have one decoder and dual-track or split files have two.
+    pub(crate) fn validate_chapter(
+        chapter: &crate::RecordingChapter,
+    ) -> Result<Vec<ffmpeg::codec::decoder::Video>> {
+        let reader = ChapterReader::open(chapter, Duration::ZERO)?;
+        Ok(reader
+            .decoders
+            .into_iter()
+            .map(|decoder| decoder.decoder)
+            .collect())
     }
 }
 

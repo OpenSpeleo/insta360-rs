@@ -1020,6 +1020,52 @@ fn exposure_trim_archive_preserves_every_row_and_maps_only_retained_samples() {
 }
 
 #[test]
+fn gyro_adjustment_validity_changes_only_alignment_and_never_removes_raw_rows() {
+    let temp = tempdir().unwrap();
+    let source = temp.path().join("source.insv");
+    let Some(tail) = fixture(&source) else { return };
+    let base = fs::metadata(&source).unwrap().len() - tail.len() as u64;
+    for (case, flag, has_value, aligned) in [
+        ("no-flag", None, true, None),
+        ("no-value", Some(1), false, None),
+        ("disabled", Some(0), true, Some("50000000")),
+        ("enabled", Some(1), true, Some("48875000")),
+    ] {
+        let mut records = telemetry_records("Insta360 X5", 1_000_000, 10, 1, None);
+        let metadata = &mut records[0].2;
+        metadata.clear();
+        for (tag, value) in [(24, 1_000_000), (62, 1), (64, 1)] {
+            protobuf_integer(metadata, tag, value);
+        }
+        if let Some(flag) = flag {
+            protobuf_integer(metadata, 29, flag);
+        }
+        if has_value {
+            protobuf_varint(metadata, 28 * 8 + 1);
+            metadata.extend(1.125_f64.to_le_bytes());
+        }
+        fs::OpenOptions::new()
+            .write(true)
+            .open(&source)
+            .unwrap()
+            .set_len(base)
+            .unwrap();
+        append_records(&source, &records);
+        let sequence =
+            RecordingSequence::single(InputSet::new(vec![source.clone()]).unwrap()).unwrap();
+        let output = temp.path().join(case);
+        extract_sequence(&sequence, &output, &AtomicBool::new(false), |_| {}).unwrap();
+        let rows = json_lines(&output.join("metadata/metadata/motion.jsonl"));
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[1]["camera_timestamp_ns"], "1050000000");
+        assert_eq!(rows[1]["timeline_timestamp_ns"], serde_json::json!(aligned));
+        assert!(rows[1]["acceleration_g"].is_array());
+        let exposure = json_lines(&output.join("metadata/metadata/exposure.jsonl"));
+        assert_eq!(exposure[1]["timeline_timestamp_ns"], "50000000");
+    }
+}
+
+#[test]
 fn non_realtime_capture_clocks_preserve_originals_without_assigning_video_time() {
     let temp = tempdir().unwrap();
     let source = temp.path().join("source.insv");
@@ -1031,6 +1077,14 @@ fn non_realtime_capture_clocks_preserve_originals_without_assigning_video_time()
         for (case, capture, extra, ordinary) in [
             ("normal", 0, &[][..], true),
             ("hdr", 6, &[0xf0, 1, 0], true),
+            ("slow_motion", 17, &[], false),
+            ("variable_fps", 0, &[0xb8, 13, 1], false),
+            (
+                "retimed",
+                0,
+                &[0x9a, 12, 4, 8, 120, 16, 1, 0xa2, 12, 4, 8, 30, 16, 1],
+                false,
+            ),
             ("moving", 2, &[], false),
             ("static", 8, &[0xf0, 1, 0], false),
             ("shift", 9, &[0xa8, 8, 0], false),

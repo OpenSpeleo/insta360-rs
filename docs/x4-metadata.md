@@ -4,9 +4,10 @@ The LFS X4 recording carries capture settings in V3 trailer record 1. Its
 protobuf message is `insta360.messages.ExtraMetadata`. The field numbers, wire
 types, nested messages and enum names below were checked against the
 `extra_info.proto` file descriptor shipped in Insta360 Studio's macOS
-`Contents/Frameworks/libstudio_worker.dylib` (SHA-256
-`7bc69e4c3ddd9a3353a2da55cbeadd2ad12c4259fce279a44e4e9138e07828d2`). Runtime
-decoding uses portable Rust.
+`Contents/Frameworks/libstudio_worker.dylib`. The
+[descriptor inventory](insv-evidence/extra-info.json) and
+[source hashes](insv-evidence/metadata-sources.json) identify both worker slices
+and the matching Studio main executable. Runtime decoding uses portable Rust.
 
 `InsvMetadata::capture_details()` returns the supplemental declarations in wire
 order. Its JSON form is an array of single-key objects. Enum entries carry the

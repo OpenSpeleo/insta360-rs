@@ -25,9 +25,7 @@ tar -xf "$downloads/$ffmpeg_archive" -C "$build_dir"
 tar -xf "$downloads/$x265_archive" -C "$build_dir"
 
 # x265 4.1 uses policies removed by CMake 4; AlmaLinux's CMake 3 is supported.
-/usr/bin/cmake -S "$build_dir/x265_$x265_version/source" -B "$build_dir/x265-build" "${x265_options[@]}"
-/usr/bin/cmake --build "$build_dir/x265-build" --parallel "$INSTA360_WHEEL_JOBS"
-/usr/bin/cmake --install "$build_dir/x265-build"
+build_x265 /usr/bin/cmake linux
 
 cd "$build_dir/ffmpeg-$ffmpeg_version"
 ./configure "${ffmpeg_options[@]}"

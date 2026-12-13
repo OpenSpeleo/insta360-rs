@@ -303,36 +303,73 @@ impl CpuStitcher {
         motion: &FrameMotion,
         plan: Option<&PreparedStitchPlan>,
     ) -> Result<PanoramaFrame> {
+        let pixels = self.render(lenses, calibration, projection, motion, plan, |color| {
+            color.map(|channel| channel.round().clamp(0.0, 255.0) as u8)
+        })?;
+        PanoramaFrame::new(projection.width, projection.height, pixels.into_flattened())
+    }
+
+    /// Keep native sample precision through masking, blending and LUT evaluation.
+    /// The encoder's RGB input is AV_PIX_FMT_X2RGB10LE, one word per pixel.
+    #[cfg(feature = "media")]
+    pub(crate) fn stitch_rgb10(
+        &self,
+        lenses: &[StitchSource<'_>; 2],
+        calibration: &ResolvedCalibration,
+        projection: EquirectangularProjection,
+        motion: &FrameMotion,
+        plan: Option<&PreparedStitchPlan>,
+        lut: Option<&crate::color::CubeLut>,
+    ) -> Result<Vec<u8>> {
+        for source in lenses {
+            source.validate()?;
+        }
+        let pixels = self.render(lenses, calibration, projection, motion, plan, |color| {
+            let rgb = color.map(|channel| (channel / 255.0).clamp(0.0, 1.0) as f32);
+            let [r, g, b] = lut
+                .map_or(rgb, |lut| lut.sample(rgb))
+                .map(|channel| (channel.clamp(0.0, 1.0) * 1023.0).round() as u32);
+            ((r << 20) | (g << 10) | b).to_le_bytes()
+        })?;
+        Ok(pixels.into_flattened())
+    }
+
+    fn render<T: Clone + Send>(
+        &self,
+        lenses: &[impl ProjectionSource + Sync; 2],
+        calibration: &ResolvedCalibration,
+        projection: EquirectangularProjection,
+        motion: &FrameMotion,
+        plan: Option<&PreparedStitchPlan>,
+        quantize: impl Fn([f64; RGB_CHANNELS]) -> T + Sync,
+    ) -> Result<Vec<T>> {
         let projection = projection.validate()?;
         calibration.validate_for_stitching()?;
         for lens in lenses {
-            frame_buffer_len(lens.width, lens.height)?;
+            let (width, height) = lens.dimensions();
+            frame_buffer_len(width, height)?;
         }
         if let Some(plan) = plan {
             plan.validate(
                 calibration,
-                lenses.each_ref().map(|f| (f.width(), f.height())),
+                lenses.each_ref().map(ProjectionSource::dimensions),
                 motion,
             )?;
         }
 
         let width = usize::try_from(projection.width)
             .map_err(|_| Error::InvalidMedia("panorama width does not fit usize".into()))?;
-        let row_len = width
-            .checked_mul(RGB_CHANNELS)
-            .ok_or_else(|| Error::InvalidMedia("panorama row size overflowed".into()))?;
-        let output_len = frame_buffer_len(projection.width, projection.height)?;
+        let output_len = frame_buffer_len(projection.width, projection.height)? / RGB_CHANNELS;
         let mut rgb = Vec::new();
         rgb.try_reserve_exact(output_len)
             .map_err(|_| Error::InvalidMedia("cannot allocate the panorama buffer".into()))?;
-        rgb.resize(output_len, 0);
+        // Uncovered pixels pass through the same color transform as the GPU.
+        rgb.resize(output_len, quantize([0.0; RGB_CHANNELS]));
         let output_to_camera = motion.correction().inverse();
         let lens_geometry = resolved_render_geometry(calibration)?;
         let single_band = uses_guard_seam_blend(calibration);
         let prepared_masks = self.masks.prepare(
-            lenses
-                .each_ref()
-                .map(|frame| (frame.width(), frame.height())),
+            lenses.each_ref().map(ProjectionSource::dimensions),
             calibration,
         )?;
         let fisheye_masks = prepared_masks.each_ref().map(Option::as_ref);
@@ -347,10 +384,10 @@ impl CpuStitcher {
             motion.readout(),
         );
 
-        rgb.par_chunks_mut(row_len)
+        rgb.par_chunks_mut(width)
             .enumerate()
             .for_each(|(row, output_row)| {
-                for column in 0..width {
+                for (column, output) in output_row.iter_mut().enumerate() {
                     let output_direction =
                         equirectangular_direction(column, row, width, projection.height as usize);
                     let direction = output_to_camera.rotate_vector(output_direction);
@@ -369,7 +406,6 @@ impl CpuStitcher {
                             motion.readout()[lens_index].as_ref(),
                         );
                     }
-                    let output = &mut output_row[column * RGB_CHANNELS..][..RGB_CHANNELS];
                     if let Some(color) = blend_projected_samples(
                         samples,
                         lenses,
@@ -377,14 +413,12 @@ impl CpuStitcher {
                         fisheye_masks,
                         single_band,
                     ) {
-                        for channel in 0..RGB_CHANNELS {
-                            output[channel] = color[channel].round().clamp(0.0, 255.0) as u8;
-                        }
+                        *output = quantize(color);
                     }
                 }
             });
 
-        PanoramaFrame::new(projection.width, projection.height, rgb)
+        Ok(rgb)
     }
 }
 
@@ -414,7 +448,12 @@ fn resolved_render_geometry(
 fn mask_recipe(calibration: &ResolvedCalibration, lens_index: usize) -> Option<RadialMaskRecipe> {
     let camera = calibration.camera_model.as_ref()?;
     let lens_type = calibration.lenses.get(lens_index)?.lens_type;
-    lens_profile(camera, lens_type)?.mask_for_lens(lens_index)
+    let optics = calibration.optical_resolution.as_ref();
+    lens_profile(camera, lens_type)?.video_mask(
+        lens_index,
+        optics.is_some_and(|o| o.cooling_shell),
+        optics.is_some_and(|o| o.bullet_time),
+    )
 }
 
 fn frame_buffer_len(width: u32, height: u32) -> Result<usize> {
@@ -561,7 +600,7 @@ fn project_and_sample(
 
 #[allow(clippy::too_many_arguments)]
 fn estimate_color_adjustment(
-    lenses: &[LensFrame; 2],
+    lenses: &[impl ProjectionSource + Sync; 2],
     calibration: &ResolvedCalibration,
     width: usize,
     height: usize,
@@ -659,7 +698,7 @@ fn collect_color_statistics(
 
 #[allow(clippy::too_many_arguments)]
 fn project_pair_at(
-    lenses: &[LensFrame; 2],
+    lenses: &[impl ProjectionSource + Sync; 2],
     calibration: &ResolvedCalibration,
     width: usize,
     height: usize,
@@ -770,7 +809,7 @@ pub(crate) fn uses_guard_seam_blend(calibration: &ResolvedCalibration) -> bool {
 
 fn blend_projected_samples(
     samples: [Option<ProjectedSample>; 2],
-    frames: &[LensFrame; 2],
+    frames: &[impl ProjectionSource; 2],
     gains: [[f64; RGB_CHANNELS]; 2],
     fisheye_masks: [Option<&FisheyeMask>; 2],
     single_band: bool,
@@ -844,13 +883,13 @@ fn apply_rgb_gain(color: [f64; RGB_CHANNELS], gain: [f64; RGB_CHANNELS]) -> [f64
 }
 
 fn low_frequency_rgb(
-    frame: &LensFrame,
+    frame: &impl ProjectionSource,
     source_x: f64,
     source_y: f64,
     fisheye_mask: Option<&FisheyeMask>,
 ) -> [f64; RGB_CHANNELS] {
-    let maximum_x = f64::from(frame.width - 1);
-    let maximum_y = f64::from(frame.height - 1);
+    let maximum_x = f64::from(frame.dimensions().0 - 1);
+    let maximum_y = f64::from(frame.dimensions().1 - 1);
     let mut result = [0.0; RGB_CHANNELS];
     let mut total_weight = 0.0;
     for (vertical_offset, vertical_weight) in
@@ -866,7 +905,7 @@ fn low_frequency_rgb(
             if weight <= 0.0 {
                 continue;
             }
-            let sample = masked_bilinear_rgb(frame, x, y, fisheye_mask);
+            let sample = frame.sample_inside(x, y, fisheye_mask);
             for channel in 0..RGB_CHANNELS {
                 result[channel] += sample[channel] * weight;
             }
@@ -874,7 +913,7 @@ fn low_frequency_rgb(
         }
     }
     if total_weight <= 0.0 {
-        return masked_bilinear_rgb(frame, source_x, source_y, fisheye_mask);
+        return frame.sample_inside(source_x, source_y, fisheye_mask);
     }
     for channel in &mut result {
         *channel /= total_weight;

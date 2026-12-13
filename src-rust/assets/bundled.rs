@@ -35,6 +35,14 @@ impl BundledAssetProvider {
 impl AssetProvider for BundledAssetProvider {
     fn load(&self, relative_path: &str) -> AssetResult<Option<Vec<u8>>> {
         validate_relative_path(relative_path)?;
+        // Studio's X5/X4 Air torch resolver requests one suffix, but the
+        // distribution contains two. Keep a single canonical resource.
+        let relative_path = match relative_path {
+            "data/761dd84e.xml"
+            | "data/761dd84e.xml.xml"
+            | "models/cameraaccessory/761dd84e.xml.xml" => "models/cameraaccessory/761dd84e.xml",
+            path => path,
+        };
         Ok(payloads()
             .find(|(path, _)| *path == relative_path)
             .map(|(_, bytes)| bytes.to_vec()))
@@ -150,6 +158,94 @@ mod tests {
                 .split('/')
                 .any(|part| part == basename));
         }
+    }
+
+    #[test]
+    fn evidence_covers_every_catalog_variant_and_import() {
+        let bundle = BundledAssetProvider::manifest().unwrap();
+        let evidence: serde_json::Value =
+            serde_json::from_str(include_str!("../../docs/insv-evidence/sources.json")).unwrap();
+        let catalog = bundle
+            .load_verified(
+                &BundledAssetProvider,
+                "studio-model-catalog",
+                AssetPolicy::Required,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            evidence["model_catalog_sha256"],
+            super::super::sha256(&catalog.bytes).to_hex()
+        );
+        let catalog: serde_json::Value = serde_json::from_slice(&catalog.bytes).unwrap();
+        let entries = catalog["model_config"].as_array().unwrap();
+        assert_eq!(evidence["models"].as_object().unwrap().len(), entries.len());
+        for entry in entries {
+            let variants = evidence["models"][entry["id"].to_string()]
+                .as_object()
+                .unwrap();
+            let descriptors = entry
+                .as_object()
+                .unwrap()
+                .iter()
+                .filter(|(key, _)| key.ends_with("_model"));
+            assert_eq!(variants.len(), descriptors.clone().count());
+            for (kind, descriptor) in descriptors {
+                assert_eq!(variants[kind]["name"], descriptor["model"]);
+                assert_eq!(variants[kind]["platforms"], descriptor["platform"]);
+            }
+        }
+        let assets = evidence["bundled_assets"].as_object().unwrap();
+        assert_eq!(assets.len(), bundle.assets.len());
+        for asset in &bundle.assets {
+            let record = &assets[&asset.id];
+            assert_eq!(
+                record["import_release"].as_str(),
+                asset.provenance.sdk_release.as_deref()
+            );
+            assert_eq!(
+                record["source_sha256"].as_str(),
+                asset.provenance.source_sha256.as_deref()
+            );
+            assert!(!record["exact_matches"].as_array().unwrap().is_empty());
+        }
+        for (id, name) in [
+            (54, "desktop-colorplus-lut"),
+            (207, "desktop-deflicker-86ccba0d"),
+            (13001, "desktop-ai-stitcher"),
+        ] {
+            let variant = &evidence["models"][id.to_string()]["mnn_model"];
+            assert_eq!(variant["sha256"], bundle.asset(name).unwrap().sha256);
+        }
+    }
+
+    #[test]
+    fn torch_xml_aliases_are_exact_and_preserve_the_canonical_digest() {
+        let bundle = BundledAssetProvider::manifest().unwrap();
+        let canonical = bundle
+            .load_verified(
+                &BundledAssetProvider,
+                "camera-accessory-svm-761dd84e-xml",
+                AssetPolicy::Required,
+            )
+            .unwrap()
+            .unwrap();
+        for alias in [
+            "data/761dd84e.xml.xml",
+            "data/761dd84e.xml",
+            "models/cameraaccessory/761dd84e.xml.xml",
+        ] {
+            let bytes = BundledAssetProvider.load(alias).unwrap().unwrap();
+            assert_eq!(bytes, canonical.bytes);
+            OpenCvLinearSvm::parse_xml(&bytes).unwrap();
+        }
+        assert!(BundledAssetProvider
+            .load("models/cameraaccessory/2780de8f.xml.xml")
+            .unwrap()
+            .is_none());
+        assert!(BundledAssetProvider
+            .load("data/../data/761dd84e.xml.xml")
+            .is_err());
     }
 
     #[test]

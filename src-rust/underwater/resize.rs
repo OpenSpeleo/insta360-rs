@@ -17,7 +17,11 @@ pub(crate) fn weights(position: usize, input: usize, output: usize) -> (usize, u
 }
 
 /// Pixel-center bilinear RGB8 resize with OpenCV's 11-bit interpolation weights.
-#[cfg(any(feature = "underwater-ai", test))]
+#[cfg(any(
+    feature = "underwater-ai",
+    all(feature = "media", feature = "ai-stitching"),
+    test
+))]
 pub(crate) fn rgb8(
     source: &[u8],
     width: usize,

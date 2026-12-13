@@ -1157,8 +1157,9 @@ impl ChapterMotionMetadata {
         chapter: &crate::sequence::RecordingChapter,
         previous: Option<&Self>,
     ) -> Result<Self> {
-        // Use the same physical A/B layout qualification as the paired decoder.
-        crate::paired::DecodedLayout::inspect(chapter)?;
+        // This reads only the primary file. Its exposure clock is still useful
+        // when the companion has an independent epoch and cannot be paired.
+        crate::paired::DecodedLayout::physical_layout(chapter)?;
         let split_lenses = chapter.inputs.paths().len() == 2;
         let path = &chapter.inputs.paths()[0];
         let file = std::fs::File::open(path).map_err(|e| crate::error::io_error(path, e))?;

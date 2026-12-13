@@ -21,7 +21,7 @@ Image and video export use the same `PairedReader` adapters:
 | Layout                           | Required source identity                                                                                                                                                                                                                                                                                                      |
 | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | One file, two video tracks       | Recorded A/B track order; any stream/projection declaration must agree with separate full fisheye tracks.                                                                                                                                                                                                                     |
-| Two files, one video track each  | Matching `_00_` and `_10_` filenames and recording identity; compatible timing, dimensions, geometry and color metadata. Caller path order does not change A/B ownership.                                                                                                                                                     |
+| Two files, one video track each  | Matching `_00_` and `_10_` filenames or [metadata-proven renamed lenses](recording-sequences.md) with recording identity; compatible timing, dimensions, geometry and color metadata. Caller path order does not change A/B ownership.                                                                                        |
 | One file, one packed video track | `VID_` filename; explicit `DoubleFisheyePanorama`, `SingleStreamFile` and zero rotation; a 2:1 encoded canvas with width divisible by four and even height; current two-lens calibration on a 2:1 canvas with A's center in the left half and B's center in the right half. Split-file/multi-track declarations are rejected. |
 
 Packed pictures are decoded once, then copied into two owning native-format
@@ -39,14 +39,16 @@ motion processing still requires a qualified motion profile. No X5 IMU
 convention is inferred for another camera. Sensor-window normalization and
 housing masks remain separate calibration operations.
 
-Native paired access retains 10-bit SDR and HDR samples. Stitched images and
-video currently produce 8-bit output: 10-bit SDR is converted accordingly, while
-Dolby, PQ and HLG fail because a verified HDR tone mapper is unavailable.
+Native paired access retains 10-bit SDR and HDR samples. Stitched images use
+8-bit RGB. Stitched HEVC video can preserve native 10-bit SDR. Dolby, PQ and HLG
+fail because a verified HDR tone mapper is unavailable.
 `ColorConversion::Preserve` does not bypass this restriction. Encoded extraction
 continues to preserve the original streams without these rendering constraints.
 
 ## Preflight and options
 
+Use `exporter.preflight_video_with_cancel(&options, cancel)` when a job can be
+superseded or canceled while sampling automatic optics or preparing chapters.
 Call `exporter.preflight_video(&options)` off the UI thread before presenting a
 confirmed export. It resolves calibration, color and motion for every chapter,
 validates declared camera A/B track ordering, the projection and selected time
@@ -56,8 +58,53 @@ frame rate, chapter count, audio track count, eligible encoder names, and
 warnings. It does not create output files. Encoder candidates describe
 availability; opening a hardware encoder can still fail at export time.
 
+## Video precision
+
+`VideoExportOptions::bit_depth` defaults to `VideoBitDepth::Auto` when omitted
+from serialized options. Add this field or use `..Default::default()` in Rust
+struct literals. Call `media::inspect_video_bit_depth` to check precision with
+automatic encoder selection without loading motion, calibration or effect
+models. The requested output depth is separate from the recording's
+`container::VideoBitDepth` metadata. Preflight checks the FFmpeg decoder format
+for every primary lens and every chapter. The native path accepts BT.601,
+BT.709, BT.2020 non-constant luminance or unspecified matrix and left, center or
+unspecified chroma siting. The decoder and renderer share these checks. Use
+`inspect_video_bit_depth_with_cancel` for interactive checks. The explicit Eight
+choice skips decoder probing in this query. Full preflight still validates every
+chapter and rejects unsupported HDR.
+
+- `Auto` preserves 10-bit YUV420P10 or P010 sources with compatible processing.
+  It tries all eligible Main 10 encoders before opening an 8-bit encoder. Mixed
+  depths, 12-bit or 16-bit YUV420 sources, RGB8 effects and unavailable Main 10
+  encoders cause a warning and an 8-bit export. The renderer and encoder remain
+  fixed for the attempt.
+- `Ten` requires native 10-bit 4:2:0 samples throughout. It refuses 8-bit
+  sources, Color Plus, deflicker and underwater restoration. Every frame is
+  checked again before stitching. An incompatible source or encoder fails the
+  job without publishing a partial file.
+- `Eight` requests the original 8-bit compatibility output.
+
+The CPU renderer and GPU shader sample native YUV planes. Both apply masks,
+motion correction, seam blending, radiometric adjustment and optional I-Log
+conversion in floating point before packing X2RGB10LE. The GPU reconstructs each
+word before interpolation. Its readback uses four bytes per pixel. FFmpeg
+converts this buffer to limited-range BT.709 YUV420P10LE or P010LE for the
+encoder. This adds a CPU conversion pass compared with direct GPU YUV8 output.
+An unchanged curve retains the existing transfer and gamut tagging policy.
+
+`VideoPreflight::bit_depth` records the planned depth. The successful
+`EncoderSelected` event carries the actual `EncoderReport::bit_depth`. The
+completed job reports it in `ExportResult::video_bit_depth`. The CLI prints the
+final depth after encoding. `ExportResult::warnings` retains each distinct
+diagnostic even if the bounded event channel filled during processing. Image
+exports and older serialized results have `None` in this field. Rust clients
+that construct these reports directly must supply the new fields. Tests exercise
+adjacent native codes through both renderers and FFmpeg, generated packed
+sources, strict policy errors and the catalog's original 10-bit recording with
+audio.
+
 All existing `StitchConfig` and `VideoExportOptions` fields apply. Output is
-8-bit YUV420 HEVC in MP4 with an even 2:1 equirectangular projection. Quality is
+YUV420 HEVC in MP4 with an even 2:1 equirectangular projection. Quality is
 1–100. Start/duration select a half-open interval on the selected recording
 timeline, and the first included video frame becomes output time zero.
 

@@ -111,6 +111,11 @@ class MediaAcceleration:
     SOFTWARE: ClassVar[MediaAcceleration]
     HARDWARE: ClassVar[MediaAcceleration]
 
+class VideoBitDepth:
+    AUTO: ClassVar[VideoBitDepth]
+    EIGHT: ClassVar[VideoBitDepth]
+    TEN: ClassVar[VideoBitDepth]
+
 class ExportPhase:
     PROBING: ClassVar[ExportPhase]
     DECODING: ClassVar[ExportPhase]
@@ -137,6 +142,8 @@ class StitchConfig:
     backend: ProcessingBackend
     seam_mode: SeamMode
     color_conversion: ColorConversion
+    color_plus: bool
+    deflicker: bool
     width: int | None
     height: int | None
 
@@ -153,6 +160,8 @@ class StitchConfig:
         backend: ProcessingBackend | None = ...,
         seam_mode: SeamMode | None = ...,
         color_conversion: ColorConversion | None = ...,
+        color_plus: bool = ...,
+        deflicker: bool = ...,
         width: int | None = ...,
         height: int | None = ...,
     ) -> None: ...
@@ -166,6 +175,8 @@ class StitchConfig:
         backend: ProcessingBackend | None = ...,
         seam_mode: SeamMode | None = ...,
         color_conversion: ColorConversion | None = ...,
+        color_plus: bool = ...,
+        deflicker: bool = ...,
         width: int | None = ...,
         height: int | None = ...,
     ) -> StitchConfig: ...
@@ -205,6 +216,12 @@ class OpticalResolution:
     def target_lens_id(self) -> int: ...
     @property
     def sensor_crop_applied(self) -> bool: ...
+    @property
+    def cooling_shell(self) -> bool: ...
+    @property
+    def bullet_time(self) -> bool: ...
+    @property
+    def guard_material_unknown(self) -> bool: ...
 
 class VideoTrackInfo:
     @property
@@ -293,6 +310,10 @@ class BackendReport:
     def fallback(self) -> GpuFailure | None: ...
 
 class ExportResult:
+    @property
+    def warnings(self) -> list[str]: ...
+    @property
+    def video_bit_depth(self) -> VideoBitDepth | None: ...
     @property
     def optics(self) -> OpticalResolution | None: ...
     @property
@@ -472,6 +493,7 @@ def export_video(
     start: float | None = ...,
     duration: float | None = ...,
     acceleration: MediaAcceleration = ...,
+    bit_depth: VideoBitDepth = ...,
 ) -> ExportResult: ...
 def start_export_video(
     input: Inputs,
@@ -483,6 +505,7 @@ def start_export_video(
     start: float | None = ...,
     duration: float | None = ...,
     acceleration: MediaAcceleration = ...,
+    bit_depth: VideoBitDepth = ...,
 ) -> ExportJob: ...
 def export_frames(
     input: Inputs,

@@ -54,9 +54,42 @@ pub enum CaptureDetail {
     MainVideoBitDepth(VideoBitDepth),
     OptionalVideoBitDepth(VideoBitDepth),
     VideoColorSpace(VideoColorSpace),
-    OffsetInfo { version: i32, offset: String },
+    OffsetInfo {
+        version: i32,
+        offset: String,
+    },
     ShootingLut(ShootingLut),
     IsVfrRecord(bool),
+    TotalFrames(u32),
+    TimeScale(CaptureEnum),
+    HdrProcess(CaptureEnum),
+    HdrMode(CaptureEnum),
+    DropFrameOccurred(bool),
+    #[serde(rename = "material_3a_info")]
+    Material3A(Material3AInfo),
+    UnderwaterMode(CaptureEnum),
+    AudioTrackCount(u32),
+    AudioTrack(AudioTrackInfo),
+    ExtremeLowPowerMode(CaptureEnum),
+    LowLightStabilization(CaptureEnum),
+    LensModule(CaptureEnum),
+    MctfProcess(CaptureEnum),
+    TimelapseStorage(CaptureEnum),
+    DirectionLock(CaptureEnum),
+    Dewarp(CaptureEnum),
+    PurpleFringing(CaptureEnum),
+    EvMap(CaptureEnum),
+    AeState(u32),
+    SharpenState(CaptureEnum),
+    AeFlicker(CaptureEnum),
+    PreRecFranoSec(u32),
+    IsAfLens(bool),
+    BeautyModeOn(bool),
+    BeautySupported(bool),
+    RecordStartTimestampMs(i64),
+    ScreenOrientation(CaptureEnum),
+    RepairedType(CaptureEnum),
+    ThumbnailRotation(ThumbnailRotation),
     EisCrop(EisCrop),
 }
 
@@ -92,6 +125,41 @@ pub struct ContinueRecordInfo {
 }
 
 impl InsvMetadata {
+    /// Ordinary frame-to-camera mapping is unqualified on retimed captures.
+    /// Compare rationals exactly, including duplicate declarations. No ratio
+    /// is used to synthesize timestamps for slow motion or variable-rate media.
+    pub fn requires_rate_mapping(&self) -> bool {
+        if self
+            .recording_group
+            .as_ref()
+            .is_some_and(|group| group.capture_type == 17)
+        {
+            return true;
+        }
+        let mut rate: Option<FrameRate> = None;
+        for field in &self.unknown_fields {
+            use UnknownMetadataValue as V;
+            match (field.number, &field.value) {
+                (73 | 215, V::Varint(0)) => {}
+                (195 | 196, V::LengthDelimited(bytes)) => {
+                    let Some(current) = frame_rate(bytes) else {
+                        return true;
+                    };
+                    if rate.is_some_and(|previous| {
+                        u64::from(previous.num) * u64::from(current.den)
+                            != u64::from(current.num) * u64::from(previous.den)
+                    }) {
+                        return true;
+                    }
+                    rate = Some(current);
+                }
+                (73 | 195 | 196 | 215, _) => return true,
+                _ => {}
+            }
+        }
+        false
+    }
+
     /// Interprets supplemental wire fields on demand for inspection and archival.
     /// Malformed declarations remain in `unknown_fields`. The capture settings
     /// do not override stream facts, calibration, or presentation timestamps.
@@ -109,7 +177,11 @@ impl InsvMetadata {
                     (14, V::LengthDelimited(bytes)) => D::GyroByteCount(bytes.len()),
                     (18, V::Varint(v)) => D::TriggerSource(CaptureEnum::new(*v, TRIGGER_SOURCE)?),
                     (19, V::LengthDelimited(bytes)) => D::Dimension(dimensions(bytes)?),
+                    (32, V::Varint(v)) => {
+                        D::EvoStatusMode(EvoStatusMode::from_raw(u32::try_from(*v).ok()?))
+                    }
                     (36, V::Varint(v)) => D::FirstGpsTimestamp(*v as i64),
+                    (40, V::Varint(v)) => D::TotalFrames(u32::try_from(*v).ok()?),
                     (41, V::Varint(v)) => D::IsSelfie(*v != 0),
                     (42, V::Varint(v)) => D::IsFlowstateOnline(*v != 0),
                     (44, V::LengthDelimited(bytes)) => D::ResolutionSize(dimensions(bytes)?),
@@ -129,14 +201,19 @@ impl InsvMetadata {
                     (51, V::Varint(v)) => D::GyroType(CaptureEnum::new(*v, GYRO_TYPE)?),
                     (57, V::Varint(v)) => D::FocusSensor(CaptureEnum::new(*v, SENSOR_DEVICE)?),
                     (61, V::Varint(v)) => D::AudioMode(CaptureEnum::new(*v, AUDIO_MODE)?),
+                    (73, V::Varint(v)) => D::TimeScale(CaptureEnum::new(*v, TIME_SCALE)?),
+                    (74, V::Varint(v)) => D::HdrProcess(CaptureEnum::new(*v, HDR_PROCESS)?),
                     (75, V::Varint(v)) => D::ThumbnailType(CaptureEnum::new(*v, THUMBNAIL_TYPE)?),
+                    (78, V::LengthDelimited(bytes)) => D::FrameRate(frame_rate(bytes)?),
                     (81, V::Varint(v)) => {
                         D::ThumbnailStitchType(CaptureEnum::new(*v, THUMBNAIL_STITCH_TYPE)?)
                     }
                     (84, V::Varint(v)) => D::IsCuttingThumbnail(*v != 0),
                     (89, V::Varint(v)) => D::Favorite(*v != 0),
                     (93, V::Varint(v)) => D::TotalTimeMs(u32::try_from(*v).ok()?),
+                    (97, V::Varint(v)) => D::HdrMode(CaptureEnum::new(*v, HDR_MODE)?),
                     (98, V::LengthDelimited(bytes)) => D::ContinueRecordInfo(continuation(bytes)?),
+                    (99, V::Varint(v)) => D::DropFrameOccurred(*v != 0),
                     (105, V::Varint(v)) => {
                         D::CoolingShellSelectedState(CaptureEnum::new(*v, COOLING_SELECTED)?)
                     }
@@ -144,18 +221,52 @@ impl InsvMetadata {
                         D::CoolingShellAlgoState(CaptureEnum::new(*v, COOLING_DETECTED)?)
                     }
                     (107, V::Varint(v)) => D::AiSwitchState(CaptureEnum::new(*v, AI_SWITCH)?),
-                    (119, V::Varint(v)) => D::WatermarkType(CaptureEnum::new(*v, WATERMARK)?),
-                    (32, V::Varint(v)) => {
-                        D::EvoStatusMode(EvoStatusMode::from_raw(u32::try_from(*v).ok()?))
+                    (109, V::LengthDelimited(bytes)) => {
+                        D::Material3A(Material3AInfo::parse(bytes)?)
                     }
-                    (78, V::LengthDelimited(bytes)) => D::FrameRate(frame_rate(bytes)?),
+                    (118, V::Varint(v)) => {
+                        D::UnderwaterMode(CaptureEnum::new(*v, UNDERWATER_MODE)?)
+                    }
+                    (119, V::Varint(v)) => D::WatermarkType(CaptureEnum::new(*v, WATERMARK)?),
+                    (120, V::Varint(v)) => D::AudioTrackCount(u32::try_from(*v).ok()?),
+                    (121, V::LengthDelimited(bytes)) => {
+                        D::AudioTrack(AudioTrackInfo::parse(bytes)?)
+                    }
+                    (123, V::Varint(v)) => {
+                        D::ExtremeLowPowerMode(CaptureEnum::new(*v, EXTREME_LOW_POWER_MODE)?)
+                    }
+                    (124, V::Varint(v)) => {
+                        D::LowLightStabilization(CaptureEnum::new(*v, LOW_LIGHT_STABILIZATION)?)
+                    }
+                    (126, V::Varint(v)) => D::LensModule(CaptureEnum::new(*v, LENS_MODULE)?),
+                    (149, V::Varint(v)) => D::MctfProcess(CaptureEnum::new(*v, MCTF_PROCESS)?),
+                    (150, V::Varint(v)) => {
+                        D::TimelapseStorage(CaptureEnum::new(*v, TIMELAPSE_STORAGE)?)
+                    }
+                    (151, V::Varint(v)) => D::DirectionLock(CaptureEnum::new(*v, DIRECTION_LOCK)?),
+                    (152, V::Varint(v)) => D::Dewarp(CaptureEnum::new(*v, DEWARP)?),
                     (154, V::Varint(v)) => D::TrimStart(u32::try_from(*v).ok()?),
                     (155, V::Varint(v)) => D::TrimEnd(u32::try_from(*v).ok()?),
+                    (156, V::Varint(v)) => {
+                        D::PurpleFringing(CaptureEnum::new(*v, PURPLE_FRINGING)?)
+                    }
                     (157, V::Varint(v)) => D::RecommendedStitch(StitchRecommendation::from_raw(
                         u32::try_from(*v).ok()?,
                     )),
+                    (161, V::Varint(v)) => D::EvMap(CaptureEnum::new(*v, EV_MAP)?),
+                    (162, V::Varint(v)) => D::AeState(u32::try_from(*v).ok()?),
+                    (163, V::Varint(v)) => D::SharpenState(CaptureEnum::new(*v, SHARPEN_STATE)?),
+                    (164, V::Varint(v)) => D::AeFlicker(CaptureEnum::new(*v, AE_FLICKER)?),
+                    (172, V::Varint(v)) => D::PreRecFranoSec(u32::try_from(*v).ok()?),
+                    (176, V::Varint(v)) => D::IsAfLens(*v != 0),
+                    (180, V::Varint(v)) => D::BeautyModeOn(*v != 0),
+                    (184, V::Varint(v)) => D::BeautySupported(*v != 0),
+                    (185, V::Varint(v)) => D::RecordStartTimestampMs(*v as i64),
                     (187, V::LengthDelimited(bytes)) => {
                         D::LensAccessoryOffset(super::utf8_value(bytes)?)
+                    }
+                    (188, V::Varint(v)) => {
+                        D::ScreenOrientation(CaptureEnum::new(*v, SCREEN_ORIENTATION)?)
                     }
                     (192, V::LengthDelimited(bytes)) => {
                         D::OffsetCalibration(Box::new(offset_calibration(bytes)?))
@@ -163,6 +274,7 @@ impl InsvMetadata {
                     (195, V::LengthDelimited(bytes)) => D::OriginFrameRate(frame_rate(bytes)?),
                     (196, V::LengthDelimited(bytes)) => D::FinalFrameRate(frame_rate(bytes)?),
                     (197, V::LengthDelimited(bytes)) => D::OffsetV8(super::utf8_value(bytes)?),
+                    (199, V::Varint(v)) => D::RepairedType(CaptureEnum::new(*v, REPAIRED_TYPE)?),
                     (203, V::Varint(v)) => {
                         D::MainVideoBitDepth(VideoBitDepth::from_raw(u32::try_from(*v).ok()?))
                     }
@@ -174,6 +286,9 @@ impl InsvMetadata {
                     }
                     (206, V::LengthDelimited(bytes)) => offset_info(bytes)?,
                     (212, V::LengthDelimited(bytes)) => D::ShootingLut(shooting_lut(bytes)?),
+                    (213, V::LengthDelimited(bytes)) => {
+                        D::ThumbnailRotation(ThumbnailRotation::parse(bytes)?)
+                    }
                     (215, V::Varint(v)) => D::IsVfrRecord(*v != 0),
                     (221, V::Varint(v)) => {
                         D::SmallThumbnailType(CaptureEnum::new(*v, THUMBNAIL_TYPE)?)
@@ -183,6 +298,120 @@ impl InsvMetadata {
                 })
             })
             .collect()
+    }
+}
+
+/// Values stored by the camera, without interpreting units or selecting an exposure clock.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Material3AInfo {
+    pub ev: Option<f32>,
+    pub white_balance: Option<u32>,
+    pub iso: Option<u32>,
+    pub shutter: Option<f32>,
+    /// X5 can supply a non-finite shutter. Keep the original bits in the wire
+    /// inventory and distinguish an unusable reading from an absent field.
+    pub nonfinite_shutter: bool,
+}
+
+impl Material3AInfo {
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        let mut result = Self::default();
+        for field in protobuf_fields(bytes).ok()? {
+            match (field.number, field.value) {
+                (1, ProtobufValue::Fixed32(bits)) => {
+                    let ev = f32::from_bits(bits);
+                    if !ev.is_finite() {
+                        return None;
+                    }
+                    result.ev = Some(ev);
+                }
+                (2, ProtobufValue::Varint(v)) => {
+                    result.white_balance = Some(u32::try_from(v).ok()?)
+                }
+                (3, ProtobufValue::Varint(v)) => result.iso = Some(u32::try_from(v).ok()?),
+                (4, ProtobufValue::Fixed32(bits)) => {
+                    let value = f32::from_bits(bits);
+                    result.nonfinite_shutter = !value.is_finite();
+                    result.shutter = value.is_finite().then_some(value);
+                }
+                (1..=4, _) => return None,
+                _ => {}
+            }
+        }
+        (result != Self::default()).then_some(result)
+    }
+}
+
+/// One declared audio track. Actual stream selection and timing use the container.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct AudioTrackInfo {
+    pub volume: Option<i32>,
+    pub delay_time: Option<i32>,
+    pub channel_mode: Option<CaptureEnum>,
+    pub focus_mode: Option<CaptureEnum>,
+}
+
+impl AudioTrackInfo {
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        let mut track = Self::default();
+        for field in protobuf_fields(bytes).ok()? {
+            match (field.number, field.value) {
+                (1, ProtobufValue::Varint(v)) => track.volume = Some(signed32(v)?),
+                (2, ProtobufValue::Varint(v)) => track.delay_time = Some(signed32(v)?),
+                (3, ProtobufValue::Varint(v)) => {
+                    track.channel_mode = Some(CaptureEnum::new(v, AUDIO_CHANNEL_MODE)?)
+                }
+                (4, ProtobufValue::Varint(v)) => {
+                    track.focus_mode = Some(CaptureEnum::new(v, AUDIO_FOCUS_MODE)?)
+                }
+                (1..=4, _) => return None,
+                _ => {}
+            }
+        }
+        Some(track)
+    }
+}
+
+/// Thumbnail-only rotations in recorded w,x,y,z order. They do not apply to video.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct ThumbnailRotation {
+    pub still: Option<[f32; 4]>,
+    pub hero_offset: Option<[f32; 4]>,
+    pub timestamp: Option<i64>,
+}
+
+impl ThumbnailRotation {
+    fn parse(bytes: &[u8]) -> Option<Self> {
+        let mut result = Self::default();
+        for field in protobuf_fields(bytes).ok()? {
+            match (field.number, field.value) {
+                (1, ProtobufValue::Bytes(raw)) => result.still = Some(Self::quaternion(raw)?),
+                (2, ProtobufValue::Bytes(raw)) => result.hero_offset = Some(Self::quaternion(raw)?),
+                (3, ProtobufValue::Varint(v)) => result.timestamp = Some(v as i64),
+                (1..=3, _) => return None,
+                _ => {}
+            }
+        }
+        (result != Self::default()).then_some(result)
+    }
+
+    fn quaternion(bytes: &[u8]) -> Option<[f32; 4]> {
+        let mut values = [None; 4];
+        for field in protobuf_fields(bytes).ok()? {
+            if !(1..=4).contains(&field.number) {
+                continue;
+            }
+            let ProtobufValue::Fixed32(bits) = field.value else {
+                return None;
+            };
+            let value = f32::from_bits(bits);
+            if !value.is_finite() {
+                return None;
+            }
+            values[field.number as usize - 1] = Some(value);
+        }
+        let [w, x, y, z] = values;
+        Some([w?, x?, y?, z?])
     }
 }
 
@@ -200,7 +429,12 @@ fn frame_rate(bytes: &[u8]) -> Option<FrameRate> {
             let ProtobufValue::Varint(raw) = field.value else {
                 return None;
             };
-            parts[field.number as usize - 1] = u32::try_from(raw).ok()?;
+            let slot = &mut parts[field.number as usize - 1];
+            let value = u32::try_from(raw).ok()?;
+            if value == 0 || (*slot != 0 && *slot != value) {
+                return None;
+            }
+            *slot = value;
         }
     }
     let [num, den] = parts;
@@ -265,6 +499,12 @@ fn offset_info(bytes: &[u8]) -> Option<CaptureDetail> {
 /// Shooting parameters are descriptive and cannot select an arbitrary external LUT.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct ShootingLut {
+    pub contrast_level: Option<u32>,
+    pub saturation_level: Option<u32>,
+    pub sharpness_level: Option<CaptureEnum>,
+    pub metering_mode: Option<CaptureEnum>,
+    pub focus_mode: Option<CaptureEnum>,
+    pub fovc_flag: Option<CaptureEnum>,
     pub lut_type: Option<String>,
     pub level: Option<u32>,
 }
@@ -273,14 +513,54 @@ fn shooting_lut(bytes: &[u8]) -> Option<ShootingLut> {
     let mut lut = ShootingLut::default();
     for f in protobuf_fields(bytes).ok()? {
         match (f.number, f.value) {
+            (1, ProtobufValue::Varint(raw)) => lut.contrast_level = Some(u32::try_from(raw).ok()?),
+            (2, ProtobufValue::Varint(raw)) => {
+                lut.saturation_level = Some(u32::try_from(raw).ok()?)
+            }
+            (3, ProtobufValue::Varint(raw)) => {
+                lut.sharpness_level = Some(CaptureEnum::new(raw, SHARPNESS_LEVEL)?)
+            }
+            (4, ProtobufValue::Varint(raw)) => {
+                lut.metering_mode = Some(CaptureEnum::new(raw, METERING_MODE)?)
+            }
+            (5, ProtobufValue::Varint(raw)) => {
+                lut.focus_mode = Some(CaptureEnum::new(raw, FOCUS_MODE)?)
+            }
+            (6, ProtobufValue::Varint(raw)) => {
+                lut.fovc_flag = Some(CaptureEnum::new(raw, FOVC_FLAG)?)
+            }
             (7, ProtobufValue::Bytes(raw)) => lut.lut_type = Some(super::utf8_value(raw)?),
+            // Field 8 is validated across all messages by parse_recorded_color_mode.
             (9, ProtobufValue::Varint(raw)) => lut.level = Some(u32::try_from(raw).ok()?),
-            (7 | 9, _) => return None,
+            (1..=7 | 9, _) => return None,
             _ => (),
         }
     }
-    (lut.lut_type.is_some() || lut.level.is_some()).then_some(lut)
+    (lut != ShootingLut::default()).then_some(lut)
 }
+
+const SHARPNESS_LEVEL: &[&str] = &[
+    "SHARPNESS_LEVEL_UNKNOWN",
+    "SHARPNESS_LEVEL_LOW",
+    "SHARPNESS_LEVEL_MEDIUM",
+    "SHARPNESS_LEVEL_HIGH",
+];
+const METERING_MODE: &[&str] = &[
+    "METERING_MODE_UNKNOWN",
+    "METERING_MODE_AVERAGE",
+    "METERING_MODE_FACE",
+];
+const FOCUS_MODE: &[&str] = &[
+    "FOCUS_MODE_UNKNOWN",
+    "FOCUS_MODE_MANUAL",
+    "FOCUS_MODE_SINGLE_AUTO",
+    "FOCUS_MODE_MACRO",
+    "FOCUS_MODE_CAF_VIDEO",
+    "FOCUS_MODE_CAF_PICTURE",
+    "FOCUS_MODE_EDOF",
+    "FOCUS_MODE_SHOW",
+];
+const FOVC_FLAG: &[&str] = &["FOVC_FLAG_UNKNOWN", "FOVC_FLAG_DISABLE", "FOVC_FLAG_ENABLE"];
 
 /// Electronic stabilization crop declaration. This is independent of the tag-27 sensor crop.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -368,6 +648,82 @@ fn continuation(bytes: &[u8]) -> Option<ContinueRecordInfo> {
 }
 
 // Wire enum names from the ExtraMetadata FileDescriptorProto.
+const AUDIO_CHANNEL_MODE: &[&str] = &[
+    "AUDIO_CHANNEL_MODE_UNKNOWN",
+    "AUDIO_CHANNEL_MODE_MONO",
+    "AUDIO_CHANNEL_MODE_DUAL",
+    "AUDIO_CHANNEL_MODE_STEREO",
+];
+const AUDIO_FOCUS_MODE: &[&str] = &[
+    "AUDIO_FOCUS_MODE_UNKNOWN",
+    "AUDIO_FOCUS_MODE_OMNIDIRECTIONAL",
+    "AUDIO_FOCUS_MODE_FORWARD",
+    "AUDIO_FOCUS_MODE_BACKWARD",
+    "AUDIO_FOCUS_MODE_FORWARD_BACKWARD",
+];
+const HDR_PROCESS: &[&str] = &[
+    "HDR_PROCESS_EXTERNAL",
+    "HDR_PROCESS_INNER",
+    "NO_HDR",
+    "HDR_PROCESS_EXTERNAL_VERSION2",
+];
+const HDR_MODE: &[&str] = &["HDR_MODE_UNKNOW", "HDR_MODE_OFF", "HDR_MODE_ON"];
+const UNDERWATER_MODE: &[&str] = &[
+    "UNDER_WATER_MODE_UNKNOW",
+    "UNDER_WATER_MODE_OFF",
+    "UNDER_WATER_MODE_ON",
+];
+const EXTREME_LOW_POWER_MODE: &[&str] = &[
+    "EXTREME_LOWPOAER_MODE_UNKNOW",
+    "EXTREME_LOWPOAER_MODE_OFF",
+    "EXTREME_LOWPOAER_MODE_ON",
+];
+const LOW_LIGHT_STABILIZATION: &[&str] = &[
+    "LOWLIGHT_STABILIZATION_MODE_UNKNOW",
+    "LOWLIGHT_STABILIZATION_MODE_JITTER_BLUR_REDUTION",
+    "LOWLIGHT_STABILIZATION_MODE_ANTI_FLICKER",
+];
+const LENS_MODULE: &[&str] = &[
+    "LENS_MODULE_UNKOWN",
+    "LENS_MODULE_SHUNYU",
+    "LENS_MODULE_HONGJING",
+];
+const MCTF_PROCESS: &[&str] = &[
+    "MCTF_PROCESS_TYPE_UNKNOW",
+    "MCTF_PROCESS_TYPE_OFF",
+    "MCTF_PROCESS_TYPE_AMBA",
+    "MCTF_PROCESS_TYPE_INSTA",
+    "MCTF_PROCESS_TYPE_PUREVIDEO",
+    "MCTF_PROCESS_TYPE_AMBA_INSTA",
+    "MCTF_PROCESS_TYPE_EXTERNAL",
+];
+const TIMELAPSE_STORAGE: &[&str] = &[
+    "TIMELAPS_STORAGE_TYPE_UNKNOW",
+    "TIMELAPS_STORAGE_TYPE_GYRO",
+    "TIMELAPS_STORAGE_TYPE_QUATERNION",
+];
+const DIRECTION_LOCK: &[&str] = &[
+    "DIRECTION_LOCK_TYPE_UNKNOW",
+    "DIRECTION_LOCK_TYPE_OFF",
+    "DIRECTION_LOCK_TYPE_PANOFPVON",
+];
+const DEWARP: &[&str] = &["DEWARP_TYPE_UNKNOWN", "DEWARP_TYPE_OFF", "DEWARP_TYPE_ON"];
+const PURPLE_FRINGING: &[&str] = &[
+    "REMOVR_PURPLE_FRINGING_NOT_SUPPORT",
+    "REMOVR_PURPLE_FRINGING_INNER",
+    "REMOVR_PURPLE_FRINGING_EXTERNAL",
+];
+const EV_MAP: &[&str] = &["EVMAP_LEVEL_OFF", "EVMAP_LEVEL_LOW", "EVMAP_LEVEL_HIGH"];
+const SHARPEN_STATE: &[&str] = &["SHARPEN_EXTERNAL_OFF", "SHARPEN_EXTERNAL_ON"];
+const AE_FLICKER: &[&str] = &[
+    "AEFLICKER_TYPE_UNCOMPLETE",
+    "AEFLICKER_TYPE_NONE",
+    "AEFLICKER_TYPE_UNKNOW",
+    "AEFLICKER_TYPE_50HZ",
+    "AEFLICKER_TYPE_60HZ",
+];
+const SCREEN_ORIENTATION: &[&str] = &["CAM_SCREEN_UNKNOWN", "CAM_SCREEN_VERTI", "CAM_SCREEN_HORIZ"];
+const REPAIRED_TYPE: &[&str] = &["UNKNOWN", "FILE_REPAIRED_ASSIST"];
 const TRIGGER_SOURCE: &[&str] = &[
     "Unknown",
     "CameraButton",

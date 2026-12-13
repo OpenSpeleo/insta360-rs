@@ -81,7 +81,7 @@ pub enum StitchSource<'a> {
 }
 
 /// Statically dispatched source access after projection has checked coordinates.
-/// CPU rendering borrows a LensFrame directly; analysis borrows a decoded source.
+/// RGB8 rendering borrows a LensFrame. Native video and analysis borrow decoded planes.
 pub(super) trait ProjectionSource {
     fn dimensions(&self) -> (u32, u32);
 

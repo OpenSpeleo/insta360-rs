@@ -9,7 +9,8 @@
     "capture_beauty_info.proto": "5d2692f8843903b86b111cef0dc7910b55abe2cc9ff4d82a89adf4f31b080359",
     "extra_recipe.proto": "f9945345b8791ce04fb5db2663a7a9500393f86760ab9ee2e00c7e1566102f8c",
     "offset_info.proto": "5b18f41cd096724d9209280c587b3f8aaef68f2b9e59beac9b2d499311dc4ab9",
-    "af_lens_info.proto": "4a6ac3887c83f16df866371652fb4fe020e24dabbb228eefaa9bdf95abe391ae"
+    "af_lens_info.proto": "4a6ac3887c83f16df866371652fb4fe020e24dabbb228eefaa9bdf95abe391ae",
+    "file_process_state.proto": "36b1427dbf6a708c29c0c7d3970e11f3e29d5312aafb18dec914f878a9d7e198"
   },
   "ExtraType": {
     "0": "EXTRA_TYPE_ALL",
@@ -334,6 +335,251 @@
       "4": "dst_height uint32",
       "5": "crop_offset_x int32",
       "6": "crop_offset_y int32"
+    },
+    "ExtraUserOptions": {
+      "1": "filter string",
+      "2": "befilter string",
+      "3": "euler bytes",
+      "4": "rm_purple bool",
+      "5": "gyro_calibrate_mode uint32",
+      "6": "euler_enable bool",
+      "7": "logo_type enum ExtraUserOptions.LogoType",
+      "8": "adjustFilters string",
+      "9": "lut_filter string",
+      "10": "offset_convert_states repeated enum ExtraUserOptions.OffsetConvertState",
+      "11": "play_trim_recommend_timestamp double"
+    },
+    "Vector2": {
+      "1": "x int32",
+      "2": "y int32"
+    },
+    "GyroIndex": {
+      "1": "index int32",
+      "2": "timestamp int64"
+    },
+    "GyroConfigInfo": {
+      "1": "acc_range uint32",
+      "2": "gyro_range uint32"
+    },
+    "AiLibVersion": {
+      "1": "major uint32",
+      "2": "minor uint32",
+      "3": "patch uint32"
+    },
+    "AutoClipVersion": {
+      "1": "platform enum AiPlatform",
+      "2": "algorithm enum AiAlgorithm",
+      "3": "model_ver message AiLibVersion",
+      "4": "svc_ver message AiLibVersion"
+    },
+    "AutoClipParam": {
+      "1": "version message AutoClipVersion",
+      "2": "sample_rate float",
+      "3": "img_w uint32",
+      "4": "img_h uint32",
+      "5": "img_pitch uint32",
+      "6": "autoclip_data_storage enum AutoClipDataStorage",
+      "7": "fps uint32",
+      "8": "seq_diff uint32",
+      "9": "pts_diff uint32",
+      "10": "total_frame uint32",
+      "11": "resumeNum uint32",
+      "12": "last_frame_id repeated int32",
+      "13": "direction_seq_diff uint32",
+      "14": "first_cap_pts int64",
+      "15": "apei_fps uint32"
+    },
+    "MetaTrackParam": {
+      "1": "ImuDataSize uint64",
+      "2": "AAADataSize uint64",
+      "3": "Compress uint32"
+    },
+    "ContinueRecordInfo": {
+      "1": "first_frame_timestamp int64",
+      "2": "end_frame_timestamp int64",
+      "3": "first_gps_timestamp int64",
+      "4": "end_gps_timestamp int64",
+      "5": "total_frames int64",
+      "6": "time_scale enum TimeScale",
+      "7": "submediatype int32"
+    },
+    "Material3AInfo": {
+      "1": "ev float",
+      "2": "wb uint32",
+      "3": "iso uint32",
+      "4": "shutter float"
+    },
+    "FolderInfo": {
+      "1": "type enum FolderType",
+      "2": "index uint32",
+      "3": "identify string",
+      "4": "max_num uint32"
+    },
+    "AudioTrackInfo": {
+      "1": "volume int32",
+      "2": "delay_time int32",
+      "3": "channel_mode enum AudioChannelMode",
+      "4": "focus_mode enum AudioFocusMode"
+    },
+    "IntervaRecTakeoverInfo": {
+      "1": "start_timestamp uint64",
+      "2": "end_timestamp uint64"
+    },
+    "FileSceneInfo": {
+      "1": "type uint32",
+      "2": "identity string",
+      "3": "caputre_timestamp uint64",
+      "4": "live_sdk_version enum LiveSDKVersion",
+      "5": "live_mode_type enum LiveModeType",
+      "6": "live_scene_type enum LiveSceneType",
+      "7": "select_frame_num uint32"
+    },
+    "MagCalib": {
+      "1": "bias repeated float",
+      "2": "scale repeated float",
+      "3": "cross repeated float"
+    },
+    "MagQI": {
+      "1": "q_i_mag repeated float"
+    },
+    "CameraCalibAdditionalInfo": {
+      "1": "sensor0_temper float",
+      "2": "sensor1_temper float",
+      "3": "env_temper float"
+    },
+    "CaptureImageQualityInfo": {
+      "1": "image_luminance_value_index int32",
+      "2": "image_correlated_color_temperature uint32"
+    },
+    "BigboomTracks": {
+      "1": "sfov repeated double",
+      "2": "attrs repeated double",
+      "3": "attrs_index repeated int32",
+      "4": "score double",
+      "5": "view_score double",
+      "6": "is_asteroid bool",
+      "7": "best_view bool",
+      "8": "aspect int32"
+    },
+    "AIGCInfo": {
+      "1": "isAIGC bool",
+      "2": "aigcToken string",
+      "3": "isAigcHd bool"
+    },
+    "ThumbnailRotQuat": {
+      "1": "w float",
+      "2": "x float",
+      "3": "y float",
+      "4": "z float"
+    },
+    "ThumbnailHeroRotQuatData": {
+      "1": "still_rot_quat message ThumbnailRotQuat",
+      "2": "hero_offset_rot_quat message ThumbnailRotQuat",
+      "3": "thumbnail_timestamp int64"
+    },
+    "FavoriteInfo": {
+      "1": "playback_is_favorite bool",
+      "2": "modify_timestamp int64"
+    },
+    "ProcessingInfo": {
+      "1": "state enum FileProcessState"
+    },
+    "AnalyzeInfo": {
+      "1": "algo_type enum ResultIndex",
+      "2": "is_finish bool",
+      "3": "finish_status enum FinishState"
+    },
+    "AlgoAnalyzeSubFileInfo": {
+      "1": "analyze_file_path string",
+      "2": "last_valid_analyze_size int64",
+      "3": "analysis_result repeated message AnalyzeInfo",
+      "4": "segment_file_paths repeated string"
+    },
+    "FileMeta": {
+      "1": "creation_time_ms int64",
+      "2": "duration_ms uint32",
+      "3": "sub_media_type enum FileMeta.SubMediaType",
+      "4": "file_category enum FileMeta.FileCategory",
+      "5": "file_scene_info_type uint32"
+    },
+    "EditFileInfo": {
+      "1": "file_path string",
+      "2": "favorite_info message FavoriteInfo",
+      "3": "algo_infos repeated message AlgoAnalyzeSubFileInfo",
+      "4": "storage_location enum StorageLocation",
+      "5": "file_meta message FileMeta",
+      "6": "needs_idle_analysis bool",
+      "7": "processing_info message ProcessingInfo"
+    },
+    "CustomFilmDate": {
+      "1": "day_key int64",
+      "2": "analyzed bool",
+      "3": "rule_mask uint32"
+    },
+    "EditFileInfoList": {
+      "1": "edit_file_info_list repeated message EditFileInfo",
+      "2": "device_sn string",
+      "3": "device_model_name string",
+      "4": "cards repeated message HighlightCard",
+      "5": "custom_film_dates repeated message CustomFilmDate",
+      "6": "custom_batch_id string",
+      "7": "custom_batch_generation uint64",
+      "8": "custom_batch_state enum CustomFilmBatchState",
+      "9": "custom_batch_card_id string"
+    },
+    "CardMemberRef": {
+      "1": "file_path string"
+    },
+    "HighlightCard": {
+      "1": "card_id string",
+      "2": "day_timestamp int64",
+      "3": "members repeated message CardMemberRef",
+      "4": "last_video_timestamp int64",
+      "5": "cover_page_path string",
+      "6": "rule_mask uint32",
+      "7": "sequence_in_day uint32",
+      "8": "card_update_time int64",
+      "9": "custom_trigger_reason uint32",
+      "10": "selected_day_keys repeated int64",
+      "11": "batch_id string"
+    },
+    "CaptureBeautyParams": {
+      "1": "skin_care_strength float",
+      "2": "blemish_removal_strength float",
+      "3": "rsv repeated uint32",
+      "4": "one_click_beauty_switch bool"
+    },
+    "ExtraRecipe": {
+      "1": "beauty_auto_enable bool",
+      "2": "beauty_skin_level int32",
+      "3": "beauty_retouch_level uint32",
+      "4": "ev_bias_x10 sint32",
+      "5": "iso_mode uint32",
+      "6": "iso_value uint32",
+      "7": "shutter_mode uint32",
+      "8": "shutter_value sint32",
+      "9": "awb_mode uint32",
+      "10": "wb_temp uint32",
+      "11": "wb_bias uint32",
+      "12": "contrast uint32",
+      "13": "saturation uint32",
+      "14": "noise uint32",
+      "15": "blue uint32",
+      "16": "sharpness uint32",
+      "17": "af_mode uint32",
+      "18": "af_speed uint32",
+      "19": "af_sensitivity uint32",
+      "20": "lut_type uint32",
+      "21": "lut_level uint32",
+      "22": "meter_mode uint32",
+      "23": "fovc_flag uint32",
+      "24": "color_mode uint32",
+      "25": "auto_switch_3a uint32",
+      "127": "recipe_schema_version uint32"
+    },
+    "AFLensInfo": {
+      "1": "range_near int32",
+      "2": "range_far int32"
     }
   },
   "enums": {
@@ -625,6 +871,467 @@
       "12": "Filter_ND128",
       "13": "Filter_Joystick",
       "14": "G01Protect"
+    },
+    "HDR_STATE": {
+      "0": "NOT_HDR",
+      "1": "WAITING_PROCESS",
+      "2": "PROCESSED"
+    },
+    "GpsSource": {
+      "0": "GSV",
+      "1": "DASHBOARD",
+      "2": "REMOTE"
+    },
+    "Battery_type": {
+      "0": "THICK",
+      "1": "THIN",
+      "2": "VERTICAL"
+    },
+    "Gyro_FilterType": {
+      "0": "GYRO_FILTER_TYPE_UNKNOWN",
+      "1": "GYRO_FILTER_TYPE_BRUTE",
+      "2": "GYRO_FILTER_TYPE_AKF"
+    },
+    "VideoMediaDataRotateAngle": {
+      "0": "MEDIA_DATA_ROTATE_UNKNOWN",
+      "1": "MEDIA_DATA_ROTATE_ANGLE_0",
+      "3": "MEDIA_DATA_ROTATE_ANGLE_180",
+      "6": "MEDIA_DATA_ROTATE_ANGLE_90",
+      "8": "MEDIA_DATA_ROTATE_ANGLE_270"
+    },
+    "ExpectOutputType": {
+      "0": "DEFAULT",
+      "1": "INSTA_PANO",
+      "2": "MULTI_CAMERA",
+      "3": "ONE_TAKE"
+    },
+    "RawCaptureType": {
+      "0": "RAW_CAPTURE_TYPE_OFF",
+      "1": "RAW_CAPTURE_TYPE_DNG",
+      "2": "RAW_CAPTURE_TYPE_RAW",
+      "3": "RAW_CAPTURE_TYPE_PURESHOT",
+      "4": "RAW_CAPTURE_TYPE_PURESHOT_RAW"
+    },
+    "Lens283MType": {
+      "0": "LENS_UNKNOW",
+      "1": "LENS_LOW_TRANSPARENCY",
+      "2": "LENS_HIGH_TRANSPARENCY"
+    },
+    "AiAlgorithm": {
+      "0": "SINGLE",
+      "1": "PANO"
+    },
+    "AiPlatform": {
+      "0": "CV5",
+      "1": "CV22",
+      "2": "H22"
+    },
+    "AutoClipDataStorage": {
+      "0": "STORAGE_TYPE_NORMAL",
+      "1": "STORAGE_TYPE_LOOP"
+    },
+    "TimeScale": {
+      "0": "TIMESCALE_1X",
+      "1": "TIMESCALE_4X",
+      "2": "TIMESCALE_8X",
+      "3": "TIMESCALE_1_4X",
+      "4": "TIMESCALE_1_8X"
+    },
+    "HdrProcessType": {
+      "0": "HDR_PROCESS_EXTERNAL",
+      "1": "HDR_PROCESS_INNER",
+      "2": "NO_HDR",
+      "3": "HDR_PROCESS_EXTERNAL_VERSION2"
+    },
+    "PureShotProcessType": {
+      "0": "PURESHOT_PROCESS_EXTERNAL",
+      "1": "PURESHOT_PROCESS_INNER"
+    },
+    "ImageStitchType": {
+      "0": "IMAGE_STITCH_TYPE_UNKNOWN",
+      "1": "IMAGE_STITCH_TYPE_ORIGINAL",
+      "2": "IMAGE_STITCH_TYPE_STITCHED"
+    },
+    "SceneType": {
+      "0": "SCENE_TYPE_UNKNOW",
+      "1": "SCENE_TYPE_UNDER_WATER"
+    },
+    "ReprocessingType": {
+      "0": "REPROCESSING_TYPE_UNKNOWN",
+      "1": "REPROCESSING_TYPE_INSIDE"
+    },
+    "OnlineFlowstateLevel": {
+      "0": "ONLINE_FLOWSTATE_LEVEL_UNKNOW",
+      "1": "ONLINE_FLOWSTATE_LEVEL_STANDARD",
+      "2": "ONLINE_FLOWSTATE_LEVEL_HIGH",
+      "3": "ONLINE_FLOWSTATE_LEVEL_LOW",
+      "4": "ONLINE_FLOWSTATE_LEVEL_OFF"
+    },
+    "FileSplitType": {
+      "0": "FILE_SPLIT_TYPE_UNKNOW",
+      "1": "FILE_SPLIT_TYPE_NOT_SPLIT",
+      "2": "FILE_SPLIT_TYPE_SPLITTED"
+    },
+    "HdrModeType": {
+      "0": "HDR_MODE_UNKNOW",
+      "1": "HDR_MODE_OFF",
+      "2": "HDR_MODE_ON"
+    },
+    "ResolutiuonType": {
+      "0": "INS_RES_UNKNOW",
+      "1": "INS_RES_PLUS"
+    },
+    "FolderType": {
+      "0": "FOLDERTYPE_UNKNOWN",
+      "1": "FOLDERTYPE_INTERVAL_VIDEO"
+    },
+    "UnderWaterModeType": {
+      "0": "UNDER_WATER_MODE_UNKNOW",
+      "1": "UNDER_WATER_MODE_OFF",
+      "2": "UNDER_WATER_MODE_ON"
+    },
+    "AudioChannelMode": {
+      "0": "AUDIO_CHANNEL_MODE_UNKNOWN",
+      "1": "AUDIO_CHANNEL_MODE_MONO",
+      "2": "AUDIO_CHANNEL_MODE_DUAL",
+      "3": "AUDIO_CHANNEL_MODE_STEREO"
+    },
+    "AudioFocusMode": {
+      "0": "AUDIO_FOCUS_MODE_UNKNOWN",
+      "1": "AUDIO_FOCUS_MODE_OMNIDIRECTIONAL",
+      "2": "AUDIO_FOCUS_MODE_FORWARD",
+      "3": "AUDIO_FOCUS_MODE_BACKWARD",
+      "4": "AUDIO_FOCUS_MODE_FORWARD_BACKWARD"
+    },
+    "CloudVideoType": {
+      "0": "CLOUD_VIDEO_TYPE_ORIGINAL",
+      "1": "CLOUD_VIDEO_TYPE_AGENT",
+      "2": "CLOUD_VIDEO_TYPE_STITCHED_PANO",
+      "3": "CLOUD_VIDEO_TYPE_EACUBEMAP",
+      "4": "CLOUD_VIDEO_TYPE_SINGLE_FISHEYE"
+    },
+    "ExtremeLowPowerModeType": {
+      "0": "EXTREME_LOWPOAER_MODE_UNKNOW",
+      "1": "EXTREME_LOWPOAER_MODE_OFF",
+      "2": "EXTREME_LOWPOAER_MODE_ON"
+    },
+    "LowLightStabilizationModeType": {
+      "0": "LOWLIGHT_STABILIZATION_MODE_UNKNOW",
+      "1": "LOWLIGHT_STABILIZATION_MODE_JITTER_BLUR_REDUTION",
+      "2": "LOWLIGHT_STABILIZATION_MODE_ANTI_FLICKER"
+    },
+    "LensModuleType": {
+      "0": "LENS_MODULE_UNKOWN",
+      "1": "LENS_MODULE_SHUNYU",
+      "2": "LENS_MODULE_HONGJING"
+    },
+    "MCTFProcessType": {
+      "0": "MCTF_PROCESS_TYPE_UNKNOW",
+      "1": "MCTF_PROCESS_TYPE_OFF",
+      "2": "MCTF_PROCESS_TYPE_AMBA",
+      "3": "MCTF_PROCESS_TYPE_INSTA",
+      "4": "MCTF_PROCESS_TYPE_PUREVIDEO",
+      "5": "MCTF_PROCESS_TYPE_AMBA_INSTA",
+      "6": "MCTF_PROCESS_TYPE_EXTERNAL"
+    },
+    "TimelapsStorageType": {
+      "0": "TIMELAPS_STORAGE_TYPE_UNKNOW",
+      "1": "TIMELAPS_STORAGE_TYPE_GYRO",
+      "2": "TIMELAPS_STORAGE_TYPE_QUATERNION"
+    },
+    "DirectionLockType": {
+      "0": "DIRECTION_LOCK_TYPE_UNKNOW",
+      "1": "DIRECTION_LOCK_TYPE_OFF",
+      "2": "DIRECTION_LOCK_TYPE_PANOFPVON"
+    },
+    "DeWarpType": {
+      "0": "DEWARP_TYPE_UNKNOWN",
+      "1": "DEWARP_TYPE_OFF",
+      "2": "DEWARP_TYPE_ON"
+    },
+    "UavCameraMode": {
+      "0": "UAV_CAM_MODE_RECORD",
+      "1": "UAV_CAM_MODE_PHOTO",
+      "2": "UAV_CAM_MODE_TIMELAPSE",
+      "3": "UAV_CAM_MODE_HDR_RECORD",
+      "4": "UAV_CAM_MODE_SLOWMOTION",
+      "5": "UAV_CAM_MODE_PHOTO_HDR",
+      "6": "UAV_CAM_MODE_PHOTO_BURST",
+      "7": "UAV_CAM_MODE_PHOTO_AEB",
+      "8": "UAV_CAM_MODE_PHOTO_INTERVAL",
+      "9": "UAV_CAM_MODE_PHOTO_STACK",
+      "10": "UAV_CAM_MODE_PLAYBACK"
+    },
+    "RemovePurpleFringing": {
+      "0": "REMOVR_PURPLE_FRINGING_NOT_SUPPORT",
+      "1": "REMOVR_PURPLE_FRINGING_INNER",
+      "2": "REMOVR_PURPLE_FRINGING_EXTERNAL"
+    },
+    "PrsestType": {
+      "0": "PRESET_TYPE_BASE",
+      "1": "PRESET_TYPE_VLOG",
+      "2": "PRESET_TYPE_CYCLING",
+      "3": "PRESET_TYPE_RUNNING",
+      "4": "PRESET_TYPE_PARENT_CHILD",
+      "5": "PRESET_TYPE_OUTDOOR",
+      "6": "PRESET_TYPE_SKIING",
+      "7": "PRESET_TYPE_SURFING",
+      "8": "PRESET_TYPE_STARFIELD",
+      "9": "PRESET_TYPE_DIY"
+    },
+    "LiveSDKVersion": {
+      "0": "LIVE_SDK_VERSION_INVALID",
+      "1": "LIVE_SDK_VERSION_NORMAL",
+      "2": "LIVE_SDK_VERSION_Z03_V1"
+    },
+    "LiveModeType": {
+      "0": "LIVE_MODE_TYPE_INVALID",
+      "1": "LIVE_MODE_TYPE_PHOTO",
+      "2": "LIVE_MODE_TYPE_VIDEO"
+    },
+    "LiveSceneType": {
+      "0": "LIVE_SCENE_TYPE_INVALID",
+      "1": "LIVE_SCENE_TYPE_FIRST_CAPTURE",
+      "2": "LIVE_SCENE_TYPE_RAISE_LOWER_HAND",
+      "3": "LIVE_SCENE_TYPE_DYNAMIC_FPS"
+    },
+    "EvMapLevel": {
+      "0": "EVMAP_LEVEL_OFF",
+      "1": "EVMAP_LEVEL_LOW",
+      "2": "EVMAP_LEVEL_HIGH"
+    },
+    "AeState": {
+      "0": "AE_EXTERNAL_OFF",
+      "1": "AE_EXTERNAL_ON_V1",
+      "2": "AE_EXTERNAL_ON_V2",
+      "3": "AE_EXTERNAL_ON_V3",
+      "4": "AE_EXTERNAL_ON_V4"
+    },
+    "SharpenState": {
+      "0": "SHARPEN_EXTERNAL_OFF",
+      "1": "SHARPEN_EXTERNAL_ON"
+    },
+    "AeFlickerType": {
+      "0": "AEFLICKER_TYPE_UNCOMPLETE",
+      "1": "AEFLICKER_TYPE_NONE",
+      "2": "AEFLICKER_TYPE_UNKNOW",
+      "3": "AEFLICKER_TYPE_50HZ",
+      "4": "AEFLICKER_TYPE_60HZ"
+    },
+    "PropellerGuardStatusType": {
+      "0": "PROPELLER_GUARD_STATUS_NONE",
+      "1": "PROPELLER_GUARD_STATUS_WEAR",
+      "2": "PROPELLER_GUARD_STATUS_WEAR_LARGE",
+      "3": "PROPELLER_GUARD_STATUS_WEAR_DONGLE"
+    },
+    "HighLightSource": {
+      "0": "HIGHLIGHTSOURCE_NONE",
+      "1": "HIGHLIGHTSOURCE_SELFIE",
+      "2": "HIGHLIGHTSOURCE_TM1",
+      "3": "HIGHLIGHTSOURCE_GAZE"
+    },
+    "ColorCorrectionType": {
+      "0": "COLOR_CORRECTION_TYPE_UNKNOW",
+      "1": "COLOR_CORRECTION_TYPE_NONE",
+      "2": "COLOR_CORRECTION_TYPE_STATIC_MAP",
+      "3": "COLOR_CORRECTION_TYPE_DYNAMIC_MAP"
+    },
+    "Camera_Screen_Orientation": {
+      "0": "CAM_SCREEN_UNKNOWN",
+      "1": "CAM_SCREEN_VERTI",
+      "2": "CAM_SCREEN_HORIZ"
+    },
+    "CaptureFilpType": {
+      "0": "CAPTURE_FILP_TYPE_NULL",
+      "1": "CAPTURE_FILP_TYPE_0_HORZ_FLIP",
+      "2": "CAPTURE_FILP_TYPE_180_HORZ_FLIP",
+      "3": "CAPTURE_FILP_TYPE_PHOTO_HORZ_FLIP"
+    },
+    "ShootingAccessoriesType": {
+      "0": "ACCESSORIES_NONE",
+      "1": "ACCESSORIES_STREET"
+    },
+    "StreetPhotoHorizCorrection": {
+      "0": "HORIZ_CORRECTION_UNKNOWN",
+      "1": "HORIZ_CORRECTION_OFF",
+      "2": "HORIZ_CORRECTION_ON"
+    },
+    "WaterMarkStyle": {
+      "0": "WATERMARK_STYLE_UNKNOWN",
+      "1": "STREET_PHOTO_WATERMARK_SIMPLE",
+      "2": "STREET_PHOTO_WATERMARK_TEXTURE",
+      "3": "STREET_PHOTO_WATERMARK_VINYL"
+    },
+    "RepairedType": {
+      "0": "UNKNOWN",
+      "1": "FILE_REPAIRED_ASSIST"
+    },
+    "UavControlType": {
+      "0": "UAV_CONTROL_TYPE_UNKNOWN",
+      "1": "UAV_CONTROL_TYPE_SRC",
+      "2": "UAV_CONTROL_TYPE_PAC_AIR",
+      "3": "UAV_CONTROL_TYPE_PAC",
+      "4": "UAV_CONTROL_TYPE_BVC"
+    },
+    "UavDisplayType": {
+      "0": "UAV_DISPLAY_TYPE_UNKNOWN",
+      "1": "UAV_DISPLAY_TYPE_DGS",
+      "2": "UAV_DISPLAY_TYPE_DGS2",
+      "3": "UAV_DISPLAY_TYPE_PAC",
+      "4": "UAV_DISPLAY_TYPE_BVC"
+    },
+    "AvSynthStatus": {
+      "0": "AV_SYNTH_UNSPECIFIED",
+      "1": "AV_SYNTH_NO_TASK",
+      "2": "AV_SYNTH_SYNTHESIZING",
+      "3": "AV_SYNTH_COMPLETED",
+      "4": "AV_SYNTH_FAILED"
+    },
+    "AudioConcertSceneType": {
+      "0": "AUDIO_CONCERT_SCENE_UNKNOWN",
+      "1": "AUDIO_CONCERT_SCENE_STAGE",
+      "2": "AUDIO_CONCERT_SCENE_VENUE"
+    },
+    "ExtraUserOptions.LogoType": {
+      "0": "UNKNOWN_LOGO_TYPE",
+      "1": "NO_LOGO",
+      "2": "INSTA_LOGO"
+    },
+    "ExtraUserOptions.OffsetConvertState": {
+      "0": "WaterProof",
+      "1": "DivingWater",
+      "2": "DivingAir",
+      "3": "StitchOptimization",
+      "4": "Protect",
+      "5": "SphereProtect",
+      "6": "FpvProtect"
+    },
+    "ShootingParamInfo.SharpnessLevel": {
+      "0": "SHARPNESS_LEVEL_UNKNOWN",
+      "1": "SHARPNESS_LEVEL_LOW",
+      "2": "SHARPNESS_LEVEL_MEDIUM",
+      "3": "SHARPNESS_LEVEL_HIGH"
+    },
+    "ShootingParamInfo.MeteringMode": {
+      "0": "METERING_MODE_UNKNOWN",
+      "1": "METERING_MODE_AVERAGE",
+      "2": "METERING_MODE_FACE"
+    },
+    "ShootingParamInfo.FocusMode": {
+      "0": "FOCUS_MODE_UNKNOWN",
+      "1": "FOCUS_MODE_MANUAL",
+      "2": "FOCUS_MODE_SINGLE_AUTO",
+      "3": "FOCUS_MODE_MACRO",
+      "4": "FOCUS_MODE_CAF_VIDEO",
+      "5": "FOCUS_MODE_CAF_PICTURE",
+      "6": "FOCUS_MODE_EDOF",
+      "7": "FOCUS_MODE_SHOW"
+    },
+    "ShootingParamInfo.FovcFlag": {
+      "0": "FOVC_FLAG_UNKNOWN",
+      "1": "FOVC_FLAG_DISABLE",
+      "2": "FOVC_FLAG_ENABLE"
+    },
+    "ShootingParamInfo.ColorMode": {
+      "0": "COLOR_MODE_UNKNOWN",
+      "1": "COLOR_MODE_STANDARD",
+      "2": "COLOR_MODE_ILOG",
+      "3": "COLOR_MODE_DOLBY"
+    },
+    "OffsetDetectedType": {
+      "0": "Unkown",
+      "1": "Auto_A",
+      "2": "Auto_S",
+      "3": "Auto_off",
+      "4": "Auto_AS",
+      "5": "Auto_ND16",
+      "6": "Auto_ND32",
+      "7": "Auto_ND64",
+      "8": "Auto_ND128"
+    },
+    "ResultIndex": {
+      "0": "RESULT_INDEX_UNSPECIFIED",
+      "1": "RESULT_INDEX_APEI",
+      "2": "RESULT_INDEX_CLIP",
+      "3": "RESULT_INDEX_PLANE"
+    },
+    "StorageLocation": {
+      "0": "STORAGE_LOCATION_UNSPECIFIED",
+      "1": "STORAGE_LOCATION_INTERNAL",
+      "2": "STORAGE_LOCATION_EXTERNAL"
+    },
+    "FinishState": {
+      "0": "FINISH_STATE_UNSPECIFIED",
+      "1": "FINISH_STATE_DONE",
+      "2": "FINISH_STATE_EMPTY",
+      "3": "FINISH_STATE_FILEERROR"
+    },
+    "CustomFilmBatchState": {
+      "0": "CUSTOM_FILM_BATCH_STATE_UNSPECIFIED",
+      "1": "CUSTOM_FILM_BATCH_STATE_PENDING",
+      "2": "CUSTOM_FILM_BATCH_STATE_PROCESSING",
+      "3": "CUSTOM_FILM_BATCH_STATE_COMMITTED",
+      "4": "CUSTOM_FILM_BATCH_STATE_FAILED"
+    },
+    "FilmGroupRule": {
+      "0": "FILM_GROUP_RULE_UNSPECIFIED",
+      "1": "FILM_GROUP_RULE_INTRADAY",
+      "2": "FILM_GROUP_RULE_FULLDAY",
+      "4": "FILM_GROUP_RULE_CUSTOM_MULTIDAY"
+    },
+    "FileMeta.SubMediaType": {
+      "0": "SUB_MEDIA_TYPE_VIDEO_NORMAL",
+      "1": "SUB_MEDIA_TYPE_VIDEO_BULLETTIME",
+      "2": "SUB_MEDIA_TYPE_VIDEO_TIMELAPSE",
+      "3": "SUB_MEDIA_TYPE_PHOTO_NORMAL",
+      "4": "SUB_MEDIA_TYPE_PHOTO_HDR",
+      "5": "SUB_MEDIA_TYPE_PHOTO_INTERVALSHOOTING",
+      "6": "SUB_MEDIA_TYPE_VIDEO_HDR",
+      "7": "SUB_MEDIA_TYPE_PHOTO_BURST",
+      "8": "SUB_MEDIA_TYPE_VIDEO_STATIC_TIMELAPSE",
+      "9": "SUB_MEDIA_TYPE_VIDEO_TIMESHIFT",
+      "10": "SUB_MEDIA_TYPE_PHOTO_AEB_NIGHT_MODE",
+      "11": "SUB_MEDIA_TYPE_VIDEO_SUPER_NORMAL",
+      "12": "SUB_MEDIA_TYPE_VIDEO_LOOPRECORDING",
+      "13": "SUB_MEDIA_TYPE_PHOTO_STARLAPSE",
+      "14": "SUB_MEDIA_TYPE_PHOTO_PANO_MODE",
+      "15": "SUB_MEDIA_TYPE_VIDEO_FPV",
+      "16": "SUB_MEDIA_TYPE_VIDEO_MOVIE",
+      "17": "SUB_MEDIA_TYPE_VIDEO_SLOWMOTION",
+      "18": "SUB_MEDIA_TYPE_VIDEO_SELFIE",
+      "19": "SUB_MEDIA_TYPE_PHOTO_PURESHOTPLUS",
+      "20": "SUB_MEDIA_TYPE_VIDEO_PURE",
+      "21": "SUB_MEDIA_TYPE_VIDEO_STARLAPSE",
+      "22": "SUB_MEDIA_TYPE_PHOTO_STARTRAIL",
+      "23": "SUB_MEDIA_TYPE_VIDEO_DASH_CAM",
+      "24": "SUB_MEDIA_TYPE_VIDEO_VIR_PTZ",
+      "25": "SUB_MEDIA_TYPE_VIDEO_ORDINARY",
+      "26": "SUB_MEDIA_TYPE_PHOTO_ORDINARY",
+      "27": "SUB_MEDIA_TYPE_VIDEO_IEV",
+      "28": "SUB_MEDIA_TYPE_PHOTO_AEB",
+      "29": "SUB_MEDIA_TYPE_LONG_EXP",
+      "30": "SUB_MEDIA_TYPE_PHOTO_360_PANO",
+      "31": "SUB_MEDIA_TYPE_PHOTO_SUPER_PANO",
+      "32": "SUB_MEDIA_TYPE_PHOTO_GIMBAL_PANO_MODE",
+      "33": "SUB_MEDIA_TYPE_VIDEO_CONCERT",
+      "34": "SUB_MEDIA_TYPE_VIDEO_DUAL_SCENE",
+      "35": "SUB_MEDIA_TYPE_PHOTO_PORTRAIT",
+      "36": "SUB_MEDIA_TYPE_VIDEO_PORTRAIT"
+    },
+    "FileMeta.FileCategory": {
+      "0": "FILE_CATEGORY_UNKNOW",
+      "1": "FILE_CATEGORY_PLANE",
+      "2": "FILE_CATEGORY_DOUBLE_FISH_EYE_PANO",
+      "3": "FILE_CATEGORY_FISH_EYE",
+      "4": "FILE_CATEGORY_WIDE_ANGLE",
+      "5": "FILE_CATEGORY_DOUBLE_HALF_FISH_EYE_PANO",
+      "6": "FILE_CATEGORY_EQUIRECTANGULAR_PANO"
+    },
+    "FileProcessState": {
+      "0": "FILE_PROCESS_STATE_UNSPECIFIED",
+      "1": "FILE_PROCESS_STATE_PROCESSING",
+      "2": "FILE_PROCESS_STATE_DONE_SUCCESS",
+      "3": "FILE_PROCESS_STATE_DONE_FAILED"
     }
   }
 }

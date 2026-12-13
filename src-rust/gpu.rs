@@ -70,6 +70,7 @@ impl GpuYuv420Output {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GpuOutputKind {
     Rgb,
+    Rgb10,
     Yuv420,
 }
 
@@ -89,6 +90,8 @@ impl From<GpuOutputKind> for GpuOutputRequest<'_> {
 
 pub(crate) enum GpuRenderedFrame {
     Rgb(PanoramaFrame),
+    #[cfg_attr(not(feature = "media"), allow(dead_code))]
+    Rgb10(Vec<u8>),
     Yuv420(GpuYuv420Output),
 }
 
@@ -106,6 +109,16 @@ pub(crate) enum GpuSourceFrames<'a> {
     Rgb(&'a [LensFrame; 2]),
     Yuv420(&'a [GpuYuv420Frame<'a>; 2]),
     Nv12(&'a [GpuNv12Frame<'a>; 2]),
+    #[cfg_attr(not(feature = "media"), allow(dead_code))]
+    Yuv10(&'a [crate::stitch::Yuv42016Frame<'a>; 2]),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GpuInputKind {
+    Rgb,
+    Yuv420,
+    Nv12,
+    Yuv10 { interleaved: [bool; 2] },
 }
 
 impl GpuSourceFrames<'_> {
@@ -117,17 +130,23 @@ impl GpuSourceFrames<'_> {
             Self::Yuv420(frames) => {
                 std::array::from_fn(|index| (frames[index].width, frames[index].height))
             }
+            Self::Yuv10(frames) => {
+                std::array::from_fn(|index| (frames[index].width, frames[index].height))
+            }
             Self::Nv12(frames) => {
                 std::array::from_fn(|index| (frames[index].width, frames[index].height))
             }
         }
     }
 
-    fn input_kind(self) -> u32 {
+    fn input_kind(self) -> GpuInputKind {
         match self {
-            Self::Rgb(_) => 0,
-            Self::Yuv420(_) => 1,
-            Self::Nv12(_) => 2,
+            Self::Rgb(_) => GpuInputKind::Rgb,
+            Self::Yuv420(_) => GpuInputKind::Yuv420,
+            Self::Nv12(_) => GpuInputKind::Nv12,
+            Self::Yuv10(frames) => GpuInputKind::Yuv10 {
+                interleaved: frames.map(|frame| frame.interleaved_chroma),
+            },
         }
     }
 }
@@ -140,7 +159,8 @@ struct FrameParams {
     output_to_camera: [f32; 4],
     feather_dead_zone: [f32; 4],
     lut_domain_min_size: [f32; 4],
-    lut_domain_scale: [f32; 4],
+    lut_domain_scale: [f32; 3],
+    output_rgb10: u32,
 }
 
 #[repr(C)]
@@ -182,7 +202,7 @@ pub struct GpuStitcher {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct GpuResourceKey {
-    input_kind: u32,
+    input_kind: GpuInputKind,
     output_kind: GpuOutputKind,
     lens_width: u32,
     lens_height: u32,
@@ -204,7 +224,7 @@ struct GpuFrameResources {
     prepared_masks: Option<Arc<PreparedMasks>>,
     _slopes_buffer: wgpu::Buffer,
     _second_stats_buffer: wgpu::Buffer,
-    _output_buffer: wgpu::Buffer,
+    output_buffer: wgpu::Buffer,
     readback: wgpu::Buffer,
     packed_output_buffer: wgpu::Buffer,
     stitch_bind_group: wgpu::BindGroup,
@@ -472,7 +492,7 @@ impl GpuStitcher {
             plan,
         )? {
             GpuRenderedFrame::Rgb(frame) => Ok(frame),
-            GpuRenderedFrame::Yuv420(_) => unreachable!("RGB output requested above"),
+            _ => unreachable!("RGB output requested above"),
         }
     }
 
@@ -521,7 +541,7 @@ impl GpuStitcher {
             plan,
         )? {
             GpuRenderedFrame::Rgb(frame) => Ok(frame),
-            GpuRenderedFrame::Yuv420(_) => unreachable!("RGB output requested above"),
+            _ => unreachable!("RGB output requested above"),
         }
     }
 
@@ -576,7 +596,7 @@ impl GpuStitcher {
             plan,
         )? {
             GpuRenderedFrame::Yuv420(frame) => Ok(frame),
-            GpuRenderedFrame::Rgb(_) => unreachable!("YUV output requested above"),
+            _ => unreachable!("YUV output requested above"),
         }
     }
 
@@ -610,7 +630,7 @@ impl GpuStitcher {
             plan,
         )? {
             GpuRenderedFrame::Rgb(frame) => Ok(frame),
-            GpuRenderedFrame::Yuv420(_) => unreachable!("RGB output requested above"),
+            _ => unreachable!("RGB output requested above"),
         }
     }
 
@@ -649,7 +669,7 @@ impl GpuStitcher {
             plan,
         )? {
             GpuRenderedFrame::Yuv420(frame) => Ok(frame),
-            GpuRenderedFrame::Rgb(_) => unreachable!("YUV output requested above"),
+            _ => unreachable!("YUV output requested above"),
         }
     }
 
@@ -729,11 +749,10 @@ impl GpuStitcher {
                         1.0 / (maximum[0] - minimum[0]),
                         1.0 / (maximum[1] - minimum[1]),
                         1.0 / (maximum[2] - minimum[2]),
-                        0.0,
                     ],
                 )
             }
-            None => ([0.0; 4], [1.0; 4]),
+            None => ([0.0; 4], [1.0; 3]),
         };
         let frame_params = FrameParams {
             output_size: [projection.width, projection.height],
@@ -747,6 +766,7 @@ impl GpuStitcher {
             ],
             lut_domain_min_size,
             lut_domain_scale,
+            output_rgb10: u32::from(output_kind == GpuOutputKind::Rgb10),
         };
         let lens_params: [LensParams; 2] = std::array::from_fn(|index| {
             gpu_lens_params(
@@ -809,6 +829,17 @@ impl GpuStitcher {
             GpuSourceFrames::Yuv420(lenses) => {
                 for (lens_index, lens) in lenses.iter().enumerate() {
                     upload_yuv420_frame(&self.queue, &resources.yuv_textures[lens_index], lens);
+                }
+            }
+            GpuSourceFrames::Yuv10(lenses) => {
+                for (textures, lens) in resources.yuv_textures.iter().zip(lenses) {
+                    upload_plane(&self.queue, &textures[0], lens.y, lens.width, lens.height);
+                    let width = lens.width.div_ceil(2);
+                    let height = lens.height.div_ceil(2);
+                    upload_plane(&self.queue, &textures[1], lens.u, width, height);
+                    if !lens.interleaved_chroma {
+                        upload_plane(&self.queue, &textures[2], lens.v, width, height);
+                    }
                 }
             }
             GpuSourceFrames::Nv12(lenses) => {
@@ -940,27 +971,27 @@ impl GpuStitcher {
                 }
             };
         }
-        {
+        // X2RGB10LE already occupies exactly one word per pixel.
+        let download = if output_kind == GpuOutputKind::Rgb10 {
+            &resources.output_buffer
+        } else {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("insta360-rs output packing pass"),
                 timestamp_writes: None,
             });
             let (pipeline, workgroups) = match output_kind {
-                GpuOutputKind::Rgb => (&self.rgb_pack_pipeline, rgb_dispatch_size(projection)),
+                GpuOutputKind::Rgb | GpuOutputKind::Rgb10 => {
+                    (&self.rgb_pack_pipeline, rgb_dispatch_size(projection))
+                }
                 GpuOutputKind::Yuv420 => (&self.rgb_to_yuv_pipeline, yuv_dispatch_size(projection)),
             };
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, &resources.output_bind_group, &[]);
             pass.dispatch_workgroups(workgroups[0], workgroups[1], 1);
-        }
+            &resources.packed_output_buffer
+        };
         let readback = &resources.readback;
-        encoder.copy_buffer_to_buffer(
-            &resources.packed_output_buffer,
-            0,
-            readback,
-            0,
-            resources.packed_output_buffer.size(),
-        );
+        encoder.copy_buffer_to_buffer(download, 0, readback, 0, download.size());
         let submission = self.queue.submit([encoder.finish()]);
         if let Err(error) = check_submission_errors(
             pollster::block_on(validation.pop()),
@@ -1020,6 +1051,7 @@ impl GpuStitcher {
                 )
             })?;
             let rendered = match output_kind {
+                GpuOutputKind::Rgb10 => GpuRenderedFrame::Rgb10(mapped.to_vec()),
                 GpuOutputKind::Rgb => {
                     let rgb_len = usize::try_from(output_size / RGBA_CHANNELS as u64)
                         .ok()
@@ -1115,7 +1147,7 @@ impl GpuStitcher {
             height: 1,
             depth_or_array_layers: 1,
         };
-        let source_size = if key.input_kind == 0 {
+        let source_size = if key.input_kind == GpuInputKind::Rgb {
             lens_texture_size
         } else {
             dummy_size
@@ -1132,9 +1164,14 @@ impl GpuStitcher {
         let source_views = source_textures
             .each_ref()
             .map(|texture| texture.create_view(&wgpu::TextureViewDescriptor::default()));
-        let yuv_textures = std::array::from_fn(|_| {
+        let yuv_textures = std::array::from_fn(|lens| {
+            let (ten_bit, interleaved) = match key.input_kind {
+                GpuInputKind::Rgb | GpuInputKind::Yuv420 => (false, false),
+                GpuInputKind::Nv12 => (false, true),
+                GpuInputKind::Yuv10 { interleaved } => (true, interleaved[lens]),
+            };
             std::array::from_fn(|plane| {
-                let size = if key.input_kind == 1 || key.input_kind == 2 && plane < 2 {
+                let size = if key.input_kind != GpuInputKind::Rgb && (!interleaved || plane < 2) {
                     if plane == 0 {
                         lens_texture_size
                     } else {
@@ -1151,7 +1188,9 @@ impl GpuStitcher {
                     &self.device,
                     "insta360-rs YUV source plane",
                     size,
-                    if key.input_kind == 2 && plane == 1 {
+                    if ten_bit && interleaved && plane == 1 {
+                        wgpu::TextureFormat::Rgba8Unorm
+                    } else if ten_bit || interleaved && plane == 1 {
                         wgpu::TextureFormat::Rg8Unorm
                     } else {
                         wgpu::TextureFormat::R8Unorm
@@ -1226,7 +1265,11 @@ impl GpuStitcher {
         )?;
         let packed_output_buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("insta360-rs packed RGB/YUV panorama"),
-            size: packed_size,
+            size: if key.output_kind == GpuOutputKind::Rgb10 {
+                4
+            } else {
+                packed_size
+            },
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
             mapped_at_creation: false,
         });
@@ -1340,7 +1383,7 @@ impl GpuStitcher {
                 ],
             });
         let output_layout = match key.output_kind {
-            GpuOutputKind::Rgb => &self.rgb_pack_pipeline,
+            GpuOutputKind::Rgb | GpuOutputKind::Rgb10 => &self.rgb_pack_pipeline,
             GpuOutputKind::Yuv420 => &self.rgb_to_yuv_pipeline,
         }
         .get_bind_group_layout(0);
@@ -1353,7 +1396,7 @@ impl GpuStitcher {
                 binding(15, packed_output_buffer.as_entire_binding()),
             ],
         });
-        let rgb_uploads = if key.input_kind == 0 {
+        let rgb_uploads = if key.input_kind == GpuInputKind::Rgb {
             let limits = self.device.limits();
             let rows = rgb_upload_rows(
                 key.lens_width,
@@ -1381,7 +1424,7 @@ impl GpuStitcher {
             prepared_masks: None,
             _slopes_buffer: slopes_buffer,
             _second_stats_buffer: second_stats_buffer,
-            _output_buffer: output_buffer,
+            output_buffer,
             readback,
             packed_output_buffer,
             stitch_bind_group,
@@ -1662,6 +1705,15 @@ fn source_metadata(sources: GpuSourceFrames<'_>, lens_index: usize) -> [f32; 2] 
             let frame = frames[lens_index];
             (1.0, frame.range, frame.matrix, frame.chroma_location)
         }
+        GpuSourceFrames::Yuv10(frames) => {
+            let frame = frames[lens_index];
+            (
+                if frame.interleaved_chroma { 2.0 } else { 1.0 },
+                frame.range,
+                frame.matrix,
+                frame.chroma_location,
+            )
+        }
         GpuSourceFrames::Nv12(frames) => {
             let frame = frames[lens_index];
             (2.0, frame.range, frame.matrix, frame.chroma_location)
@@ -1680,7 +1732,14 @@ fn source_metadata(sources: GpuSourceFrames<'_>, lens_index: usize) -> [f32; 2] 
         GpuChromaLocation::Left => 0_u32,
         GpuChromaLocation::Center => 1,
     };
-    [kind, (range | (matrix << 1) | (chroma << 3)) as f32]
+    let precision = match sources {
+        GpuSourceFrames::Yuv10(frames) => 16 | (u32::from(frames[lens_index].big_endian) << 5),
+        _ => 0,
+    };
+    [
+        kind,
+        (range | (matrix << 1) | (chroma << 3) | precision) as f32,
+    ]
 }
 
 fn upload_yuv420_frame(
@@ -1913,6 +1972,7 @@ fn check_submission_errors(
 
 fn packed_output_size(projection: EquirectangularProjection, kind: GpuOutputKind) -> Result<u64> {
     match kind {
+        GpuOutputKind::Rgb10 => output_buffer_size(projection),
         GpuOutputKind::Rgb => (output_buffer_size(projection)? / RGBA_CHANNELS as u64)
             .div_ceil(4)
             .checked_mul(12)
@@ -1979,6 +2039,28 @@ fn validate_source_frames(sources: GpuSourceFrames<'_>) -> Result<()> {
         return Err(Error::InvalidMedia(
             "GPU source dimensions must be non-zero".into(),
         ));
+    }
+    if let GpuSourceFrames::Yuv10(frames) = sources {
+        for frame in frames {
+            crate::stitch::StitchSource::Yuv42016(*frame).validate()?;
+            if frame.bit_depth != 10
+                || frame.lsb_shift != if frame.interleaved_chroma { 6 } else { 0 }
+            {
+                return Err(Error::InvalidMedia(
+                    "GPU export requires planar ten-bit YUV420 or P010".into(),
+                ));
+            }
+            for plane in [frame.y, frame.u, frame.v] {
+                if plane.stride > u32::MAX as usize || !plane.stride.is_multiple_of(2) {
+                    return Err(Error::InvalidMedia(
+                        "invalid ten-bit GPU source stride".into(),
+                    ));
+                }
+            }
+            if frame.interleaved_chroma && !frame.u.stride.is_multiple_of(4) {
+                return Err(Error::InvalidMedia("incomplete P010 chroma texel".into()));
+            }
+        }
     }
     if let GpuSourceFrames::Yuv420(frames) = sources {
         for (lens_index, frame) in frames.iter().enumerate() {
@@ -2332,7 +2414,7 @@ mod tests {
                     super::GpuResourceKey {
                         mask_bytes: 32,
                         correction_bytes: 48,
-                        input_kind: 0,
+                        input_kind: super::GpuInputKind::Rgb,
                         output_kind: super::GpuOutputKind::Rgb,
                         lens_width: 2,
                         lens_height: 2,
@@ -2456,7 +2538,7 @@ mod tests {
             let guard = stitcher.resources.lock().unwrap();
             let resources = guard.as_ref().unwrap();
             (
-                resources._output_buffer.clone(),
+                resources.output_buffer.clone(),
                 resources.packed_output_buffer.clone(),
                 resources.readback.clone(),
             )
@@ -2523,7 +2605,7 @@ mod tests {
         let key = super::GpuResourceKey {
             mask_bytes: 32,
             correction_bytes: 48,
-            input_kind: 0,
+            input_kind: super::GpuInputKind::Rgb,
             output_kind: super::GpuOutputKind::Rgb,
             lens_width: 2,
             lens_height: 2,

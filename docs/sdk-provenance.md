@@ -18,7 +18,8 @@ lengths and SHA-256 digests. Each data crate also ships its own manifest.
 | Verified source | Resources                                                                  | Count |
 | --------------- | -------------------------------------------------------------------------- | ----: |
 | Linux CameraSDK | Camera configuration JSON files                                            |    10 |
-| Linux MediaSDK  | ColorPlus, deflicker, two defringe variants and JPEG denoise               |     5 |
+| Linux MediaSDK  | Air defringe MNN                                                           |     1 |
+| Insta360 Studio | ColorPlus, deflicker, standard defringe and JPEG denoise                   |     4 |
 | Insta360 Studio | Camera accessory and cooling-shell OpenCV XML models                       |    12 |
 | Insta360 Studio | Desktop model catalog                                                      |     1 |
 | Insta360 Studio | Ace Pro 2, Luna, X5 and X6 I-Log-to-Rec.709 CUBEs                          |     4 |
@@ -30,9 +31,17 @@ lengths and SHA-256 digests. Each data crate also ships its own manifest.
 
 The supplied Studio 6.1.2 macOS bundle takes precedence in this comparison.
 Linux CameraSDK 2.2.4 and MediaSDK 3.2.0 supply camera configurations and
-corroborating model data. The manifest records each import's release and source
-path. The table groups resources by verified source, including Studio matches
-for classifier files also available on Linux.
+corroborating model data. The manifest preserves the original import release and
+path. Assets first acquired from an earlier release retain that history even if
+the supplied distribution matches byte-for-byte. The table uses current sources
+with Studio first for every exact match.
+
+Of the 48 stored payloads, 37 have a Studio source match, ten match CameraSDK
+and one matches MediaSDK alone. The two model 197 slices share one original
+source, leaving 36 Studio resources. The ten CameraSDK paths include a
+byte-identical pair for One R and One RS 577. They retain independent camera
+keys. The [bundle evidence](insv-evidence/sources.json) lists all matches for
+each original in priority order.
 
 - The `studio-model-catalog` resource at `catalog/model_info.json` contains the
   87 desktop `model_config` entries. The six UTF-8 literals beginning at file
@@ -58,8 +67,18 @@ for classifier files also available on Linux.
 - Studio matches all twelve stored XML classifiers exactly, including
   `data/761dd84e.xml.xml`. The ten Linux MediaSDK XML counterparts differ only
   in CRLF line endings. Retaining the Studio bytes avoids duplicate classifiers.
-  The five existing enhancement models match Linux MediaSDK by digest, including
-  the renamed JPEG denoiser.
+  The arm64 worker path resolver at `0xcad9e4` requests `/761dd84e.xml` for X5
+  and X4 Air torch mode. The packaged file has a second extension.
+  `BundledAssetProvider` resolves both Studio spellings and the canonical
+  `models/cameraaccessory/761dd84e.xml` path to the same bytes. The catalog
+  string for 8011 differs again. Similarity of names cannot prove an independent
+  hash match.
+- Studio MNN IDs 54, 58, 207 and 218 match MediaSDK ColorPlus, JPEG denoise,
+  deflicker and standard defringe respectively. The Air defringe MNN matches
+  Linux only. Studio has separately compiled defringe collections. IDs 214 and
+  13001 also match MediaSDK, bringing the total to six of its seven `.ins`
+  files. See [processing contracts](asset-usage.md#colorplus-and-deflicker) for
+  the active color and temporal filters.
 - The [video manifest](../data/ai-stitch-video/model-bundle.json) identifies
   Studio model 13001 and its CoreML companions. The same MNN bytes appear as
   `models/model_clean_video_v2_5_1_20260616.ins` on Linux and were already
@@ -77,10 +96,60 @@ No vendor source, shader, header, executable, or runtime library was copied. The
 CoreML resources are compiled model data. SDK sample media, Studio UI resources,
 and Studio's older or redundant compiled model variants are outside this bundle.
 
+## Studio classifier paths
+
+The worker's arm64 `studio::util::PathResolver` helpers refer to short filenames
+directly. Their literal paths and the files in Studio's `data` directory
+identify the stored XML resources independently of the longer desktop catalog
+names.
+
+| Resolver role                         | Worker offset | Studio filename       |
+| ------------------------------------- | ------------- | --------------------- |
+| Accessory SVM                         | `0xcad0b4`    | `0db3a7a0.xml`        |
+| Accessory classifier                  | `0xcad300`    | `d1f3e452.xml`        |
+| X3 and X4 dive housing                | `0xcad54c`    | `79e7d25b.xml`        |
+| X5 and X4 Air dive housing            | `0xcad798`    | `2780de8f.xml`        |
+| X5 and X4 Air torch-mode dive housing | `0xcad9e4`    | `761dd84e.xml.xml`    |
+| Floaty stick                          | `0xcae53c`    | `0e38bc62.xml`        |
+| 5.7K heat, bare                       | `0xcaf39c`    | `0810e5c7.xml`        |
+| 5.7K heat, protector                  | `0xcaf5e8`    | `bc29340e.xml`        |
+| 8K heat, bare                         | `0xcaf834`    | `e6e1de02.xml`        |
+| 8K heat, protector                    | `0xcafa80`    | `7105bb47.xml`        |
+| X5 heat                               | `0xcafccc`    | `heatX5_d1790022.xml` |
+
+The twelfth stored classifier, `616ea2f7.xml`, has a Studio hash match but no
+confirmed selection among these helpers. The Linux package contains ten of the
+twelve classifiers after line-ending normalization, excluding that file and the
+floaty-stick resource. These filename matches do not establish preprocessing or
+detector thresholds.
+
 ## Reviewing a new desktop distribution
 
-The [source comparison](insv-evidence/sources.json) records the regular-file
-inventories for each supplied source tree and the matches for every payload.
+The [source comparison](insv-evidence/sources.json) covers 9,846 regular files
+in the four supplied trees and separately hashes 60 regular files from the
+MediaSDK Debian data archive. The archive's 17 model files match its unpacked
+counterparts. The [audit](../scripts/audit_assets.py) streams the package
+without installing it, checks both catalog copies and reconstructs the original
+stored resources. From the SDK root, run
+
+```sh
+python3 scripts/audit_assets.py /path/to/insta360
+```
+
+The default operation compares against the checked-in evidence. Pass `--write`
+to regenerate it after reviewing the changed SDKs. The two catalog offsets are
+release-specific. A changed catalog or unrecognized package structure requires
+review before regenerating.
+
+The 87 IDs cover 137 platform variants. Studio contains 41 of 69 MNN files and
+35 of 38 CoreML packages at their literal paths. None of 19 ONNX or 11 XML
+variants have a literal path under `data/models`. Overall, 68 IDs have a literal
+variant. The evidence separately lists the 53 regular files from 16 additional
+top-level items in that directory. Entries use per-file digests, with aggregate
+tree digests for the nested defringe collections 220, 232 and 235. Platform
+declarations indicate intended applicability. Only verified files with matching
+processing contracts can run.
+
 Sort relative paths by their case-sensitive components, as in Python's
 `sorted(paths, key=lambda path: path.parts)`. This keeps the contents of a
 directory together even if a sibling name shares its prefix. Compute the tree

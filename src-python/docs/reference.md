@@ -65,6 +65,7 @@ rejected.
 | `audio`        | `AudioPolicy.COPY`       | Copy compatible original AAC/ALAC packets with complete-packet cuts; `DROP` omits audio.       |
 | `start`        | `None`                   | Start in finite nonnegative seconds; omitted means the beginning.                              |
 | `duration`     | `None`                   | Finite positive seconds; omitted means the remaining recording. The interval is half-open.     |
+| `bit_depth`    | `VideoBitDepth.AUTO`     | Preserve supported 10-bit SDR. Require native 10-bit HEVC with `TEN` or 8-bit with `EIGHT`.    |
 | `acceleration` | `MediaAcceleration.AUTO` | Encoder candidate policy, independent of the stitch backend. Export decoding remains software. |
 
 Output MP4 is published only after successful finalization. Temporary
@@ -76,9 +77,9 @@ fail the export and remove its incomplete outputs.
 
 ## Configuration and enums
 
-`StitchConfig(*, housing=None, environment=None, lens_accessory=None, mounting_accessory=None, underwater_color=None, stabilization=None, rolling_shutter=None, backend=None, seam_mode=None, color_conversion=None, width=None, height=None)`
-accepts only keyword arguments. Omitted values and explicit `None` select
-defaults:
+`StitchConfig(*, housing=None, environment=None, lens_accessory=None, mounting_accessory=None, underwater_color=None, stabilization=None, rolling_shutter=None, backend=None, seam_mode=None, color_conversion=None, color_plus=False, deflicker=False, width=None, height=None)`
+accepts only keyword arguments. The two enhancement flags require booleans. The
+other arguments accept `None` to select their defaults.
 
 | Property             | Default                                   |
 | -------------------- | ----------------------------------------- |
@@ -92,6 +93,8 @@ defaults:
 | `backend`            | `ProcessingBackend.AUTO`                  |
 | `seam_mode`          | `SeamMode.FIXED`                          |
 | `color_conversion`   | `ColorConversion.AUTO`                    |
+| `color_plus`         | `False`                                   |
+| `deflicker`          | `False`                                   |
 | `width`, `height`    | `None`, `None` (native projection choice) |
 
 Dimensions must be specified together and form a nonzero 2:1 panorama.
@@ -108,7 +111,7 @@ Source/runtime checks still occur at export. A typed unavailable choice remains
 inspectable; attempting to render it fails without switching to another
 algorithm. These modes do not promise identical Insta360 Studio output.
 
-`StitchConfig.underwater_photogrammetry(*, housing=None, rolling_shutter=None, backend=None, seam_mode=None, color_conversion=None, width=None, height=None)`
+`StitchConfig.underwater_photogrammetry(*, housing=None, mounting_accessory=None, underwater_color=None, rolling_shutter=None, backend=None, seam_mode=None, color_conversion=None, color_plus=False, deflicker=False, width=None, height=None)`
 uses direction lock, `Environment.UNDERWATER`, automatic housing detection and
 underwater color Off and fixed seams. An explicit housing overrides detection.
 The preset still requires corresponding recorded calibration and supported
@@ -147,6 +150,7 @@ cannot be combined with `Stabilization.OFF`.
 | `ImageFormat`              | `PNG`, `JPEG`                                                                                                                                     |
 | `AudioPolicy`              | `COPY`, `DROP`                                                                                                                                    |
 | `MediaAcceleration`        | `AUTO`, `SOFTWARE`, `HARDWARE`                                                                                                                    |
+| `VideoBitDepth`            | `AUTO`, `EIGHT`, `TEN`                                                                                                                            |
 | `ExportPhase`              | `PROBING`, `DECODING`, `STITCHING`, `ENCODING`, `FINALIZING`, `UNKNOWN`                                                                           |
 
 Use enum members as arguments, rather than strings or integers. These are PyO3
@@ -199,7 +203,7 @@ independent readers can advance concurrently.
 | Object             | Read-only properties                                                                                                                                                                                                                                              |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `ExtractionReport` | `output_dir`, `manifest_path: Path`; `input_count`, `stream_count`, `record_count: int`; `files: list[Path]`; `warnings: list[str]`.                                                                                                                              |
-| `ExportResult`     | `outputs: list[Path]`, `frames_written: int`, `elapsed_seconds: float`, `backend: BackendReport`, `optics: OpticalResolution                                                                                                                                      | None`. |
+| `ExportResult`     | `warnings: list[str]`, `outputs: list[Path]`, `frames_written: int`, `elapsed_seconds: float`, `backend: BackendReport`, `optics: OpticalResolution \| None`, `video_bit_depth: VideoBitDepth \| None`.                                                           |
 | `BackendReport`    | `requested: ProcessingBackend`, `selected: EffectiveBackend`, `adapter: GpuAdapterInfo                                                    \| None`, `fallback: GpuFailure       \| None`.                                                                         |
 | `GpuAdapterInfo`   | `name`, `backend`, `device_type`, `driver`, `driver_info: str`; `vendor`, `device: int`.                                                                                                                                                                          |
 | `GpuFailure`       | `code`, `stage`, `message: str`; `adapter: GpuAdapterInfo                                                                                 \| None`.                                                                                                               |
@@ -231,6 +235,11 @@ print(result.frames_written, job.backend().selected)
 for warning in job.take_warnings():
     print(warning)
 ```
+
+Blocking and asynchronous exports retain distinct diagnostics in
+`result.warnings`, including the reason for automatic 8-bit fallback.
+`job.take_warnings()` drains the event stream independently. Inspect
+`result.video_bit_depth` for the actual encoded precision.
 
 ## Exceptions
 
@@ -267,14 +276,19 @@ profile, six-axis limits, and low-level pose-table interface.
 
 These values have read-only properties and no public constructor:
 
-| Object              | Properties                                                                                                                                    |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
-| `OpticalSelection`  | `housing: Housing`, `environment: Environment`, `lens_accessory: LensAccessory`, `mounting_accessory: MountingAccessory`                      |
-| `OpticalInspection` | `detected: OpticalSelection \| None`, `evidence: str \| None`, `encoded_lens_id: int \| None`, `ambiguity: str \| None`                       |
-| `OpticalResolution` | `requested`, `detected`, `effective: OpticalSelection`; `evidence: str`; `source_lens_id`, `target_lens_id: int`; `sensor_crop_applied: bool` |
+| Object              | Properties                                                                                                                                                                                              |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OpticalSelection`  | `housing: Housing`, `environment: Environment`, `lens_accessory: LensAccessory`, `mounting_accessory: MountingAccessory`                                                                                |
+| `OpticalInspection` | `detected: OpticalSelection \| None`, `evidence: str \| None`, `encoded_lens_id: int \| None`, `ambiguity: str \| None`                                                                                 |
+| `OpticalResolution` | `requested`, `detected`, `effective: OpticalSelection`, `evidence: str`, `source_lens_id`, `target_lens_id: int`, `sensor_crop_applied`, `cooling_shell`, `bullet_time`, `guard_material_unknown: bool` |
 
-Evidence is `recorded_state` or `encoded_lens`. Probe inspection can report an
-ambiguity even when rendering that camera or offset is unavailable. A successful
-export retains the resolved requested/detected/effective components. Explicit
-choices describe the requested physical setting; they do not verify hardware
-visually.
+Probe evidence is `recorded_state` or `encoded_lens`. Resolved optics can also
+report `image_alignment` when a calibrated comparison identifies an otherwise
+ambiguous automatic guard or dive housing. If `guard_material_unknown` is true,
+`detected.lens_accessory` stays at `AUTO`. Check `effective` for the average
+guard profile or the user's material override. The `cooling_shell` and
+`bullet_time` flags identify which alternate source masks were selected. Probe
+inspection can report an ambiguity even when rendering that camera or offset is
+unavailable. A successful export retains the resolved
+requested/detected/effective components. Explicit choices describe the requested
+physical setting; they do not verify hardware visually.

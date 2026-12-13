@@ -17,13 +17,16 @@ def main():
     entries = json.loads(directory.with_suffix(".json").read_text(encoding="utf-8"))[
         "recordings"
     ]
-    required = {"lfs_recording_inventory"}
+    required = {"lfs_recording_inventory", "lfs_recording_layouts"}
     features = ["--no-default-features"]
     active = ["core"]
     if lane != "core":
         required.update(
             {
                 "lfs_packet_archive_and_native_lens_pairs",
+                "lfs_image_accessory_detection",
+                "lfs_ten_bit_video_export_preserves_native_precision_when_available",
+                "lfs_enhancements_render_adjacent_native_pairs_and_reset_for_stills",
                 "lfs_dropping_an_active_export_removes_its_published_images",
             }
         )

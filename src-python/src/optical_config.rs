@@ -199,6 +199,12 @@ pub(crate) struct PyOpticalResolution {
     target_lens_id: u32,
     #[pyo3(get)]
     sensor_crop_applied: bool,
+    #[pyo3(get)]
+    cooling_shell: bool,
+    #[pyo3(get)]
+    bullet_time: bool,
+    #[pyo3(get)]
+    guard_material_unknown: bool,
 }
 impl From<insta360_rs::optics::OpticalResolution> for PyOpticalResolution {
     fn from(value: insta360_rs::optics::OpticalResolution) -> Self {
@@ -210,6 +216,9 @@ impl From<insta360_rs::optics::OpticalResolution> for PyOpticalResolution {
             source_lens_id: value.source_lens_id,
             target_lens_id: value.target_lens_id,
             sensor_crop_applied: value.sensor_crop_applied,
+            cooling_shell: value.cooling_shell,
+            bullet_time: value.bullet_time,
+            guard_material_unknown: value.guard_material_unknown,
         }
     }
 }
@@ -218,6 +227,7 @@ fn evidence_name(value: insta360_rs::optics::OpticalEvidence) -> String {
     match value {
         insta360_rs::optics::OpticalEvidence::RecordedState => "recorded_state",
         insta360_rs::optics::OpticalEvidence::EncodedLens => "encoded_lens",
+        insta360_rs::optics::OpticalEvidence::ImageAlignment => "image_alignment",
     }
     .into()
 }

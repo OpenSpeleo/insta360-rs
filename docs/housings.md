@@ -26,12 +26,13 @@ established, so `Auto` currently resolves the mount to `None`; select
 
 Each explicit component overrides its detected component. Detection uses the
 recorded offset/accessory state, then an unambiguous encoded lens ID when that
-state is absent. Stored guard results can resolve an automatic guard state.
-Image classifiers are not run. Merely finding optional calibration profiles in
-metadata does not prove which accessory was selected. Inconclusive detection and
-incompatible combinations produce typed errors. A fully explicit request can
-override inconclusive recorded accessory detection. Set housing, environment and
-lens accessory explicitly. An automatic mount still resolves to `None`.
+state is absent. Stored guard results can resolve an automatic guard state. An
+unresolved declaration can qualify for image-based resolution when the media is
+available. Merely finding optional calibration profiles in metadata does not
+prove which accessory was selected. Inconclusive detection and incompatible
+combinations produce typed errors. A fully explicit request can override
+inconclusive recorded accessory detection. Set housing, environment and lens
+accessory explicitly. An automatic mount still resolves to `None`.
 
 `MediaInfo.optics` reports detected choices, evidence, encoded lens ID and any
 ambiguity during bounded probing, including recordings whose rendering is
@@ -60,6 +61,37 @@ CLI equivalents are `--housing dive-case-pro --environment underwater`.
 `StitchConfig.underwater_photogrammetry()` in Python preserve housing detection,
 select the underwater environment, and leave color restoration off.
 
+## Image-based resolution
+
+`media::resolve_chapter_calibration` can supplement the metadata-only result for
+a single-file SDR panorama with an unresolved automatic guard or a generic dive
+housing. Explicit and conclusive recorded selections retain priority. A guard
+declaration compares bare and shared protector geometry. A dive declaration
+compares standard and Pro dive housings in air and water. Unsupported
+conversions are excluded. This avoids inferring a housing from close foreground
+parallax or claiming a precise material or ND strength from shared geometry.
+
+The SDK compares alignment of the two views under each factory calibration. It
+seeks at fifths of the chapter, taking at most four distinct pairs and scaling
+each lens to at most 768 pixels per axis. In each of 36 sectors, corresponding
+rays are sampled at quarter-degree intervals. At least 200 valid samples and
+four luminance codes of standard deviation are required. A sector votes when the
+best correlation reaches 0.60 and beats the next candidate by 0.05 or more. A
+winner needs a strict majority, at least eight votes and support from at least
+two distinct pairs. Weak or ambiguous evidence requires manual selection. Media
+preparation caches resolved calibrations for reuse across seeks within a
+renderer or export attempt and checks cancellation between samples.
+
+With conclusive metadata withheld in memory, the recording test estimates an X4
+guard, X5 Pro in air and bare X6. When the overlap supports a guard, the report
+sets `guard_material_unknown` and keeps `detected.lens_accessory` at `Auto`. The
+effective selection uses `ProtectorAS` unless overridden. On X4 this selects the
+average curve 108. Only a recorded or explicit material choice justifies the
+distinct glass or plastic curves 106 and 107. The X5 result is an image
+estimate. The original recording declares Pro underwater and retains that
+setting under Auto. These examples exercise the independent alignment method.
+They do not validate the vendor SVM or neural classifiers.
+
 ## Lens guards and ND filters
 
 The [Studio conversion table](calibration.md#studio-guard-and-nd-conversion)
@@ -69,21 +101,36 @@ and ND filters within each camera. X4 Air preserves the bare lens supplier and
 limits ND conversion to HJ. Tag 186 can provide a specific standalone ND16, ND32
 or ND64 strength. Conflicting filter or automatic guard declarations across the
 two inputs require an explicit selection. A generic diving housing requires a
-matching recorded housing state or an unambiguous encoded dive profile to
-identify the model and medium. Wide-angle, macro, anamorphic, telephoto and
-combined filter optics have no qualified automatic panoramic conversion. Both
-probing and rendering report ambiguous optics instead of silently using the bare
-lens. The new filter-joystick and G01 protector states remain inspectable
-without an inferred correction.
+matching recorded housing state, an unambiguous encoded dive profile or a
+reliable match from image alignment to identify the model and medium.
+Wide-angle, macro, anamorphic, telephoto and combined filter optics have no
+qualified automatic panoramic conversion. Both probing and rendering report
+ambiguous optics instead of silently using the bare lens. The new
+filter-joystick and G01 protector states remain inspectable without an inferred
+correction.
 
 Use `LensProfile::mask_for_lens` with physical lens index 0 or 1. The
 `mask_recipe` field describes lens 0 for compatibility. The worker assigns
 different contours to the two guarded lenses. X4 and X4 Air use 11 and 7 knots,
-while X5 and X6 use 4 and 5. Studio sets a separate 96° outer mask limit for
-106, 107, 140, 141 and 196. The image projection still clips at its
-lens-specific FOV. The default rear contour assumes no cooling case. An
-alternate cooling-case contour and physical X4 Air, X5 and X6 guard recordings
-remain unqualified. CPU and GPU reuse the same prepared masks.
+while X5 and X6 use 4 and 5. For a matched pair, the final front knot and the
+requested limit determine one outer angle. Each lens projects that angle with
+its own intrinsics and retains its own lower contour. Studio arm64 `0x2890db8`,
+`0x2893470` and `0x2895928` reuse the angle for both eyes. The dispatcher uses
+96° for 106, 107, 140, 141 and 196. The image projection still clips at its
+lens-specific FOV. CPU and GPU reuse the same prepared masks. Independent radius
+tests check both circles with different focal lengths.
+
+The X4 and X5 panoramic rear contours support a cooling shell. Studio arm64
+`0xd0f4ac` gates the camera family and mode, and `0xd1070c` distinguishes
+automatic and forced selection. For each file the SDK consults the stored
+detection in tag 106 only when tag 105 is Auto (1). Explicit On (2) and Off (3)
+override automatic evidence from either eye. Contradictory explicit choices or
+conflicting automatic results without an explicit choice block affected
+calibration. Unpack retains the original declarations. The SDK does not run
+Studio's separate image detector. Bare X6 uses the group capture type to select
+the bullet-time contour. Reports expose the effective `cooling_shell` and
+`bullet_time` flags. Paired fixtures cover both input orders, and GPU checks
+compare alternate masks with CPU output and repeated resource reuse.
 
 ## X5 standard and Pro correction
 
@@ -151,7 +198,7 @@ housing mask or an output crop. Native crop conversion scales pixel centers as
 and updates source canvas dimensions before housing conversion. A current
 calibration already in the destination canvas is not cropped again. V1 crop
 conversion and unsupported source orientations are rejected explicitly. The
-supplied X5 Pro recording uses a 5376→5312 sensor window and 2880-pixel decoded
+supplied X5 Pro recording uses a 5376→5312 sensor window and 3840-pixel decoded
 lens images; those are different stages of the source mapping.
 
 ## Other cameras and remaining evidence limits
@@ -160,8 +207,9 @@ Registered ONE, ONE X, ONE R/RS panorama modules, X2, X3, X4, X4 Air, X5 and X6
 can use supported V1/V2/V3/V6 encoded calibrations with validated decoded
 layouts. Dual-track, two-file and explicitly identified horizontal packed
 panorama sources share the same pairing path. Motion profiles remain separate:
-use stabilization `Off` when no supported motion profile exists. HDR/PQ/HLG and
-10-bit stitched output are not implemented. V1 uses the recovered native lens-ID
+use stabilization `Off` when no supported motion profile exists. HDR/PQ/HLG
+remain unsupported. [10-bit SDR video](sequence-stitching.md#video-precision)
+requires a compatible encoder. V1 uses the recovered native lens-ID
 degree-coefficient dispatcher and shares normalized projection with V2. The
 resolved polynomial provenance identifies dedicated V1 table rows, explicit
 native generic defaults and recorded V2 coefficients; it does not claim
@@ -170,9 +218,9 @@ unsupported. See [polynomial normalization](calibration.md) for the equations,
 native evidence and calibration mutation/serialization contract.
 
 X4 Invisible Dive Case uses encoded lens IDs 86 underwater and 87 in air, with
-its own eleven-point Method2 source mask. The resolver converts supported X4 V6
-calibration to either target. X6 uses 198 underwater and 199 in air, with its
-own four-point Method2 mask and V6 converter. X6 water conversion sets the
+the same eleven-point Method2 source mask as X3. The resolver converts supported
+X4 V6 calibration to either target. X6 uses 198 underwater and 199 in air, with
+its own four-point Method2 mask and V6 converter. X6 water conversion sets the
 verified target mirror parameter and radial model; air conversion fits the
 verified physical curve. These routes preserve measured principal points and
 extrinsics. Already encoded matching housing calibrations avoid conversion.
@@ -353,9 +401,12 @@ advancing frames through the consuming application's decode/display pipeline.
 
 ### Classifier evidence
 
-Native artifacts also contain image-driven accessory/environment classifiers,
-underwater-scene models and preview-only capability checks. Those are recorded
-as research evidence, not automatically enabled algorithms. Android preview
-restrictions do not define offline export support. See
-[asset usage](asset-usage.md), [calibration](calibration.md) and
+The camera-specific SVM preprocessing, C9 models 27001–27005 and their decision
+rules remain unqualified. The [source inventory](insv-evidence/sources.json)
+records their identities. Image alignment uses the projection geometry directly.
+The X5 bare contour represents the observed flow version below seven. Separate
+selfie-stick passes and other flow versions need independent qualification.
+Native artifacts also contain underwater-scene models and preview-only
+capability checks. Android preview restrictions do not define offline export
+support. See [asset usage](asset-usage.md), [calibration](calibration.md) and
 [testing](testing.md) for implementation and qualification boundaries.

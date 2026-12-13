@@ -16,14 +16,29 @@ exposure table. X6 lens A uses record 12 and lens B uses record 4.
 
 ## Register a recording
 
-Add the LFS file and one entry in the [corpus catalog](../recordings.json). Use
-a unique lowercase ID, with hyphens between words. Its filename is
-`insta360-<id>.insv`, for example `insta360-x5-underwater.insv` for a second X5
-sample named `x5-underwater`. The verified directory serves every test. A
-specific file can also be selected with `INSTA360_RS_<ID>_SAMPLE` using
-uppercase and underscores. Core, media, CLI, installed bindings and FrameForge
-iterate the same entries. Git LFS object IDs and sizes come from the committed
-pointers.
+Add the originals as LFS files in this directory. Give the capture one
+lowercase, hyphen-separated ID in `layouts` in the
+[corpus catalog](../recordings.json). Use unique filenames across platforms.
+Preserve camera pair markers when testing automatic sibling discovery.
+
+List `chapters` in timeline order. Each chapter contains one original or two
+simultaneous lens files, primary first. Each file has a `name`, a `split`
+declaration, a `group` observation and a `realtime_clock` expectation. Use
+`null` for absent group or split declarations. For a group record the raw
+capture type, submedia index, total and whether the identity is populated. The
+tests compare the identities in memory. Keep camera identifiers and serial
+numbers out of the catalog. Set `discover` when selecting any one original must
+reconstruct the entire layout. Set `complete` from independent coverage
+evidence. The submedia total includes previews.
+
+For a single original with packet, optical, media and desktop references, add
+the matching ID to `recordings`. Core, media, CLI, installed bindings and
+FrameForge use that entry. For layouts that qualify only file association,
+including multi-file captures, set `layout_only` to true and omit the media
+entry. A passing association test does not qualify decoding or rendering. All
+files come from `INSTA360_RS_RECORDINGS_DIR`. For a single original,
+`INSTA360_RS_<ID>_SAMPLE` can override the path using uppercase and underscores.
+Git LFS object IDs and sizes come from the committed pointers.
 
 When publishing a new recording from a checkout without a Git LFS pre-push hook,
 run `git lfs push origin HEAD` before pushing the SDK commit. CI fetches the

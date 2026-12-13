@@ -263,6 +263,11 @@ pub struct MotionSample {
 /// timestamp followed by six little-endian `f64` values. Samples before the
 /// first video frame are intentionally discarded.
 pub fn decode_motion_record(data: &[u8], metadata: &InsvMetadata) -> Result<Vec<MotionSample>> {
+    if !metadata.supports_realtime_clock() {
+        return Err(Error::MissingCapability(
+            "gyro/video alignment requires a qualified camera-time mapper".into(),
+        ));
+    }
     match metadata.video_pts_map_type {
         Some(VideoPtsMapType::ReadingInExposureFile) => {
             return Err(Error::MissingCapability(
@@ -313,20 +318,7 @@ pub fn decode_motion_record(data: &[u8], metadata: &InsvMetadata) -> Result<Vec<
     let first_timestamp_us = i128::from(first_timestamp) * timestamp_multiplier;
     // A positive firmware adjustment means the IMU measurement lags the video,
     // so move the measurement earlier on the media timeline.
-    let adjustment_us = metadata
-        .gyro_timestamp_adjust_ms
-        .unwrap_or(0.0)
-        .mul_add(1_000.0, 0.0)
-        .round();
-    if !adjustment_us.is_finite()
-        || adjustment_us < i64::MIN as f64
-        || adjustment_us > i64::MAX as f64
-    {
-        return Err(Error::InvalidMedia(
-            "gyro timestamp adjustment is outside the supported range".into(),
-        ));
-    }
-    let adjustment_us = adjustment_us as i128;
+    let adjustment_us = crate::timing::gyro_adjustment_micros(metadata)?.round() as i128;
     let range = metadata.imu_range.unwrap_or(ImuRange {
         accelerometer_g: DEFAULT_ACCELEROMETER_RANGE_G,
         gyroscope_degrees_per_second: DEFAULT_GYROSCOPE_RANGE_DPS,

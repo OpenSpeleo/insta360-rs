@@ -48,8 +48,8 @@ those assets does not imply that their algorithms are implemented or qualified.
   Studio 3D LUT on CPU or GPU, or preserves I-Log for downstream grading.
 - Exports selected PNG/JPEG frames through the Rust API and PNG frames through
   the CLI.
-- Exports finalized 8-bit YUV420 HEVC MP4 video through available FFmpeg
-  encoders.
+- Exports HEVC MP4 video with 8-bit or native 10-bit YUV420 through compatible
+  FFmpeg encoders.
 - Runs calibrated stitching on CPU everywhere or through native `wgpu`
   Metal/D3D12/Vulkan compute backends.
 - Provides progress events, cancellation, bounded pipeline queues, whole-job
@@ -60,7 +60,7 @@ those assets does not imply that their algorithms are implemented or qualified.
 Packet-preserving extraction does not spatially split a packed dual-fisheye
 frame. Stitched exports use software decoding; native random-access previews can
 use hardware decoding with software fallback. The optional `ai-stitching`
-feature enables AI seam inference. Stitched output uses 8-bit color. Explicit
+feature enables AI seam inference. Stitched images use 8-bit color. Explicit
 HDR/PQ/HLG/Dolby stitched input is rejected until tone mapping is supported.
 Qualified X4, X5 and X6 recordings support gravity-referenced stabilization. The
 recorded sensor modes of all three cameras also support rolling-shutter
@@ -80,7 +80,7 @@ conversion, and real-recording qualification are separate contracts.
 | Housing and guards                       | Automatic recorded-state detection and independent explicit overrides                                              | Only registered profiles and evidence-backed conversions; see the complete catalog                |
 | X5 Pro correction                        | State 10/11 selects lens 119/120, native physical curves and distinct radial masks                                 | Corrected geometry supersedes earlier results using 117/118                                       |
 | Stabilization/readout                    | Gravity-referenced motion and rolling-shutter correction for qualified X4/X5/X6 modes                              | X6 qualification covers the recorded dual 1920×1920 mode with separate exposure clocks            |
-| I-Log conversion                         | Identified X5 and X6 I-Log to Rec.709 plus explicit low-level LUT APIs                                             | No HDR tone mapping or 10-bit stitched output                                                     |
+| I-Log conversion                         | Identified X5 and X6 I-Log to Rec.709 plus explicit low-level LUT APIs                                             | SDR only, including native 10-bit video                                                           |
 | Underwater restoration                   | Opt-in AI restoration with the independent MNN engine                                                              | Formula/resource/inference tests, without Studio pixel-equivalence or scene-quality qualification |
 
 The
@@ -423,9 +423,11 @@ insta360-rs export-video recording.insv stitched.mp4 \
   --media-acceleration auto
 ```
 
-The current command accepts one X5 INSV containing exactly two synchronized
-video tracks. It writes an HEVC MP4 with 8-bit YUV420 video. Existing output
-files are never overwritten.
+Video export accepts the same supported packed, dual-track and paired files as
+[sequence stitching](docs/sequence-stitching.md). The default `--bit-depth auto`
+preserves native 10-bit SDR when the selected effects and encoder support it.
+Use `--bit-depth 10` to require HEVC Main 10 or `--bit-depth 8` for
+compatibility. Existing output files are never overwritten.
 
 `--start` and `--duration` are source-relative seconds. The interval is
 half-open, `[start, start + duration)`, and the first output frame is rebased to
@@ -452,6 +454,8 @@ Shared stitch options:
 | `--rolling-shutter`                           | `auto`, `off`, `required`                                                                                  | `auto`           | Source-sensor motion correction; requires an enabled stabilization mode.                                                                             |
 | `--backend`                                   | `auto`, `cpu`, `gpu`                                                                                       | `auto`           | Stitch renderer. `auto` attempts GPU and may restart the whole job on CPU. Explicit choices are strict.                                              |
 | `--color-conversion`                          | `auto`, `preserve`, `i-log-to-rec709`                                                                      | `auto`           | Converts identified X5 or X6 I-Log to Rec.709 with the matching LUT, preserves encoded values, or explicitly requests conversion for unmarked I-Log. |
+| `--color-plus`                                | flag                                                                                                       | off              | Predict and apply an adaptive RGB8 color table.                                                                                                      |
+| `--deflicker`                                 | flag                                                                                                       | off              | Smooth exposure across continuous RGB8 frames using model-estimated motion.                                                                          |
 
 Frame-selection options:
 
@@ -470,6 +474,7 @@ Video-only options:
 
 | Option                 | Values                         | Default | Meaning                                                    |
 | ---------------------- | ------------------------------ | ------- | ---------------------------------------------------------- |
+| `--bit-depth`          | `auto`, `8`, `10`              | `auto`  | Preserve source precision or require a fixed output depth. |
 | `--quality`            | `1..=100`                      | `90`    | HEVC quality target.                                       |
 | `--start`              | non-negative seconds           | `0`     | Source-relative start.                                     |
 | `--duration`           | positive seconds               | to end  | Requested interval length; zero is rejected.               |
@@ -511,10 +516,10 @@ API type crosses the public API boundary.
 
 ```text
 INSV → FFmpeg software decode
-     → direct 8-bit YUV420 upload, or CPU swscale to RGB
+     → direct YUV420 upload (8-bit or 10-bit), or CPU swscale to RGB
      → wgpu projection + distortion + masks + radiometry + fixed seam blend
      → optional bundled X5 or X6 I-Log 3D LUT
-     → GPU RGB still, or BT.709 limited-range YUV420 video
+     → GPU RGB still, 8-bit YUV420 video or packed 10-bit RGB
      → synchronous CPU-visible readback
      → Rust PNG/JPEG encoder, or FFmpeg HEVC encoder
 ```
@@ -562,19 +567,23 @@ Factory calibration belongs to the recording. Resolution follows this order:
 1. explicit caller housing, environment, lens accessory and mounting components;
 2. conclusive recorded accessory/offset state and automatic guard result;
 3. lens type already encoded in the current offset;
-4. an explicit ambiguity or unsupported-conversion error.
+4. when recording media is available, a
+   [calibrated image comparison](docs/housings.md#image-based-resolution) for
+   inconclusive automatic guards and generic dive housings on supported
+   single-file panoramas;
+5. an explicit ambiguity or unsupported-conversion error.
 
 Registry values supply camera-family FOV, blend angle, lens identity, and mask
 recipes that are not per-device measurements. They never replace the recording's
 intrinsics, distortion coefficients, principal points, or extrinsics. A valid
 recorded blend angle takes precedence, including after housing conversion.
 
-For the supplied X5 Dive Case Pro underwater recording, `housing=Auto` reads
-offset state 10 and converts the type-113 V6 factory calibration to Pro
-type 119. Pro has different physical curves and a different contour from the
-standard Invisible Dive Case (117/118). Do not select an underwater profile only
-because a scene visually contains water: the setting describes the camera,
-housing, and medium that created the refractive geometry.
+For the supplied X5 recording with Dive Case Pro underwater selected,
+`housing=Auto` reads offset state 10 and converts the type-113 V6 factory
+calibration to Pro type 119. Pro has different physical curves and a different
+contour from the standard Invisible Dive Case (117/118). Do not select an
+underwater profile only because a scene visually contains water: the setting
+describes the camera, housing, and medium that created the refractive geometry.
 
 For photogrammetry, keep output dimensions, optical setup, stabilization, seam,
 and color pipeline identical across the dataset. The default fixed seam avoids
@@ -648,9 +657,12 @@ stitching includes cylindrical belt preparation, bidirectional confidence checks
 and shared CPU/GPU flow compositing; see
 [model qualification](docs/ai-stitching-model.md). Camera/platform release
 qualification remains separate from these opt-in paths. The camera-specific SVM
-feature extractor, ColorPlus, deflicker, defringe, denoise and CoreML execution
-remain unavailable. The geometry-stable default does not silently invoke
-learned-model resources.
+feature extractor, defringe, denoise and CoreML execution remain unavailable.
+The geometry-stable default does not silently invoke learned-model resources.
+
+[ColorPlus and deflicker](docs/asset-usage.md#colorplus-and-deflicker) are
+optional RGB8 media stages using the `ai-stitching` feature. They can be enabled
+separately with any seam mode. Deflicker needs consecutive frames.
 
 The project Apache-2.0 license covers project-authored code. The original
 Insta360 resources retain their vendor licensing, and downstream distributors
@@ -711,12 +723,11 @@ See [Python bindings](docs/python.md) for examples and wheel targets.
   ordering is not guessed. Six-axis fusion cannot remove absolute yaw drift.
 - Stitched-export decoding is software-only; GPU output still requires
   synchronous readback.
-- Stitched video output is 8-bit YUV420 HEVC; extraction preserves encoded
-  10-bit packets without converting them.
+- Native 10-bit video export requires a compatible HEVC Main 10 encoder. RGB8
+  effects require 8-bit output. Extraction preserves the coded packets.
 - Stitched audio copy supports compatible AAC/ALAC tracks with complete-packet
   cuts; unsupported audio formats can be preserved by container extraction.
-- ColorPlus, defringe, deflicker, denoise, and accessory-image classification
-  are not runtime capabilities.
+- Defringe and JPEG denoise remain inactive.
 - Additional camera families have synthetic decoded-layout and calibration
   coverage; real-camera golden corpora remain necessary for release
   qualification.

@@ -114,11 +114,13 @@ value `1` identifies track 0 as stream `10`; value `2` identifies it as stream
 `131`. Contradictory layout declarations and actual tracks MUST be reported; a
 stitcher MUST NOT invent an absent lens stream.
 
-For split files, `_00_` is the primary input and `_10_` is the companion.
-Primary metadata can contain calibration needed by both lenses. Preserve both
-files and their association. Pair lens samples using presentation time,
-accounting for track time bases and edits; equal frame indices alone do not
-establish temporal alignment.
+For split files, `_00_` is the primary input and `_10_` is the companion. When
+filenames are missing these markers, both originals can be selected explicitly
+using [recorded identity and offset ownership](recording-sequences.md). Primary
+metadata can contain calibration needed by both lenses. Preserve both files and
+their association. Pair lens samples using presentation time, accounting for
+track time bases and edits; equal frame indices alone do not establish temporal
+alignment.
 
 ## ISO-BMFF media structure
 
@@ -610,11 +612,18 @@ coerced into the expected type.
 This registry defines the metadata subset covered by this specification.
 Implementation coverage is identified below. Unlisted fields remain opaque. The
 [Studio field inventory](insv-evidence/extra-info.json) records the 211
-top-level fields, their wire declarations, selected nested definitions and the
-57 ExtraType values. Presence and numeric values carry independent information.
-A descriptor name alone does not establish units or decoding support. Both the
-unpack manifest and photogrammetry record inventory include `record_type` when
-known. The numeric ID and payload encoding remain separate.
+top-level fields, their wire declarations, all 27 directly nested messages, 83
+directly nested enums, deeper and imported definitions, and the 57 ExtraType
+values. The [binary comparison](insv-evidence/metadata-sources.json) identifies
+each binary and the byte offsets and SHA-256 of its descriptor. Both slices of
+the Studio worker and main executable agree. The QuickLook preview and thumbnail
+components carry 209 and 194 fields. The standalone and Debian CameraSDK have
+210 fields, MediaSDK has 208 and InsMetaDataSDK has 140. Using any of these
+subsets would lose the Studio EIS crop and exposure-trim declarations. Presence
+and numeric values carry independent information. A descriptor name alone does
+not establish units or decoding support. Both the unpack manifest and
+photogrammetry record inventory include `record_type` when known. The numeric ID
+and payload encoding remain separate.
 
 | Field | Wire        | Meaning                                                                                                                                                      |
 | ----: | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -675,23 +684,39 @@ signed. Only positive nominal frame rates can substitute for missing sample
 timing. The declaration in field 145 is outside this Studio descriptor. Embedded
 profile names alone cannot establish accessory state.
 
+For V3 processing the reader requires all copies of record 1 to agree in format,
+size and payload. It compares up to 8 MiB of additional duplicate payloads.
+Differences, an excessive comparison or contradictory singular identity, layout
+or clock declarations set `InsvMetadata::ambiguous_metadata`. This prevents
+automatic association, calibrated rendering and video-clock mapping from
+depending on which record or declaration was encountered first. The index still
+exposes every original record for recovery. Repeated field-145 extensions and
+their children remain independent, even across a lens pair.
+
 `InsvMetadata::capture_details` decodes additional fields on demand. Repeated
 declarations retain their order, including unknown enum codes. The original wire
 fields remain available for inspection and archiving.
 
-| Fields       | Interpretation                                                                                                                           |
-| ------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| 32           | EVO mode, where 1 means 180 degrees and 2 means 360 degrees. Only an unambiguous 360 declaration qualifies for panoramic identification. |
-| 78, 195, 196 | Declared, original and final positive rational rates. Track sample timestamps determine presentation order.                              |
-| 107, 157     | Recorded AI switch and separate stitching recommendation. Recommendation 1 is AI 2.                                                      |
-| 154, 155     | Unsigned trim boundaries. These values do not establish an exposure-clock origin.                                                        |
-| 187, 192     | Accessory offset and individual camera, dual and refined calibration strings.                                                            |
-| 197, 206     | V8 offset and ordered pairs of signed version and offset string. These declarations never substitute for a qualified projection.         |
-| 203, 204     | Main and optional video depths. Codes 1 through 4 denote 8, 10, 12 and 16 bits.                                                          |
-| 205          | BT.709, Display P3, BT.2020 HLG or Dolby Vision 8.4. Any HLG or Dolby declaration blocks SDR stitching and restoration.                  |
-| 212          | Nested fields 7, 8 and 9 carry the LUT name, capture color mode and LUT level. Only the camera profile can select an installed LUT.      |
-| 215, 221     | Variable-frame-rate marker and small thumbnail encoding. Both thumbnail enums include HEVC.                                              |
-| 222          | Electronic stabilization crop with float height, width and shifts plus a validity flag. Sensor geometry uses field 27 independently.     |
+| Fields                     | Interpretation                                                                                                                           |
+| -------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| 32                         | EVO mode, where 1 means 180 degrees and 2 means 360 degrees. Only an unambiguous 360 declaration qualifies for panoramic identification. |
+| 40, 99                     | Frame count and drop-frame declaration. Actual timing and samples come from the media tables.                                            |
+| 73, 74, 97                 | Capture time scale, HDR processing and HDR capture mode.                                                                                 |
+| 78, 195, 196               | Declared, original and final positive rational rates. Track sample timestamps determine presentation order.                              |
+| 107, 157                   | Recorded AI switch and separate stitching recommendation. Recommendation 1 is AI 2.                                                      |
+| 109                        | EV, white balance, ISO and shutter. The X5 negative-infinity shutter is flagged and retained in the raw payload.                         |
+| 118, 120–121, 123–124, 126 | Underwater mode, audio track count and repeated settings, low-power and low-light modes, and lens module when declared.                  |
+| 149–152                    | MCTF, timelapse storage, direction lock and dewarp declarations.                                                                         |
+| 154, 155                   | Unsigned trim boundaries. These values do not establish an exposure-clock origin.                                                        |
+| 156, 161–164               | Purple-fringe processing, EV map, unsigned AE state, sharpening and flicker.                                                             |
+| 187, 192                   | Accessory offset and individual camera, dual and refined calibration strings.                                                            |
+| 197, 206                   | V8 offset and ordered pairs of signed version and offset string. These declarations never substitute for a qualified projection.         |
+| 203, 204                   | Main and optional video depths. Codes 1 through 4 denote 8, 10, 12 and 16 bits.                                                          |
+| 205                        | BT.709, Display P3, BT.2020 HLG or Dolby Vision 8.4. Any HLG or Dolby declaration blocks SDR stitching and restoration.                  |
+| 212                        | Shooting parameters include contrast, saturation, sharpness, metering, focus, FOVC, LUT name, capture color mode and LUT level.          |
+| 213                        | Still and hero-offset thumbnail quaternions in w,x,y,z order and thumbnail timestamp.                                                    |
+| 215, 221                   | Variable-frame-rate marker and small thumbnail encoding. Both thumbnail enums include HEVC.                                              |
+| 222                        | Electronic stabilization crop with float height, width and shifts plus a validity flag. Sensor geometry uses field 27 independently.     |
 
 ### Layout and processing enums
 
@@ -929,10 +954,19 @@ the old blend-angle override.
 
 ### Embedded optical-profile messages
 
-The field-145 extension can contain nested profile descriptors. Recognition is
-limited to a matching message structure and name; the entire enclosing extension
-must remain available as raw bytes if a lossless rewrite is needed. A descriptor
-has one of these two forms:
+The X5 recording carries nine fields outside the Studio ExtraMetadata schema,
+137–140 and 143–147. Field 145 contains several groups of profile descriptors.
+`InsvMetadata::profile_extensions` preserves each complete payload, including
+unknown groups, and `profile_entries()` enumerates length-delimited children in
+wire order. Identify a child by extension index and ordinal. Group and name
+describe the child, but can repeat.
+
+The X5 fixture includes six group-1 polynomials, six group-2 single doubles and
+three group-3 classifier codes. The scalar is 200 for bare, 195 for three guard
+names and 190 for both dive names. Its physical meaning remains unverified. The
+scalar stays available for inspection without changing render geometry.
+`profiles` retains the sorted unique-name view of recognized group-1 and group-3
+entries. The existing calibrated descriptor parser accepts the following shapes.
 
 | Nested field | Polynomial profile               | Classifier profile          |
 | -----------: | -------------------------------- | --------------------------- |
@@ -1083,15 +1117,20 @@ gyro_relative_us     = k * (T - B) - round(1000 * adjustment_ms)
 ```
 
 A positive gyro adjustment moves the gyro sample earlier on the video timeline.
-The project applies a finite field-28 value when present, independently of the
-field-29 boolean. Samples before time zero are omitted. Retained samples must
-have strictly increasing timestamps and fit an unsigned 64-bit microsecond
-duration. Use wider checked intermediate arithmetic to avoid signed overflow.
+Field 29 set to true requires a finite field-28 value. False disables the
+adjustment. An absent flag permits only a zero or missing adjustment. Direct
+aligned decoding and stabilization reject ambiguous adjustments. The archive
+keeps original rows with no aligned gyro time in that case. The direct decoder
+omits samples before time zero. Retained samples must have strictly increasing
+timestamps and fit an unsigned 64-bit microsecond duration. Use wider checked
+intermediate arithmetic to avoid signed overflow.
 
 Motion decoding requires the raw flag to be present. Exposure decoding currently
 uses milliseconds if the flag is absent. The base-time fallback provides a
 relative series but cannot establish absolute alignment between independently
-based records.
+based records. Both aligned decoders require an unambiguous real-time clock.
+Camera-clock exposure decoding remains available when the timestamp unit is
+known, including on retimed recordings.
 
 Field `64` values absent, `0`, and `1` use this first-frame-based motion path in
 the project. Value `2`, and unknown nonzero strategies, produce an unsupported
@@ -1235,8 +1274,8 @@ and end-to-end media export are separate support levels.
 | Camera identification                          | ONE, ONE R/RS 360, ONE X, ONE X2, X3, X4, X4 Air, X5, X6 and registered aliases. Other named cameras may be inspection-only                                     |
 | V3 indexed inspection                          | Boxed and unboxed tails supported within parser limits, including empty directories and record regions                                                          |
 | V3 sequential inspection                       | Boxed and unboxed backward-chain parsing supported, including empty/header-only tails                                                                           |
-| Genuine V2 tail                                | Extraction preserves JSON metadata and gyro envelope; bounded `InsvReader` inspection is not implemented                                                        |
-| JSON metadata                                  | Readable JSON and raw bytes during extraction; bounded inspector remains protobuf-only                                                                          |
+| Genuine V2 tail                                | Bounded JSON and gyro range inspection. Extraction preserves the original payloads.                                                                             |
+| JSON metadata                                  | V2 and V3 metadata format 2 are inspected independently of the protobuf schema.                                                                                 |
 | Protobuf metadata                              | Typed subset plus top-level unknown values; some known encodings remain undecoded                                                                               |
 | Media-header inspection                        | Video handlers, first visual sample description, track duration, average frame timing                                                                           |
 | Complete BMFF demuxing                         | Delegated to the media decoding path; the bounded inspector is not a sample-table validator                                                                     |
@@ -1252,9 +1291,10 @@ and end-to-end media export are separate support levels.
 | Tail rewriting                                 | No complete preserving writer                                                                                                                                   |
 
 The shared X6 recording exercises two limited-range 10-bit BT.709 lens tracks.
-Native access retains the source bit depth. Stitched HEVC export produces an
-8-bit panorama with the original AAC. Other camera and recording modes require
-their own capture evidence.
+Native access retains the source bit depth. Stitched HEVC export supports
+[10-bit SDR output](sequence-stitching.md#video-precision) with a compatible
+Main 10 encoder and can copy the original AAC. Other camera and recording modes
+require their own capture evidence.
 
 ### Component extraction and direct stream access
 
@@ -1266,7 +1306,7 @@ complete raw ExtraInfo tails, repeated and unknown records, thumbnails, and
 calibration material are extracted into indexed files with a JSON manifest.
 Unused bytes inside `mdat` are not a component of the extraction.
 
-The extraction parser validates V2 framing independently and shares V3 boundary
+Extraction shares the V2 metadata and gyro length checks and the V3 boundary
 detection with inspection and presentation-timestamp parsing. Boxed and unboxed
 V3 support includes sequential and empty indexed tails. Extraction retains its
 record-preservation behavior and reports malformed or unsupported
@@ -1302,22 +1342,24 @@ the INSV format:
 
 ### Conformance gaps and maintenance boundaries
 
-The bounded inspector requires `ftyp` first and a validated boxed or unboxed V3
-tail. It does not implement V2 dispatch or independent media-only inspection
-success when tail inspection fails. The presentation-timestamp API also accepts
-ordinary MP4 inputs without an Insta360 trailer. Actual inspected video-track
-count supersedes the count inferred from metadata.
+The bounded inspector requires `ftyp` first and a validated V2 or V3 tail. V2
+reports zero indexed records and exposes the optional gyro envelope byte range
+in `v2_gyro`. Both V2 and V3 format-2 JSON are available in `json_metadata`.
+Extraction retains the original JSON bytes. No legacy camera or motion mapping
+is inferred from JSON keys. The presentation-timestamp API also accepts ordinary
+MP4 inputs without an Insta360 trailer. Actual inspected video-track count
+supersedes the count inferred from metadata.
 
-The typed reader requires version 3 and protobuf metadata format 1; unsupported
-versions or metadata encodings return `MissingCapability`. Indexed records and
-their footers must end before the directory payload, with no overlapping or
-duplicate ranges. Both directory-marker bytes are checked, empty tails and
-directories are supported, and sequential parsing must consume the complete
-record region. Signed first-frame timestamps preserve protobuf `int64` values.
-These checks use bounded descriptors and reads, without scanning media payloads.
-Tests include generated boxed and unboxed fixtures, readers that reject media
-payload reads, nested-container mutations, and independently constructed
-malformed directory and sequential-record layouts.
+V3 format 1 uses the protobuf reader. Unsupported trailer versions or metadata
+encodings return `MissingCapability`. Indexed records and their footers must end
+before the directory payload, with no overlapping or duplicate ranges. Both
+directory-marker bytes are checked, empty tails and directories are supported,
+and sequential parsing must consume the complete record region. Signed
+first-frame timestamps preserve protobuf `int64` values. These checks use
+bounded descriptors and reads, without scanning media payloads. Tests include
+generated boxed and unboxed fixtures, readers that reject media payload reads,
+nested-container mutations, and independently constructed malformed directory
+and sequential-record layouts.
 
 The current reader also has the following limitations relevant to maintenance:
 

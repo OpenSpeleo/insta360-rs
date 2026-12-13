@@ -53,16 +53,91 @@ impl Recording {
     }
 }
 
-pub fn recording_path(id: &str) -> PathBuf {
-    let stem = id.to_ascii_uppercase().replace('-', "_");
-    let name = format!("INSTA360_RS_{stem}_SAMPLE");
-    if let Some(path) = std::env::var_os(&name) {
-        return PathBuf::from(path);
+/// Physical files in timeline order. The inner lists are simultaneous inputs.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Layout {
+    pub chapters: Vec<Vec<Original>>,
+    pub discover: bool,
+    pub complete: bool,
+    #[serde(default)]
+    pub layout_only: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Original {
+    pub name: String,
+    pub split: Option<String>,
+    pub group: Option<Group>,
+    pub realtime_clock: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Group {
+    pub capture_type: u32,
+    pub index: u32,
+    pub total: u32,
+    pub identified: bool,
+}
+
+impl Layout {
+    pub fn paths(&self, id: &str) -> Vec<Vec<PathBuf>> {
+        let variable = format!(
+            "INSTA360_RS_{}_SAMPLE",
+            id.to_ascii_uppercase().replace('-', "_")
+        );
+        if let Some(path) = std::env::var_os(&variable) {
+            assert!(
+                self.chapters.len() == 1 && self.chapters[0].len() == 1,
+                "use INSTA360_RS_RECORDINGS_DIR for multi-file layout {id}"
+            );
+            return vec![vec![PathBuf::from(path)]];
+        }
+        let root = PathBuf::from(
+            std::env::var_os("INSTA360_RS_RECORDINGS_DIR")
+                .expect("set INSTA360_RS_RECORDINGS_DIR to use the LFS fixtures"),
+        );
+        self.chapters
+            .iter()
+            .map(|files| files.iter().map(|file| root.join(&file.name)).collect())
+            .collect()
     }
-    let root = std::env::var_os("INSTA360_RS_RECORDINGS_DIR").unwrap_or_else(|| {
-        panic!("set INSTA360_RS_RECORDINGS_DIR or {name} to use the LFS fixture")
-    });
-    PathBuf::from(root).join(format!("insta360-{}.insv", id))
+}
+
+pub fn layouts() -> std::collections::BTreeMap<String, Layout> {
+    #[derive(Deserialize)]
+    struct Catalog {
+        layouts: std::collections::BTreeMap<String, Layout>,
+    }
+    let catalog: Catalog = serde_json::from_str(include_str!("../fixtures/recordings.json"))
+        .expect("invalid LFS layout catalog");
+    let mut names = std::collections::BTreeSet::new();
+    for (id, layout) in &catalog.layouts {
+        assert!((1..=4096).contains(&layout.chapters.len()), "{id}");
+        for files in &layout.chapters {
+            assert!((1..=2).contains(&files.len()), "{id}");
+            for file in files {
+                assert_eq!(
+                    std::path::Path::new(&file.name)
+                        .file_name()
+                        .and_then(|s| s.to_str()),
+                    Some(file.name.as_str())
+                );
+                assert!(
+                    names.insert(file.name.to_ascii_lowercase()),
+                    "duplicate original in {id}"
+                );
+            }
+        }
+    }
+    assert!(!catalog.layouts.is_empty(), "empty LFS layout catalog");
+    catalog.layouts
+}
+
+pub fn recording_path(id: &str) -> PathBuf {
+    layouts()[id].paths(id)[0][0].clone()
 }
 
 pub fn recordings() -> Vec<Recording> {

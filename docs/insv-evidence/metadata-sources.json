@@ -1,0 +1,132 @@
+{
+  "Frameworks/libstudio_worker.dylib": {
+    "sha256": "80618a484882cbb12b813c5af4214d310006ecd3556a50e58177be70456f4635",
+    "descriptor_sha256": "86f2bcb5127386b0dbfcb21f09fc34f7a73490c29f30ff5fc48084c41070ada7",
+    "extra_info_offsets": [
+      "0x4f9e360",
+      "0xca8cf6c"
+    ],
+    "descriptor_bytes": 31382,
+    "metadata_fields": 211,
+    "record_types": 57,
+    "highest_metadata_field": 222,
+    "highest_record_type": 61,
+    "related_descriptors": {
+      "PBExtraData.proto": {
+        "offsets": [
+          "0x4f9c150",
+          "0xca8ab10"
+        ],
+        "sha256": "6b486a2971671803dcf75d92e5509de0cf7a40710ea342e41c68962d1e350206"
+      },
+      "stab_info.proto": {
+        "offsets": [
+          "0x4f81bb0",
+          "0xca70208"
+        ],
+        "sha256": "c125f703767b114c5f8c447d2fb2e74d5ae23bfc5cefbb47b79ae943adf55c96"
+      },
+      "ExportParams.proto": {
+        "offsets": [
+          "0x4cc21e0",
+          "0xc7ac900"
+        ],
+        "sha256": "ef1ccb325acf5b6c890f442ee8194e0dc7f30462c7d8066f8f83871aaa7af265"
+      },
+      "extraMediaData.proto": {
+        "offsets": [
+          "0x5020d90",
+          "0xcb0f750"
+        ],
+        "sha256": "4c18e263a640bf9e79ca5b89230e987a4e55e83cea9e3c36e25e85c3cb3c4333"
+      }
+    }
+  },
+  "MacOS/studio-main": {
+    "sha256": "5c69ac6554ad06c8a2c19a4a36b5664f5d64decb67bb2e3f4f791a6237c5cb75",
+    "descriptor_sha256": "86f2bcb5127386b0dbfcb21f09fc34f7a73490c29f30ff5fc48084c41070ada7",
+    "extra_info_offsets": [
+      "0x5d574a0",
+      "0xcaa740c"
+    ],
+    "descriptor_bytes": 31382,
+    "metadata_fields": 211,
+    "record_types": 57,
+    "highest_metadata_field": 222,
+    "highest_record_type": 61
+  },
+  "PlugIns/QuickLookHost.app/Contents/PlugIns/Preview.appex/Contents/MacOS/Preview": {
+    "sha256": "8fb2058562d9fa204338b3d71c4abee3f4d69fe1bdee11b55c845b52ec54f138",
+    "descriptor_sha256": "30a82540e928d73f14706e6963af1290636e893df992c08108e0029948af7f33",
+    "extra_info_offsets": [
+      "0x1e8cea0",
+      "0x4a2b7a4"
+    ],
+    "descriptor_bytes": 30886,
+    "metadata_fields": 209,
+    "record_types": 55,
+    "highest_metadata_field": 220,
+    "highest_record_type": 59
+  },
+  "PlugIns/QuickLookHost.app/Contents/PlugIns/Thumbnail.appex/Contents/Frameworks/libthumbnail_core.dylib": {
+    "sha256": "ca90bc64548713aa074fabf294325178c87a945f5fd592228a7777354f671637",
+    "descriptor_sha256": "419d728567522e5a256e2d06c9803f39aaef974bdbd6829c8905c3debb8fda59",
+    "extra_info_offsets": [
+      "0x2124070",
+      "0x4ddf514"
+    ],
+    "descriptor_bytes": 25806,
+    "metadata_fields": 194,
+    "record_types": 42,
+    "highest_metadata_field": 205,
+    "highest_record_type": 41
+  },
+  "CameraSDK-2.2.4-20261104_140905-linux-x86_64/lib/libCameraSDK.so": {
+    "sha256": "a63b42e93b76968c912fcdfc08df3d1ededcc0d6b526f20a214e989cf68a6d43",
+    "descriptor_sha256": "d18aedbfb04019e98415211993d9faf40602b9dc7c6918d563fabd081bd0b235",
+    "extra_info_offsets": [
+      "0xb36720"
+    ],
+    "descriptor_bytes": 31074,
+    "metadata_fields": 210,
+    "record_types": 56,
+    "highest_metadata_field": 221,
+    "highest_record_type": 60
+  },
+  "InsMetaDataSDK-20260629_184813-2.0.2-linux64-default/lib/libInsMetaDataSDK.so": {
+    "sha256": "ed7121493b98b6e0773cbec2c3182f3adb5334254c15da9ecde3ed1c545757b1",
+    "descriptor_sha256": "bd1bbf551a10acd1a17d46e11921e09978c880ff7eef6ccb0f0a5cc208a987e9",
+    "extra_info_offsets": [
+      "0x1ff960"
+    ],
+    "descriptor_bytes": 16984,
+    "metadata_fields": 140,
+    "record_types": 30,
+    "highest_metadata_field": 151,
+    "highest_record_type": 29
+  },
+  "MediaSDK-3.2.0-linux-amd64.deb!/opt/MediaSDK-3.2.0-linux/lib/libCameraSDK.so": {
+    "sha256": "fb42423072b8016baef95c1663decdfd2dcfbbe7094c65d4588ce69811127e56",
+    "descriptor_sha256": "d18aedbfb04019e98415211993d9faf40602b9dc7c6918d563fabd081bd0b235",
+    "extra_info_offsets": [
+      "0xb206c0"
+    ],
+    "descriptor_bytes": 31074,
+    "metadata_fields": 210,
+    "record_types": 56,
+    "highest_metadata_field": 221,
+    "highest_record_type": 60
+  },
+  "MediaSDK-3.2.0-linux-amd64.deb!/opt/MediaSDK-3.2.0-linux/lib/libMediaSDK.so": {
+    "sha256": "5a76cf19e955313044af41e9b37389f7f22b469aebcc2829e6ce9a165fd6d959",
+    "descriptor_sha256": "b213ce12b7b7d948115f222971a6ff779a6e020665906b06313052a652cf07ff",
+    "extra_info_offsets": [
+      "0x4b7fb60"
+    ],
+    "descriptor_bytes": 29999,
+    "metadata_fields": 208,
+    "record_types": 54,
+    "highest_metadata_field": 219,
+    "highest_record_type": 58
+  }
+}

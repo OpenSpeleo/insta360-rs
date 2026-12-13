@@ -12,19 +12,49 @@ FIXTURES = ROOT / "tests" / "fixtures"
 RECORDINGS = FIXTURES / "recordings"
 
 
+def catalog_files(entries):
+    """Keep camera qualification separate from chapter and lens-file identity."""
+    layouts = entries["layouts"]
+    profiles = {profile["id"]: profile for profile in entries["recordings"]}
+    if (
+        not profiles
+        or len(profiles) != len(entries["recordings"])
+        or set(profiles)
+        != {key for key, value in layouts.items() if not value.get("layout_only")}
+    ):
+        raise ValueError("The layout and recording qualification IDs disagree")
+    files = {}
+    names = set()
+    for key, layout in layouts.items():
+        chapters = layout["chapters"]
+        if (
+            not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", key)
+            or not 1 <= len(chapters) <= 4096
+        ):
+            raise ValueError(f"Invalid recording layout {key}")
+        if key in profiles and (len(chapters) != 1 or len(chapters[0]) != 1):
+            raise ValueError(
+                f"{key} has single-original references for a multi-file layout"
+            )
+        for chapter in chapters:
+            if not 1 <= len(chapter) <= 2:
+                raise ValueError(f"Invalid number of simultaneous inputs for {key}")
+            for original in chapter:
+                name = original["name"]
+                if (
+                    not re.fullmatch(r"[a-zA-Z0-9_-]+[.][iI][nN][sS][vV]", name)
+                    or name.lower() in names
+                ):
+                    raise ValueError(f"Invalid or reused original filename for {key}")
+                names.add(name.lower())
+                path = (RECORDINGS / name).relative_to(ROOT).as_posix()
+                files[path] = key
+    return files, profiles
+
+
 def main():
     entries = json.loads((FIXTURES / "recordings.json").read_text(encoding="utf-8"))
-    names = [entry["id"] for entry in entries["recordings"]]
-    if (
-        not names
-        or len(set(names)) != len(names)
-        or any(not re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", name) for name in names)
-    ):
-        raise ValueError("The recording catalog must contain unique camera fixture IDs")
-    files = [
-        (RECORDINGS / f"insta360-{name}.insv").relative_to(ROOT).as_posix()
-        for name in names
-    ]
+    files, profiles = catalog_files(entries)
     tracked = subprocess.check_output(
         [
             "git",
@@ -68,18 +98,22 @@ def main():
         cwd=ROOT,
         check=True,
     )
-    for name, path in zip(names, files):
+    for path, name in files.items():
         expected, size = pointers[path]["oid"], pointers[path]["size"]
         recording = ROOT / path
+        if recording.is_symlink() or not recording.is_file():
+            raise ValueError(f"{path} must be a regular file")
+        if name in profiles and profiles[name]["size"] != size:
+            raise ValueError(f"{path} size differs from its catalog observations")
         digest = hashlib.sha256()
         with recording.open("rb") as source:
             for chunk in iter(lambda: source.read(1024 * 1024), b""):
                 digest.update(chunk)
         if recording.stat().st_size != size or digest.hexdigest() != expected:
             raise ValueError(f"{path} does not match its committed Git LFS pointer")
-        verified[f"INSTA360_RS_{name.upper().replace('-', '_')}_SAMPLE"] = str(
-            recording
-        )
+        if name in profiles:
+            variable = f"INSTA360_RS_{name.upper().replace('-', '_')}_SAMPLE"
+            verified[variable] = str(recording)
         print(f"Verified {path} ({size} bytes)")
     if destination := os.environ.get("GITHUB_ENV"):
         with open(destination, "a", encoding="utf-8") as env:

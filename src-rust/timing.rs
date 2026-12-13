@@ -193,7 +193,6 @@ impl ExposureTimeline {
     }
 }
 
-#[cfg(feature = "media")]
 pub(crate) fn gyro_adjustment_micros(metadata: &crate::container::InsvMetadata) -> Result<f64> {
     let value = match metadata.has_gyro_timestamp_adjust {
         Some(true) => metadata.gyro_timestamp_adjust_ms.ok_or_else(|| {

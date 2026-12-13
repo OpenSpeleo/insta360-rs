@@ -10,7 +10,7 @@ use crate::{
     EquirectangularProjection, ExportResult, FrameSelection, Housing, ImageExportOptions, InputSet,
     LensAccessory, MediaAcceleration, MountingAccessory, ProcessingBackend,
     RollingShutterCorrection, SeamMode, Stabilization, StitchConfig, UnderwaterColorMode,
-    UnderwaterColorOptions, VideoExportOptions,
+    UnderwaterColorOptions, VideoBitDepth, VideoExportOptions,
 };
 
 use super::{ExportEvent, ExportJob, Exporter, MediaCapabilities};
@@ -68,6 +68,9 @@ enum Command {
         /// HEVC quality from 1 (lowest) to 100 (highest).
         #[arg(long, default_value_t = 90)]
         quality: u8,
+        /// Preserve source depth when possible or require a specific depth.
+        #[arg(long, value_enum, default_value_t = VideoBitDepth::Auto)]
+        bit_depth: VideoBitDepth,
         /// Source-relative interval start in seconds. Defaults to zero.
         #[arg(long)]
         start: Option<f64>,
@@ -119,6 +122,12 @@ struct StitchArguments {
     /// Convert identified I-Log to Rec.709 automatically, preserve it, or request conversion explicitly.
     #[arg(long, value_enum, default_value_t = CliColorConversion::Auto)]
     color_conversion: CliColorConversion,
+    /// Enhance panorama colors using the bundled ColorPlus model.
+    #[arg(long)]
+    color_plus: bool,
+    /// Reduce flicker across consecutive video frames. Independent stills have no history.
+    #[arg(long)]
+    deflicker: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
@@ -211,6 +220,8 @@ impl StitchArguments {
                 CliStitchingOptimization::OpticalFlow => SeamMode::OpticalFlow,
                 CliStitchingOptimization::Ai => SeamMode::Ai,
             },
+            color_plus: self.color_plus,
+            deflicker: self.deflicker,
             color_conversion: match self.color_conversion {
                 CliColorConversion::Auto => ColorConversion::Auto,
                 CliColorConversion::Preserve => ColorConversion::Preserve,
@@ -311,6 +322,7 @@ pub fn run() -> crate::Result<()> {
             output,
             width,
             quality,
+            bit_depth,
             start,
             duration,
             audio,
@@ -320,6 +332,7 @@ pub fn run() -> crate::Result<()> {
             let exporter = Exporter::new(InputSet::new(input)?, stitch.config())?;
             let options = VideoExportOptions {
                 quality,
+                bit_depth,
                 audio: match audio {
                     CliAudioPolicy::Copy => AudioPolicy::Copy,
                     CliAudioPolicy::Drop => AudioPolicy::Drop,
@@ -337,6 +350,14 @@ pub fn run() -> crate::Result<()> {
                 duration: duration.map(seconds_to_duration).transpose()?,
             };
             let result = wait_for_export(exporter.export_video(output, options))?;
+            if let Some(depth) = result.video_bit_depth {
+                let bits = match depth {
+                    VideoBitDepth::Ten => 10,
+                    VideoBitDepth::Eight => 8,
+                    _ => unreachable!("completed video has a concrete bit depth"),
+                };
+                println!("Video bit depth: {bits}");
+            }
             println!("wrote {}", result.outputs[0].display());
             print_backend_report(&result.backend);
             print_performance(&result);
@@ -486,6 +507,8 @@ mod tests {
             "3840",
             "--quality",
             "85",
+            "--bit-depth",
+            "10",
             "--start",
             "12.5",
             "--duration",
@@ -508,6 +531,7 @@ mod tests {
             output,
             width,
             quality,
+            bit_depth,
             start,
             duration,
             audio,
@@ -521,6 +545,7 @@ mod tests {
         assert_eq!(output, PathBuf::from("stitched.mp4"));
         assert_eq!(width, Some(3_840));
         assert_eq!(quality, 85);
+        assert_eq!(bit_depth, VideoBitDepth::Ten);
         assert_eq!(start, Some(12.5));
         assert_eq!(duration, Some(60.0));
         assert!(matches!(audio, CliAudioPolicy::Drop));
@@ -566,6 +591,25 @@ mod tests {
                 "unknown",
             ])
             .is_err());
+        }
+    }
+
+    #[test]
+    fn panorama_enhancements_are_opt_in() {
+        for command in ["export-frames", "export-video"] {
+            for enabled in [false, true] {
+                let mut args = vec!["insta360-rs", command, "source.insv", "output"];
+                if enabled {
+                    args.extend(["--color-plus", "--deflicker"]);
+                }
+                let config = match Arguments::try_parse_from(args).unwrap().command {
+                    Command::ExportFrames { stitch, .. } | Command::ExportVideo { stitch, .. } => {
+                        stitch.config()
+                    }
+                    _ => panic!("expected export command"),
+                };
+                assert_eq!((config.color_plus, config.deflicker), (enabled, enabled));
+            }
         }
     }
 

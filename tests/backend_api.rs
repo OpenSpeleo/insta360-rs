@@ -43,6 +43,8 @@ fn backend_reports_distinguish_request_selection_and_fallback() {
 #[test]
 fn export_result_requires_actual_backend_report() {
     let result = ExportResult {
+        warnings: Vec::new(),
+        video_bit_depth: None,
         optics: None,
         outputs: Vec::new(),
         frames_written: 0,
@@ -86,5 +88,29 @@ fn media_gpu_capabilities_are_internally_consistent() {
     if !capabilities.gpu_compiled {
         assert!(!capabilities.gpu_available);
         assert!(capabilities.gpu_unavailable_reason.is_some());
+    }
+}
+
+#[test]
+fn legacy_video_options_preserve_native_depth_automatically() {
+    use insta360_rs::{VideoBitDepth, VideoExportOptions};
+    let options: VideoExportOptions =
+        serde_json::from_str(r#"{"quality":90,"audio":"Copy"}"#).unwrap();
+    assert_eq!(options, VideoExportOptions::default());
+    assert_eq!(options.bit_depth, VideoBitDepth::Auto);
+    for depth in [
+        VideoBitDepth::Auto,
+        VideoBitDepth::Eight,
+        VideoBitDepth::Ten,
+    ] {
+        let explicit = VideoExportOptions {
+            bit_depth: depth,
+            ..options.clone()
+        };
+        let encoded = serde_json::to_string(&explicit).unwrap();
+        assert_eq!(
+            serde_json::from_str::<VideoExportOptions>(&encoded).unwrap(),
+            explicit
+        );
     }
 }

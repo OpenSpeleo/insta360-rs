@@ -19,6 +19,7 @@ ENUM_MEMBERS = {
     "ImageFormat": "PNG JPEG",
     "AudioPolicy": "COPY DROP",
     "MediaAcceleration": "AUTO SOFTWARE HARDWARE",
+    "VideoBitDepth": "AUTO EIGHT TEN",
     "ExportPhase": "PROBING DECODING STITCHING ENCODING FINALIZING UNKNOWN",
 }
 
@@ -145,6 +146,17 @@ class ConfigTests(unittest.TestCase):
                         api.StitchConfig(**{field: value})
                     with self.assertRaises(TypeError):
                         setattr(api.StitchConfig(), field, value)
+
+    def test_continuous_enhancements_are_explicit(self):
+        for factory in (api.StitchConfig, api.StitchConfig.underwater_photogrammetry):
+            default = factory()
+            self.assertFalse(default.color_plus)
+            self.assertFalse(default.deflicker)
+            enhanced = factory(color_plus=True, deflicker=True)
+            self.assertTrue(enhanced.color_plus)
+            self.assertTrue(enhanced.deflicker)
+            enhanced.deflicker = False
+            self.assertFalse(enhanced.deflicker)
 
     def test_configuration_is_keyword_only(self):
         with self.assertRaises(TypeError):

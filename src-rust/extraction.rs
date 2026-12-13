@@ -240,6 +240,7 @@ fn extract_impl(
     let mut warnings = Vec::new();
     let mut stream_count = 0;
     let mut record_count = 0;
+    let mut metadata_budget = container::MetadataBudget::default();
 
     let mut archive = sequence
         .map(|_| archive::SequenceArchive::new(&staging.path))
@@ -262,8 +263,12 @@ fn extract_impl(
             fs::create_dir_all(&destination).map_err(|error| io_error(&destination, error))?;
 
             progress.phase(ExtractionPhase::Container, index)?;
-            let mut container =
-                container::extract_container_controlled(&source, &destination, &mut progress)?;
+            let mut container = container::extract_container_controlled(
+                &source,
+                &destination,
+                &mut progress,
+                &mut metadata_budget,
+            )?;
             progress.phase(ExtractionPhase::Streams, index)?;
             let mut media = streams::extract_streams_controlled(
                 &source,

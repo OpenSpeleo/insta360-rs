@@ -1,13 +1,15 @@
 //! Verified camera chapters, kept separate from simultaneous lens-file pairs.
 
-use std::collections::BTreeSet;
-use std::fs::{self, File};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::container::{FileSplitType, InsvInspection, RecordingGroup};
+use crate::container::{
+    CompanionMetadata, FileSplitType, InsvInspection, PanoRecordType, RecordingGroup, StreamType,
+};
 use crate::error::io_error;
-use crate::{Error, InputSet, InsvReader, Result};
+use crate::{Error, InputSet, Result};
 
 const MAX_CHAPTERS: usize = 4096;
 
@@ -37,13 +39,16 @@ pub struct RecordingSequence {
 impl RecordingSequence {
     /// Opens precisely one chapter, even when other recording parts are missing.
     pub fn single(inputs: InputSet) -> Result<Self> {
-        let chapter = inspect_chapter(inputs)?;
-        Ok(Self {
+        Ok(Self::one_chapter(inspect_chapter(inputs)?))
+    }
+
+    fn one_chapter(chapter: RecordingChapter) -> Self {
+        Self {
             duration: chapter.duration,
             chapters: vec![chapter],
             complete: true,
             warnings: Vec::new(),
-        })
+        }
     }
 
     /// Validates and orders explicitly provided camera chapters by raw group index.
@@ -56,82 +61,118 @@ impl RecordingSequence {
             .into_iter()
             .map(inspect_chapter)
             .collect::<Result<Vec<_>>>()?;
-        for chapter in &chapters {
-            validate_sequence_metadata(&chapter.inspection)?;
-        }
-        if chapters.len() == 1
-            && chapters[0].inspection.metadata.file_split_type != Some(FileSplitType::Split)
-        {
-            let duration = chapters[0].duration;
-            return Ok(Self {
-                chapters,
-                duration,
-                complete: true,
-                warnings: Vec::new(),
-            });
-        }
         Self::from_chapters(chapters)
     }
 
     /// Finds temporal siblings only when the selected file explicitly declares splitting.
     /// Invalid/unrelated neighbors never change the selected file's association.
     pub fn discover(path: impl AsRef<Path>) -> Result<Self> {
-        let selected = inspect_chapter(InputSet::discover(path.as_ref())?)?;
-        validate_sequence_metadata(&selected.inspection)?;
-        if selected.inspection.metadata.file_split_type != Some(FileSplitType::Split) {
-            return Self::single(selected.inputs);
+        let path = path.as_ref();
+        let inputs = InputSet::discover(path)?;
+        Self::discover_selected(vec![(path.to_owned(), inputs)])?
+            .pop()
+            .map(|(_, recording)| recording)
+            .ok_or_else(|| invalid("missing selected recording"))
+    }
+
+    /// Opens a picker selection in first-selected order. Each result retains
+    /// its original canonical selection path, even a rear lens or later chapter.
+    /// Only explicit selection can establish a renamed pair. When discovery is
+    /// disabled, each selected chapter is returned as its own complete scope.
+    pub fn from_selection(paths: &[PathBuf], discover: bool) -> Result<Vec<(PathBuf, Self)>> {
+        if paths.is_empty() || paths.len() > MAX_CHAPTERS * 2 {
+            return Err(invalid("select between 1 and 8192 INSV files"));
         }
-        let identity = chapter_group(&selected)?.clone();
-        let parent = path
-            .as_ref()
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("."));
-        let entries = fs::read_dir(parent).map_err(|error| io_error(parent, error))?;
-        let mut chapters = vec![selected];
-        let mut seen = BTreeSet::new();
-        seen.insert(canonical_paths(&chapters[0].inputs)?);
-        let mut inspected = 0;
-        for entry in entries {
-            let entry = entry.map_err(|error| io_error(parent, error))?;
-            let candidate = entry.path();
-            if !candidate
-                .extension()
-                .is_some_and(|value| value.eq_ignore_ascii_case("insv"))
-                || !candidate.is_file()
-            {
-                continue;
-            }
-            inspected += 1;
-            if inspected > MAX_CHAPTERS * 2 {
-                return Err(invalid(
-                    "directory contains too many INSV candidates; select chapters explicitly",
-                ));
-            }
-            let Ok(inputs) = InputSet::discover(&candidate) else {
-                continue;
-            };
-            if !seen.insert(canonical_paths(&inputs)?) {
-                continue;
-            }
-            let Ok(chapter) = inspect_chapter(inputs) else {
-                continue;
-            };
-            if chapter.inspection.metadata.file_split_type == Some(FileSplitType::Split)
-                && chapter
-                    .inspection
-                    .metadata
-                    .recording_group
-                    .as_ref()
-                    .is_some_and(|group| {
-                        group.identity == identity.identity
-                            && group.capture_type == identity.capture_type
-                    })
-            {
-                chapters.push(chapter);
+        let paths = paths
+            .iter()
+            .map(|path| canonical(path))
+            .collect::<Result<Vec<_>>>()?;
+        let mut pairs = BTreeMap::new();
+        if paths.len() > 1 {
+            for pair in InputSet::selected_pairs(&paths)? {
+                for path in pair.paths() {
+                    pairs.insert(path.clone(), pair.clone());
+                }
             }
         }
-        Self::from_chapters(chapters)
+        let mut selected = Vec::new();
+        let mut claimed = BTreeSet::new();
+        for path in paths {
+            if claimed.contains(&path) {
+                continue;
+            }
+            let inputs = match pairs.remove(&path) {
+                Some(pair) => pair,
+                None => InputSet::discover(&path)?,
+            };
+            for member in canonical_paths(&inputs)? {
+                if !claimed.insert(member) {
+                    return Err(invalid("ambiguous simultaneous lens selection"));
+                }
+            }
+            selected.push((path, inputs));
+        }
+        if discover {
+            Self::discover_selected(selected)
+        } else {
+            selected
+                .into_iter()
+                .map(|(path, inputs)| Ok((path, Self::single(inputs)?)))
+                .collect()
+        }
+    }
+
+    fn discover_selected(selected: Vec<(PathBuf, InputSet)>) -> Result<Vec<(PathBuf, Self)>> {
+        let mut recordings = Vec::<(PathBuf, Vec<RecordingChapter>)>::new();
+        let mut groups = BTreeMap::new();
+        let mut directories = BTreeMap::<PathBuf, BTreeSet<usize>>::new();
+        let mut claimed = BTreeSet::new();
+        // Claim both eyes of every selected chapter before any directory scan.
+        for (path, inputs) in selected {
+            let members = canonical_paths(&inputs)?;
+            let chapter = inspect_chapter(inputs)?;
+            validate_selection(&chapter)?;
+            let index = if chapter.inspection.metadata.file_split_type == Some(FileSplitType::Split)
+            {
+                let group = chapter_group(&chapter)?;
+                let key = (group.identity.clone(), group.capture_type);
+                let index = *groups.entry(key).or_insert(recordings.len());
+                for member in chapter.inputs.paths() {
+                    let directory = member
+                        .parent()
+                        .filter(|parent| !parent.as_os_str().is_empty())
+                        .unwrap_or_else(|| Path::new("."));
+                    directories
+                        .entry(directory.to_owned())
+                        .or_default()
+                        .insert(index);
+                }
+                index
+            } else {
+                recordings.len()
+            };
+            claimed.extend(members);
+            if index == recordings.len() {
+                recordings.push((path, vec![chapter]));
+            } else {
+                recordings[index].1.push(chapter);
+            }
+        }
+        for (directory, eligible) in directories {
+            discover_neighbors(&directory, &mut claimed, |chapter| {
+                let Ok(group) = chapter_group(&chapter) else {
+                    return;
+                };
+                let key = (group.identity.clone(), group.capture_type);
+                if let Some(&index) = groups.get(&key).filter(|&index| eligible.contains(index)) {
+                    recordings[index].1.push(chapter);
+                }
+            })?;
+        }
+        recordings
+            .into_iter()
+            .map(|(anchor, chapters)| Ok((anchor, Self::from_chapters(chapters)?)))
+            .collect()
     }
 
     /// Returns original paths in chapter order, primary lens first.
@@ -258,9 +299,17 @@ impl RecordingSequence {
         if chapters.is_empty() || chapters.len() > MAX_CHAPTERS {
             return Err(invalid("invalid recording chapter count"));
         }
+        for chapter in &chapters {
+            validate_selection(chapter)?;
+        }
+        if chapters.len() == 1
+            && chapters[0].inspection.metadata.file_split_type != Some(FileSplitType::Split)
+        {
+            return Ok(Self::one_chapter(chapters.remove(0)));
+        }
         let identity = chapter_group(&chapters[0])?.clone();
         let mut known_total = (identity.total != 0).then_some(identity.total);
-        let first_inspection = chapters[0].inspection.clone();
+        let first_inspection = &chapters[0].inspection;
         for chapter in &chapters {
             let group = chapter_group(chapter)?;
             if group.identity != identity.identity || group.capture_type != identity.capture_type {
@@ -274,7 +323,7 @@ impl RecordingSequence {
                 }
                 known_total = Some(group.total);
             }
-            validate_compatibility(&first_inspection, &chapter.inspection)?;
+            validate_compatibility(first_inspection, &chapter.inspection)?;
         }
         chapters.sort_by_key(|chapter| chapter.group_index);
         for pair in chapters.windows(2) {
@@ -322,8 +371,60 @@ fn chapter_group(chapter: &RecordingChapter) -> Result<&RecordingGroup> {
         .ok_or_else(|| invalid("split recording is missing its group identity"))
 }
 
-fn validate_sequence_metadata(inspection: &InsvInspection) -> Result<()> {
-    if inspection.metadata.sequence_metadata_invalid {
+fn discover_neighbors(
+    directory: &Path,
+    claimed: &mut BTreeSet<PathBuf>,
+    mut accept: impl FnMut(RecordingChapter),
+) -> Result<()> {
+    let entries = fs::read_dir(directory).map_err(|error| io_error(directory, error))?;
+    let mut inspected = 0;
+    for entry in entries {
+        let candidate = entry.map_err(|error| io_error(directory, error))?.path();
+        if !candidate
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("insv"))
+            || !candidate.is_file()
+        {
+            continue;
+        }
+        inspected += 1;
+        if inspected > MAX_CHAPTERS * 2 {
+            return Err(invalid(
+                "directory contains too many INSV candidates; select chapters explicitly",
+            ));
+        }
+        if claimed.contains(&candidate) {
+            continue;
+        }
+        let Ok(inputs) = InputSet::discover(&candidate) else {
+            continue;
+        };
+        let members = canonical_paths(&inputs)?;
+        if members.iter().any(|path| claimed.contains(path)) {
+            continue;
+        }
+        claimed.extend(members);
+        if let Ok(chapter) = inspect_chapter(inputs) {
+            if validate_selection(&chapter).is_ok() {
+                accept(chapter);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_selection(chapter: &RecordingChapter) -> Result<()> {
+    let inspection = &chapter.inspection;
+    if chapter.inputs.paths().len() == 1
+        && (inspection.metadata.pano_record_type == Some(PanoRecordType::SplitFile)
+            || inspection.metadata.stream_type == Some(StreamType::DualStreamFiles))
+    {
+        return Err(invalid(
+            "a split-file panorama requires both original lens files",
+        ));
+    }
+    inspection.metadata.validate_lens_streams()?;
+    if inspection.metadata.sequence_metadata_invalid || inspection.metadata.ambiguous_metadata {
         Err(invalid(
             "recording has malformed or conflicting sequence metadata; select a single chapter explicitly",
         ))
@@ -332,60 +433,80 @@ fn validate_sequence_metadata(inspection: &InsvInspection) -> Result<()> {
     }
 }
 
+fn canonical(path: &Path) -> Result<PathBuf> {
+    fs::canonicalize(path).map_err(|error| io_error(path, error))
+}
+
 fn canonical_paths(inputs: &InputSet) -> Result<Vec<PathBuf>> {
-    inputs
-        .paths()
-        .iter()
-        .map(|path| fs::canonicalize(path).map_err(|error| io_error(path, error)))
-        .collect()
+    inputs.paths().iter().map(|path| canonical(path)).collect()
+}
+
+pub(crate) fn validate_companion(
+    inspection: &InsvInspection,
+    secondary: &InsvInspection,
+) -> Result<CompanionMetadata> {
+    if inspection.metadata.sequence_metadata_invalid
+        || secondary.metadata.sequence_metadata_invalid
+        || inspection.metadata.ambiguous_metadata
+        || secondary.metadata.ambiguous_metadata
+        || inspection.metadata.recording_group != secondary.metadata.recording_group
+        || inspection.metadata.file_split_type != secondary.metadata.file_split_type
+        || inspection.metadata.serial != secondary.metadata.serial
+        || inspection.metadata.camera_name != secondary.metadata.camera_name
+    {
+        return Err(invalid(
+            "simultaneous lens files disagree about recording identity",
+        ));
+    }
+    if inspection.duration != secondary.duration
+        || inspection.fps != secondary.fps
+        || !inspection
+            .video_tracks
+            .iter()
+            .map(|track| (track.width, track.height))
+            .eq(secondary
+                .video_tracks
+                .iter()
+                .map(|track| (track.width, track.height)))
+        || inspection.metadata.crop_window != secondary.metadata.crop_window
+        || inspection.metadata.file_rotation != secondary.metadata.file_rotation
+        || inspection.metadata.stream_type != secondary.metadata.stream_type
+        || inspection.metadata.pano_record_type != secondary.metadata.pano_record_type
+        || inspection.metadata.gamma_mode != secondary.metadata.gamma_mode
+    {
+        return Err(invalid(
+            "simultaneous lens files disagree about video timing, geometry, or color",
+        ));
+    }
+    let a = &inspection.metadata;
+    let b = &secondary.metadata;
+    let mut companion = CompanionMetadata::from(secondary);
+    companion.conflicting_streams = a
+        .first_frame_timestamp
+        .zip(b.first_frame_timestamp)
+        .is_some_and(|(first, second)| match (a.is_raw_gyro, b.is_raw_gyro) {
+            (Some(true), Some(false)) => i128::from(first) != i128::from(second) * 1000,
+            (Some(false), Some(true)) => i128::from(first) * 1000 != i128::from(second),
+            _ => first != second,
+        })
+        || a.codec_type
+            .zip(b.codec_type)
+            .is_some_and(|(first, second)| first != second)
+        || inspection
+            .video_tracks
+            .iter()
+            .zip(&secondary.video_tracks)
+            .any(|(first, second)| first.codec != second.codec);
+    // Field 145 preserves opaque descriptors, including per-lens data. Only
+    // the actual factory offsets participate in calibrated projection.
+    companion.conflicting_offsets = !b.offsets.is_empty() && a.offsets != b.offsets;
+    Ok(companion)
 }
 
 fn inspect_chapter(inputs: InputSet) -> Result<RecordingChapter> {
-    let mut inspections = Vec::new();
-    for path in inputs.paths() {
-        let file = File::open(path).map_err(|error| io_error(path, error))?;
-        inspections.push(InsvReader::new(file)?.inspect()?);
-    }
+    let mut inspections = inputs.inspect()?;
     let audio_track_count = inspections.iter().map(|item| item.audio_track_count).sum();
-    let mut inspection = inspections.remove(0);
-    for secondary in inspections {
-        if inspection.metadata.recording_group != secondary.metadata.recording_group
-            || inspection.metadata.file_split_type != secondary.metadata.file_split_type
-            || inspection.metadata.serial != secondary.metadata.serial
-            || inspection.metadata.camera_name != secondary.metadata.camera_name
-        {
-            return Err(invalid(
-                "simultaneous lens files disagree about recording identity",
-            ));
-        }
-        if inspection.duration != secondary.duration
-            || inspection.fps != secondary.fps
-            || !inspection
-                .video_tracks
-                .iter()
-                .map(|track| (track.width, track.height))
-                .eq(secondary
-                    .video_tracks
-                    .iter()
-                    .map(|track| (track.width, track.height)))
-            || inspection.metadata.crop_window != secondary.metadata.crop_window
-            || inspection.metadata.file_rotation != secondary.metadata.file_rotation
-            || inspection.metadata.stream_type != secondary.metadata.stream_type
-            || inspection.metadata.pano_record_type != secondary.metadata.pano_record_type
-            || inspection.metadata.gamma_mode != secondary.metadata.gamma_mode
-            || (!secondary.metadata.offsets.is_empty()
-                && inspection.metadata.offsets != secondary.metadata.offsets)
-            || (!secondary.metadata.profiles.is_empty()
-                && inspection.metadata.profiles != secondary.metadata.profiles)
-        {
-            return Err(invalid(
-                "simultaneous lens files disagree about video timing, geometry, calibration, or color",
-            ));
-        }
-        // Defer processing-specific restrictions to the operation that needs
-        // them. Unmodified extraction does not require a renderable pair.
-        inspection.metadata.companion = Some((&secondary).into());
-    }
+    let inspection = inspections.remove(0);
     let duration = inspection
         .duration
         .filter(|duration| !duration.is_zero())

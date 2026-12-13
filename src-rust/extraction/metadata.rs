@@ -92,9 +92,23 @@ impl SequenceMetadata {
         progress.check()?;
         let duration = chapter.duration;
         let timeline_start = chapter.timeline_start;
-        let mut parsed = serde_json::to_value(metadata)
-            .map_err(|error| Error::Media(format!("serializing recording metadata: {error}")))?;
-        parsed["capture_details"] = json!(metadata.capture_details());
+        let records = container["records"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or_default();
+        // Do not re-expand an oversized binary payload into the recording view.
+        let parsed = if records
+            .iter()
+            .any(|record| record["metadata_expansion_limited"] == true)
+        {
+            json!({"metadata_expansion_limited":true})
+        } else {
+            let mut parsed = serde_json::to_value(metadata).map_err(|error| {
+                Error::Media(format!("serializing recording metadata: {error}"))
+            })?;
+            parsed["capture_details"] = json!(metadata.capture_details());
+            parsed
+        };
         if let Some(fields) = parsed.as_object() {
             match &mut self.common {
                 Some(common) => common.retain(|key, value| fields.get(key) == Some(value)),
@@ -102,8 +116,6 @@ impl SequenceMetadata {
             }
         }
         let mut decoded = Vec::new();
-        let empty = Vec::new();
-        let records = container["records"].as_array().unwrap_or(&empty);
         let realtime_clock = chapter.inspection.supports_realtime_clock()
             && metadata.supports_realtime_clock()
             && !records
@@ -219,28 +231,25 @@ impl SequenceMetadata {
         let mapping = realtime_clock
             && metadata.first_frame_timestamp.is_some()
             && metadata.video_pts_map_type == Some(VideoPtsMapType::DecoderWithFirstFrameTimestamp);
-        let adjustment = metadata.gyro_timestamp_adjust_ms.unwrap_or(0.0) * 1_000_000.0;
         let adjustment = if id != 3 {
             Some(0_i128)
-        } else if exposure_clock.is_some() {
+        } else {
             gyro_adjustment_micros(metadata)
                 .ok()
                 .map(|micros| (micros * 1_000.0).round() as i128)
-        } else if adjustment.is_finite()
-            && adjustment >= i64::MIN as f64
-            && adjustment < i64::MAX as f64
-        {
-            Some(adjustment.round() as i128)
-        } else {
-            None
         };
         let mapping = mapping && adjustment.is_some();
         if !mapping && (exposure_clock.is_none() || adjustment.is_none()) {
             self.warnings.push(format!("Chapter {chapter_index} input {input_index} record {record_index}: video-clock mapping is unavailable or unsupported; unified telemetry retains camera timestamps with null timeline_timestamp_ns."));
         }
-        let mut normalized = metadata.clone();
-        normalized.gyro_timestamp_adjust_ms = Some(0.0);
-        normalized.video_pts_map_type = Some(VideoPtsMapType::DecoderWithFirstFrameTimestamp);
+        // Decode each raw row at its own camera timestamp. This step is
+        // independent of whether the recording has a video-clock mapper.
+        let mut normalized = InsvMetadata {
+            is_raw_gyro: Some(raw),
+            imu_range: metadata.imu_range,
+            video_pts_map_type: Some(VideoPtsMapType::DecoderWithFirstFrameTimestamp),
+            ..Default::default()
+        };
         let mut reader = BufReader::new(File::open(path).map_err(|error| io_error(path, error))?);
         let mut sample = [0_u8; 56];
         let mut decode_warning = false;

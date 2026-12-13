@@ -92,10 +92,13 @@ impl OpticalProfile {
     // still part of the user's effective selection. ProtectionCaseOffset
     // (0xd9634c) shares each guard's geometry between its A and S options.
     pub(crate) const fn accepts_accessory_lens(self, lens_id: u32) -> bool {
-        let guard = matches!(self, Self::ProtectorA | Self::ProtectorS);
+        let guard = matches!(
+            self,
+            Self::ProtectorA | Self::ProtectorS | Self::ProtectorAS
+        );
         match lens_id {
             115 | 197 => guard || self.is_nd(),
-            140 | 141 => guard || matches!(self, Self::ProtectorAS),
+            140 | 141 => guard,
             156 | 196 => self.is_nd(),
             _ => false,
         }
@@ -177,13 +180,81 @@ impl OpticalProfile {
     }
 }
 
-/// Which metadata supplied the detected optical selection.
+/// A camera's explicit shell selection takes priority over a detector result.
+/// Studio EnableCoolingShellDefault (arm64 0xd1070c) consults detection only
+/// in mode 1. Missing and unknown modes cannot activate a stale result.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum CoolingShell {
+    Unspecified,
+    Explicit(bool),
+    Automatic(bool),
+    Conflict,
+}
+
+impl CoolingShell {
+    pub(crate) fn from_metadata(metadata: &crate::container::InsvMetadata) -> Self {
+        use crate::container::UnknownMetadataValue;
+        let code = |tag| {
+            let mut values = metadata
+                .unknown_fields
+                .iter()
+                .filter_map(|field| match field.value {
+                    UnknownMetadataValue::Varint(value) if field.number == tag => Some(value),
+                    _ => None,
+                });
+            let first = values.next();
+            if values.any(|value| Some(value) != first) {
+                return Err(());
+            }
+            Ok(first)
+        };
+        match code(105) {
+            Ok(Some(2)) => Self::Explicit(true),
+            Ok(Some(3)) => Self::Explicit(false),
+            Ok(Some(1)) => match code(106) {
+                Ok(Some(1)) => Self::Automatic(true),
+                Ok(Some(2)) => Self::Automatic(false),
+                Ok(_) => Self::Unspecified,
+                Err(()) => Self::Conflict,
+            },
+            Ok(_) => Self::Unspecified,
+            Err(()) => Self::Conflict,
+        }
+    }
+
+    pub(crate) fn resolve(metadata: &crate::container::InsvMetadata) -> crate::Result<bool> {
+        use CoolingShell::*;
+        let other = metadata
+            .companion
+            .as_ref()
+            .map_or(Unspecified, |m| m.cooling_shell);
+        match (Self::from_metadata(metadata), other) {
+            (Conflict, _)
+            | (_, Conflict)
+            | (Explicit(true), Explicit(false))
+            | (Explicit(false), Explicit(true))
+            | (Automatic(true), Automatic(false))
+            | (Automatic(false), Automatic(true)) => Err(crate::Error::MissingCalibration(
+                "conflicting cooling shell declarations".into(),
+            )),
+            (Explicit(value), _)
+            | (_, Explicit(value))
+            | (Automatic(value), _)
+            | (_, Automatic(value)) => Ok(value),
+            (Unspecified, Unspecified) => Ok(false),
+        }
+    }
+}
+
+/// Which evidence supplied the detected optical selection.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum OpticalEvidence {
     /// Firmware-recorded accessory/environment state, including stored guard results.
     RecordedState,
     /// The unambiguous lens ID in the selected offset.
     EncodedLens,
+    /// Multi-frame agreement in the calibrated overlap of both lenses.
+    ImageAlignment,
 }
 
 /// Optical choices retained for inspection and reproducible rendering.
@@ -195,6 +266,16 @@ pub struct OpticalResolution {
     pub evidence: OpticalEvidence,
     /// Whether the metadata sensor window changed the source coordinate mapping.
     pub sensor_crop_applied: bool,
+    /// Cooling shell selected by the recording or its automatic detection.
+    #[serde(default)]
+    pub cooling_shell: bool,
+    /// Bullet-time capture has a distinct source contour on X6.
+    #[serde(default)]
+    pub bullet_time: bool,
+    /// Image alignment identified a protector, without identifying its material.
+    /// The effective A/S profile is the average curve unless explicitly overridden.
+    #[serde(default)]
+    pub guard_material_unknown: bool,
     pub source_lens_id: u32,
     pub target_lens_id: u32,
 }

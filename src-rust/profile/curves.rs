@@ -1,5 +1,5 @@
 //! Vendor physical curves used for accessory conversion, not per-unit calibration.
-use super::{android_binary_provenance, binary_provenance, studio_provenance, ProfileProvenance};
+use super::{studio_provenance, ProfileProvenance};
 
 /// Generic angle-in-degrees to physical-radius polynomial from the SDK.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -9,455 +9,752 @@ pub struct PhysicalCurve {
     pub provenance: ProfileProvenance,
 }
 
+// Studio worker arm64 ins::Lens::getCoeff jump table at 0x43c9124.
+// Keep only its dedicated branches. A default identity polynomial would
+// incorrectly imply calibration for an unknown lens.
+macro_rules! curve {
+    ($id:literal, $entry:literal, $coefficients:expr) => {
+        PhysicalCurve {
+            lens_id: $id,
+            coefficients: $coefficients,
+            provenance: studio_provenance(concat!(
+                "ins::Lens::getCoeff arm64 ",
+                stringify!($entry)
+            )),
+        }
+    };
+}
+
 const CURVES: &[PhysicalCurve] = &[
-    PhysicalCurve {
-        lens_id: 131,
-        coefficients: [
+    curve!(
+        1,
+        0x4171e8,
+        [-0.0004, 0.0192, -7.897e-06, -1.045e-07, -2.494e-09]
+    ),
+    curve!(
+        2,
+        0x4171e8,
+        [-0.0004, 0.0192, -7.897e-06, -1.045e-07, -2.494e-09]
+    ),
+    curve!(
+        3,
+        0x417be0,
+        [0.0, 0.033707, 0.00010995, -3.4202e-06, 9.3345e-09]
+    ),
+    curve!(
+        4,
+        0x417c0c,
+        [0.0007, 0.0183, 8.474e-06, -5.955e-07, 1.014e-09]
+    ),
+    curve!(
+        6,
+        0x417c54,
+        [-0.0008, 0.018, -1.252e-05, -6.696e-08, -1.437e-09]
+    ),
+    curve!(
+        8,
+        0x4173a0,
+        [-0.0025, 0.0169, -3.679e-05, 6.7575e-07, -4.1093e-09]
+    ),
+    curve!(
+        9,
+        0x417c80,
+        [0.0026, 0.0171, 1.219e-05, -2.7019e-07, -9.5596e-10]
+    ),
+    curve!(
+        10,
+        0x4173cc,
+        [0.0, 0.0166, -1.1297e-05, 1.3325e-07, -2.015e-09]
+    ),
+    curve!(
+        11,
+        0x417cac,
+        [0.0, 0.0169, -1.8189e-05, 2.4828e-07, -2.6403e-09]
+    ),
+    curve!(
+        12,
+        0x417214,
+        [-0.001, 0.0331, -1.6306e-05, 1.3047e-07, -3.2436e-09]
+    ),
+    curve!(
+        13,
+        0x4171bc,
+        [-0.0028074, 0.024317, -5.045e-05, 1.1095e-06, -8.8568e-09]
+    ),
+    curve!(
+        14,
+        0x4173f8,
+        [-0.00087373, 0.015051, -1.3445e-05, 2.2256e-07, -2.0802e-09]
+    ),
+    curve!(
+        15,
+        0x417240,
+        [0.0, 0.018777, 1.3379e-05, -1.7029e-07, -3.38e-09]
+    ),
+    curve!(
+        16,
+        0x417424,
+        [0.0, 0.018393, -2.1462e-05, 4.0165e-07, -3.7618e-09]
+    ),
+    curve!(
+        17,
+        0x4171bc,
+        [-0.0028074, 0.024317, -5.045e-05, 1.1095e-06, -8.8568e-09]
+    ),
+    curve!(
+        18,
+        0x417cd8,
+        [0.0, 0.031036, -8.0394e-06, -3.3297e-07, -2.9722e-09]
+    ),
+    curve!(
+        19,
+        0x41726c,
+        [0.0, 0.024134, -7.4557e-05, 2.0846e-06, -1.4576e-08]
+    ),
+    curve!(
+        21,
+        0x417450,
+        [0.0, 1.0, -0.000198467, 4.4154e-06, -1.77966e-08]
+    ),
+    curve!(
+        22,
+        0x41747c,
+        [0.0, 1.0, 0.000268828, 1.82414e-05, -1.54088e-07]
+    ),
+    curve!(
+        23,
+        0x4174a8,
+        [0.0, 0.020237, 1.2379e-05, -6.4541e-07, -4.954e-10]
+    ),
+    curve!(
+        24,
+        0x4174d4,
+        [0.0, 0.0256, -7.0571e-05, 2.2326e-06, -1.7215e-08]
+    ),
+    curve!(
+        25,
+        0x417214,
+        [-0.001, 0.0331, -1.6306e-05, 1.3047e-07, -3.2436e-09]
+    ),
+    curve!(
+        26,
+        0x4171bc,
+        [-0.0028074, 0.024317, -5.045e-05, 1.1095e-06, -8.8568e-09]
+    ),
+    curve!(
+        27,
+        0x417500,
+        [0.0, 0.023693, -5.9584e-05, 1.8402e-06, -1.4809e-08]
+    ),
+    curve!(
+        28,
+        0x417240,
+        [0.0, 0.018777, 1.3379e-05, -1.7029e-07, -3.38e-09]
+    ),
+    curve!(
+        29,
+        0x417d04,
+        [0.0, 0.024029, -6.86e-05, 2.0052e-06, -1.4266e-08]
+    ),
+    curve!(
+        30,
+        0x417d30,
+        [0.0, 0.019269, 6.4339e-06, 9.0452e-07, -9.2109e-09]
+    ),
+    curve!(
+        31,
+        0x417d5c,
+        [0.0, 0.10392, 1.8477e-05, 3.6264e-08, -2.2362e-08]
+    ),
+    curve!(32, 0x41752c, [0.0, 1.0, -0.001663, 4.0685e-05, -3.4541e-07]),
+    curve!(
+        33,
+        0x41726c,
+        [0.0, 0.024134, -7.4557e-05, 2.0846e-06, -1.4576e-08]
+    ),
+    curve!(
+        34,
+        0x417298,
+        [0.0, 0.05247669, -2.57248e-05, 8.14169254e-07, -7.908613e-09]
+    ),
+    curve!(
+        35,
+        0x417d88,
+        [
             0.0,
-            0.023200178479423714,
-            -2.6527512394617657e-5,
-            1.2910990660481257e-6,
-            -1.0421589669384779e-8,
-        ],
-        provenance: android_binary_provenance(
-            "ins::Lens::getCoeff0x3fcd958; data0x15191a0/0x15191b0 and literal0xbe4661545ad02d9d",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 147,
-        coefficients: [0.0, 0.02311, 6.271e-5, -5.268e-7, -1.293e-9],
-        provenance: android_binary_provenance(
-            "ins::Lens::getCoeff0x3fccc88; five doubles0x1b989a8",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 148,
-        coefficients: [0.0, 0.0245, 5.707e-5, -9.534e-7, 2.095e-9],
-        provenance: android_binary_provenance(
-            "ins::Lens::getCoeff0x3fcdb3c; five doubles0x1b989f8",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 149,
-        coefficients: [0.0, 0.0213, 0.000204, -3.485e-6, 1.458e-8],
-        provenance: android_binary_provenance(
-            "ins::Lens::getCoeff0x3fcccec; five doubles0x1b989d0",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 150,
-        coefficients: [0.0, 0.02271, 0.00019, -3.754e-6, 1.706e-8],
-        provenance: android_binary_provenance(
-            "ins::Lens::getCoeff0x3fcdc20; five doubles0x1b98a20",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 13,
-        coefficients: [-0.0028074, 0.024317, -5.045e-05, 1.1095e-06, -8.8568e-09],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1f9ab8; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 17,
-        coefficients: [-0.0028074, 0.024317, -5.045e-05, 1.1095e-06, -8.8568e-09],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1f9ab8; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 19,
-        coefficients: [0.0, 0.024134, -7.4557e-05, 2.0846e-06, -1.4576e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1f9b60; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 24,
-        coefficients: [0.0, 0.0256, -7.0571e-05, 2.2326e-06, -1.7215e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1f9e34; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 27,
-        coefficients: [0.0, 0.023693, -5.9584e-05, 1.8402e-06, -1.4809e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1f9e60; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 29,
-        coefficients: [0.0, 0.024029, -6.86e-05, 2.0052e-06, -1.4266e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa4f8; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 34,
-        coefficients: [0.0, 0.05247669, -2.57248e-05, 8.14169254e-07, -7.908613e-09],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1f9b88; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 38,
-        coefficients: [0.0, 0.024336, -7.55532e-05, 2.13171e-06, -1.5040305e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1f9eb4; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 40,
-        coefficients: [0.0, 0.0259398, -7.3377467e-05, 2.2925e-06, -1.7776969e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa5d4; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 41,
-        coefficients: [
+            0.09279641,
+            -1.4925244e-05,
+            1.7604798e-06,
+            -2.254106e-09
+        ]
+    ),
+    curve!(
+        37,
+        0x417db4,
+        [0.0, 0.025880234, -0.000100010007, 5.29093e-06, -4.71066e-08]
+    ),
+    curve!(
+        38,
+        0x417558,
+        [0.0, 0.024336, -7.55532e-05, 2.13171e-06, -1.5040305e-08]
+    ),
+    curve!(
+        39,
+        0x417584,
+        [0.0, 0.0236785, -5.894477e-05, 1.810191e-06, -1.4521993e-08]
+    ),
+    curve!(
+        40,
+        0x417de0,
+        [0.0, 0.0259398, -7.3377467e-05, 2.2925e-06, -1.7776969e-08]
+    ),
+    curve!(
+        41,
+        0x4175b0,
+        [
             0.0,
             0.02413266,
             -7.451592e-05,
             2.0839511e-06,
-            -1.4573211e-08,
-        ],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa5fc; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 42,
-        coefficients: [
+            -1.4573211e-08
+        ]
+    ),
+    curve!(
+        42,
+        0x4172c4,
+        [
             0.0,
             0.024446313655691,
             -7.9118706055e-05,
             2.24180908e-06,
-            -1.5675326e-08,
-        ],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1f9bb4; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 43,
-        coefficients: [0.0, 0.02586, -8.1e-05, 2.41e-06, -1.819e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa624; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 44,
-        coefficients: [0.0, 0.02434, -7.555e-05, 2.132e-06, -1.504e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa64c; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 52,
-        coefficients: [0.0, 0.02351, -4.995e-05, 1.609e-06, -1.324e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa674; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 53,
-        coefficients: [0.0, 0.02467, -8.474e-05, 2.384e-06, -1.664e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa6a0; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 54,
-        coefficients: [0.0, 0.02279, -6.703e-05, 1.849e-06, -1.206e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1f9f30; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 64,
-        coefficients: [0.0, 0.04272, -4.509e-05, 1.774e-06, -1.642e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa748; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 70,
-        coefficients: [0.0, 0.02235, -5.382e-05, 2.001e-06, -1.392e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa770; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 71,
-        coefficients: [0.0, 0.02249, -5.79e-05, 1.932e-06, -1.295e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa79c; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 76,
-        coefficients: [0.0, 0.02302, -5.102e-05, 1.855e-06, -1.285e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1f9fac; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 77,
-        coefficients: [0.0, 0.02296, -5.413e-05, 1.95e-06, -1.334e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1f9fd4; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 78,
-        coefficients: [0.0, 0.02481, -8.254e-05, 2.739e-06, -1.972e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa7c8; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 79,
-        coefficients: [0.0, 0.02252, -4.713e-05, 1.749e-06, -1.191e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa7f4; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 84,
-        coefficients: [0.0, 0.02299, -5.257e-05, 1.903e-06, -1.31e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1f9ffc; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 86,
-        coefficients: [0.0, 0.02056, 0.000135, -2.033e-06, 8.676e-09],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa024; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 87,
-        coefficients: [0.0, 0.01859, 0.0002531, -4.285e-06, 1.96e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa8a0; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 106,
-        coefficients: [0.0, 0.02279, -4.871e-05, 1.795e-06, -1.235e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa8f8; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 107,
-        coefficients: [0.0, 0.02264, -4.94e-05, 1.811e-06, -1.228e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa920; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 108,
-        coefficients: [0.0, 0.0227, -4.905e-05, 1.803e-06, -1.232e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa0a4; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 113,
-        coefficients: [0.0, 0.03159, -8.415e-05, 2.201e-06, -1.284e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa124; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 114,
-        coefficients: [0.0, 0.0373774417, -0.0001059214, 3.5811e-06, -2.03e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa14c; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 115,
-        coefficients: [0.0, 0.0321906505, -9.37245e-05, 2.5248e-06, -1.5e-08],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa174; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 117,
-        coefficients: [0.0, 0.03072, 2.395e-05, 6.076e-08, -2.092e-09],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa974; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 118,
-        coefficients: [0.0, 0.02859, 2.395e-05, 6.076e-08, -2.092e-09],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa18c; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 119,
-        coefficients: [0.0, 0.03025, 5.341e-05, 1.623e-07, -6.208e-09],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa19c; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 120,
-        coefficients: [0.0, 0.0283, 0.0001661, -2.11e-06, 5.046e-09],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa1c8; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 140,
-        coefficients: [
+            -1.5675326e-08
+        ]
+    ),
+    curve!(43, 0x417e0c, [0.0, 0.02586, -8.1e-05, 2.41e-06, -1.819e-08]),
+    curve!(
+        44,
+        0x417e38,
+        [0.0, 0.02434, -7.555e-05, 2.132e-06, -1.504e-08]
+    ),
+    curve!(
+        45,
+        0x4175dc,
+        [
+            0.0,
+            0.02956668,
+            -1.437188e-05,
+            5.78260464e-07,
+            -7.237882e-09
+        ]
+    ),
+    curve!(
+        50,
+        0x4172f0,
+        [
+            0.0,
+            0.03638676938359,
+            -5.4394828366e-05,
+            1.194065668e-06,
+            -1.8897389e-08
+        ]
+    ),
+    curve!(
+        51,
+        0x4172c4,
+        [
+            0.0,
+            0.024446313655691,
+            -7.9118706055e-05,
+            2.24180908e-06,
+            -1.5675326e-08
+        ]
+    ),
+    curve!(
+        52,
+        0x417e64,
+        [0.0, 0.02351, -4.995e-05, 1.609e-06, -1.324e-08]
+    ),
+    curve!(
+        53,
+        0x417e90,
+        [0.0, 0.02467, -8.474e-05, 2.384e-06, -1.664e-08]
+    ),
+    curve!(
+        54,
+        0x417608,
+        [0.0, 0.02279, -6.703e-05, 1.849e-06, -1.206e-08]
+    ),
+    curve!(
+        55,
+        0x417ebc,
+        [0.0, 0.02445, -7.925e-05, 2.245e-06, -1.57e-08]
+    ),
+    curve!(
+        56,
+        0x417634,
+        [0.0, 0.01841, -2.251e-05, 4.293e-07, -3.919e-09]
+    ),
+    curve!(
+        58,
+        0x41731c,
+        [-0.004578, 0.05344, -0.0001393, 5.218e-06, -4.475e-08]
+    ),
+    curve!(
+        59,
+        0x417660,
+        [-0.003288, 0.02443, -7.682e-05, 2.184e-06, -1.536e-08]
+    ),
+    curve!(
+        62,
+        0x417ee8,
+        [0.0, 0.04216, -4.022e-05, 1.604e-06, -1.5e-08]
+    ),
+    curve!(
+        63,
+        0x417f14,
+        [0.0, 0.08178, 0.0001012, 6.863e-06, 5.401e-08]
+    ),
+    curve!(
+        64,
+        0x417f40,
+        [0.0, 0.04272, -4.509e-05, 1.774e-06, -1.642e-08]
+    ),
+    curve!(
+        68,
+        0x417298,
+        [0.0, 0.05247669, -2.57248e-05, 8.14169254e-07, -7.908613e-09]
+    ),
+    curve!(
+        70,
+        0x417f6c,
+        [0.0, 0.02235, -5.382e-05, 2.001e-06, -1.392e-08]
+    ),
+    curve!(
+        71,
+        0x417f98,
+        [0.0, 0.02249, -5.79e-05, 1.932e-06, -1.295e-08]
+    ),
+    curve!(
+        74,
+        0x41731c,
+        [-0.004578, 0.05344, -0.0001393, 5.218e-06, -4.475e-08]
+    ),
+    curve!(
+        75,
+        0x417348,
+        [0.0, 0.05271, -0.0001055, 4.62e-06, -4.118e-08]
+    ),
+    curve!(
+        76,
+        0x41768c,
+        [0.0, 0.02302, -5.102e-05, 1.855e-06, -1.285e-08]
+    ),
+    curve!(
+        77,
+        0x4176b8,
+        [0.0, 0.02296, -5.413e-05, 1.95e-06, -1.334e-08]
+    ),
+    curve!(
+        78,
+        0x417fc4,
+        [0.0, 0.02481, -8.254e-05, 2.739e-06, -1.972e-08]
+    ),
+    curve!(
+        79,
+        0x417ff0,
+        [0.0, 0.02252, -4.713e-05, 1.749e-06, -1.191e-08]
+    ),
+    curve!(
+        80,
+        0x417348,
+        [0.0, 0.05271, -0.0001055, 4.62e-06, -4.118e-08]
+    ),
+    curve!(
+        81,
+        0x4172f0,
+        [
+            0.0,
+            0.03638676938359,
+            -5.4394828366e-05,
+            1.194065668e-06,
+            -1.8897389e-08
+        ]
+    ),
+    curve!(
+        82,
+        0x41801c,
+        [0.0, 0.05343, -0.0001819, 4.973e-06, -3.637e-08]
+    ),
+    curve!(
+        83,
+        0x418048,
+        [0.0, 0.024, -6.316e-05, 2.013e-06, -1.456e-08]
+    ),
+    curve!(
+        84,
+        0x4176e4,
+        [0.0, 0.02299, -5.257e-05, 1.903e-06, -1.31e-08]
+    ),
+    curve!(
+        85,
+        0x418074,
+        [0.0, 0.02513, -1.602e-05, 3.923e-07, -4.763e-09]
+    ),
+    curve!(
+        86,
+        0x417710,
+        [0.0, 0.02056, 0.000135, -2.033e-06, 8.676e-09]
+    ),
+    curve!(
+        87,
+        0x4180a0,
+        [0.0, 0.01859, 0.0002531, -4.285e-06, 1.96e-08]
+    ),
+    curve!(89, 0x41773c, [0.0, 0.07682, 0.0001, -7.677e-07, -1.688e-10]),
+    curve!(
+        102,
+        0x4180cc,
+        [0.0, 0.04901, 0.0001308, -1.795e-06, 8.665e-09]
+    ),
+    curve!(
+        103,
+        0x417768,
+        [0.0, 0.07046, -8.085e-05, 9.264e-06, -9.001e-08]
+    ),
+    curve!(
+        106,
+        0x4180f8,
+        [0.0, 0.02279, -4.871e-05, 1.795e-06, -1.235e-08]
+    ),
+    curve!(
+        107,
+        0x418124,
+        [0.0, 0.02264, -4.94e-05, 1.811e-06, -1.228e-08]
+    ),
+    curve!(
+        108,
+        0x417794,
+        [0.0, 0.0227, -4.905e-05, 1.803e-06, -1.232e-08]
+    ),
+    curve!(
+        109,
+        0x4177c0,
+        [0.0, 0.0265, -8.148e-06, 1.107e-07, -3.412e-09]
+    ),
+    curve!(
+        111,
+        0x4177ec,
+        [0.0, 0.04953, 0.000107, -1.215e-06, 6.113e-09]
+    ),
+    curve!(
+        112,
+        0x418150,
+        [0.0, 0.03139, -4.778e-05, 1.476e-06, -1.045e-08]
+    ),
+    curve!(
+        113,
+        0x417818,
+        [0.0, 0.03159, -8.415e-05, 2.201e-06, -1.284e-08]
+    ),
+    curve!(
+        114,
+        0x417844,
+        [0.0, 0.0373774417, -0.0001059214, 3.5811e-06, -2.03e-08]
+    ),
+    curve!(
+        115,
+        0x417870,
+        [0.0, 0.0321906505, -9.37245e-05, 2.5248e-06, -1.5e-08]
+    ),
+    curve!(
+        117,
+        0x41817c,
+        [0.0, 0.03072, 2.395e-05, 6.076e-08, -2.092e-09]
+    ),
+    curve!(
+        118,
+        0x417888,
+        [0.0, 0.02859, 2.395e-05, 6.076e-08, -2.092e-09]
+    ),
+    curve!(
+        119,
+        0x417898,
+        [0.0, 0.03025, 5.341e-05, 1.623e-07, -6.208e-09]
+    ),
+    curve!(
+        120,
+        0x4178c4,
+        [0.0, 0.0283, 0.0001661, -2.11e-06, 5.046e-09]
+    ),
+    curve!(
+        121,
+        0x4181a8,
+        [0.0, 0.04758, -2.925e-05, 2.431e-06, -1.862e-08]
+    ),
+    curve!(
+        122,
+        0x4181d4,
+        [0.0, 0.0572, 0.0005829, -1.6358e-05, 3.1562e-07]
+    ),
+    curve!(
+        126,
+        0x4178f0,
+        [0.0, 0.06073, 0.0001221, -2.422e-07, 1.845e-08]
+    ),
+    curve!(
+        131,
+        0x418200,
+        [
+            0.0,
+            0.023200178479423714,
+            -2.6527512394617657e-05,
+            1.2910990660481257e-06,
+            -1.0421589669384779e-08
+        ]
+    ),
+    curve!(
+        132,
+        0x41791c,
+        [0.0, 0.0692350926, -0.0001582334, 4.2251e-06, -1.55e-08]
+    ),
+    curve!(
+        140,
+        0x417948,
+        [
             0.0,
             0.02347874251877121,
             -2.7674053581301105e-05,
             1.3785975546613045e-06,
-            -1.1205771662550173e-08,
-        ],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa248; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 141,
-        coefficients: [
+            -1.1205771662550173e-08
+        ]
+    ),
+    curve!(
+        141,
+        0x417974,
+        [
             0.0,
             0.050058759932186774,
             -0.00010797875428738478,
             6.946467501059848e-06,
-            -1.2074006897891668e-07,
-        ],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa274; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 142,
-        coefficients: [
+            -1.2074006897891668e-07
+        ]
+    ),
+    curve!(
+        142,
+        0x4179a0,
+        [
             0.0,
             0.024508114438217286,
             -2.3584121988814713e-05,
             7.382934532711228e-07,
-            -6.482923649818883e-09,
-        ],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa2a0; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 144,
-        coefficients: [
+            -6.482923649818883e-09
+        ]
+    ),
+    curve!(
+        144,
+        0x417374,
+        [
             0.0,
             0.12438555392403998,
             0.0002479751929076328,
             -3.7340206414873895e-06,
-            3.2034028362148135e-07,
-        ],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1f9c60; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 145,
-        coefficients: [
+            3.2034028362148135e-07
+        ]
+    ),
+    curve!(
+        145,
+        0x41822c,
+        [
             0.0,
             0.25824308167628196,
             -0.00015105065170424535,
             5.064253775010642e-05,
-            -3.3091941273973424e-07,
-        ],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1faa24; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 156,
-        coefficients: [0.0, 0.0319439907, -9.41567e-05, 2.5305e-06, -1.47e-08],
-        provenance: studio_provenance(
-            "ins::Lens::getCoeff arm64 0x417a34, dispatch table 0x43c9124",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 193,
-        coefficients: [
+            -3.3091941273973424e-07
+        ]
+    ),
+    curve!(
+        147,
+        0x4179cc,
+        [0.0, 0.02311, 6.271e-05, -5.268e-07, -1.293e-09]
+    ),
+    curve!(
+        148,
+        0x418258,
+        [0.0, 0.0245, 5.707e-05, -9.534e-07, 2.095e-09]
+    ),
+    curve!(
+        149,
+        0x417a00,
+        [0.0, 0.0213, 0.000204, -3.485e-06, 1.458e-08]
+    ),
+    curve!(
+        150,
+        0x41828c,
+        [0.0, 0.02271, 0.00019, -3.754e-06, 1.706e-08]
+    ),
+    curve!(
+        154,
+        0x4182c0,
+        [0.0, 0.030634545, 1.4919e-05, 1.111e-06, -1.2e-08]
+    ),
+    curve!(
+        155,
+        0x4182ec,
+        [0.0, 0.032408701, -8.8927e-05, 2.4e-06, -1.6e-08]
+    ),
+    curve!(
+        156,
+        0x417a34,
+        [0.0, 0.0319439907, -9.41567e-05, 2.5305e-06, -1.47e-08]
+    ),
+    curve!(
+        176,
+        0x418318,
+        [0.0, 0.07343921, 0.00166989, -7.88e-05, 1.33e-06]
+    ),
+    curve!(
+        177,
+        0x417a60,
+        [0.0, 0.06491602, 0.00100608, -3.935e-05, 5.4e-07]
+    ),
+    curve!(
+        178,
+        0x418344,
+        [0.0, 0.06512271, 0.00058398, -2.109e-05, 2.7e-07]
+    ),
+    curve!(
+        179,
+        0x41836c,
+        [0.0, 0.0660192, 0.00030978, -1.069e-05, 1.4e-07]
+    ),
+    curve!(
+        186,
+        0x417a8c,
+        [0.0, 0.06604984, -0.00027653, 6.76e-06, -4e-08]
+    ),
+    curve!(
+        190,
+        0x418398,
+        [0.0, 0.0687763, 0.00155428, -6.757e-05, 1.04e-06]
+    ),
+    curve!(
+        191,
+        0x4183c4,
+        [0.0, 0.0506809, 0.00063007, -2.195e-05, 3.1e-07]
+    ),
+    curve!(
+        193,
+        0x417ab8,
+        [
             0.0,
             0.0454490911,
             -8.74282443e-05,
             3.79173971e-06,
-            -2.77278772e-08,
-        ],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fabc0; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 196,
-        coefficients: [
+            -2.77278772e-08
+        ]
+    ),
+    curve!(
+        194,
+        0x417ae4,
+        [0.0, 0.05975867, -3.482e-05, 5.6e-06, -3e-08]
+    ),
+    curve!(
+        195,
+        0x417b10,
+        [0.0, 0.0480692, -7.078e-05, 2.22e-06, -1e-08]
+    ),
+    curve!(
+        196,
+        0x4183f0,
+        [
             0.0,
             0.023690503074,
             -3.0558236e-05,
             1.492252e-06,
-            -1.2154e-08,
-        ],
-        provenance: studio_provenance(
-            "ins::Lens::getCoeff arm64 0x4183f0, dispatch table 0x43c9124",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 197,
-        coefficients: [
+            -1.2154e-08
+        ]
+    ),
+    curve!(
+        197,
+        0x41841c,
+        [
             0.0,
             0.0462993571,
             -9.4612701e-05,
             4.15071135e-06,
-            -3.05585771e-08,
-        ],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fabec; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 198,
-        coefficients: [
+            -3.05585771e-08
+        ]
+    ),
+    curve!(
+        198,
+        0x417b3c,
+        [
             0.0,
             0.043319707,
             0.000296024276,
             -3.03947899e-06,
-            4.07985584e-09,
-        ],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fac18; dispatch table0x5073430",
-        ),
-    },
-    PhysicalCurve {
-        lens_id: 199,
-        coefficients: [
+            4.07985584e-09
+        ]
+    ),
+    curve!(
+        199,
+        0x417b68,
+        [
             0.0,
             0.037579787,
             0.000560197696,
             -7.55318454e-06,
-            2.55466717e-08,
-        ],
-        provenance: binary_provenance(
-            "ins::Lens::getCoeff arm64 0x1fa430; dispatch table0x5073430",
-        ),
-    },
+            2.55466717e-08
+        ]
+    ),
+    curve!(200, 0x417b94, [0.0, 0.11063589, -5.75e-05, 1.349e-05, 0.0]),
+    curve!(
+        201,
+        0x418448,
+        [0.0, 0.10697494, 0.00039974, -7.76e-06, 2.8e-07]
+    ),
+    curve!(
+        202,
+        0x417bb4,
+        [0.0, 0.06926614, -3.307e-05, 5.39e-06, -5e-08]
+    ),
+    curve!(
+        242,
+        0x417374,
+        [
+            0.0,
+            0.12438555392403998,
+            0.0002479751929076328,
+            -3.7340206414873895e-06,
+            3.2034028362148135e-07
+        ]
+    ),
 ];
 /// Returns a physical curve only when its exact native branch was recovered.
 pub fn physical_curve(lens_id: u32) -> Option<&'static PhysicalCurve> {
-    CURVES.iter().find(|curve| curve.lens_id == lens_id)
+    CURVES
+        .binary_search_by_key(&lens_id, |curve| curve.lens_id)
+        .ok()
+        .map(|i| &CURVES[i])
 }
 /// Returns all recovered physical curves, including catalog-only lens IDs.
 pub fn physical_curves() -> &'static [PhysicalCurve] {
     CURVES
+}
+
+#[test]
+fn physical_curves_match_studio_nondefault_dispatch() {
+    let mut bytes = Vec::new();
+    for row in CURVES {
+        assert_eq!(physical_curve(row.lens_id), Some(row));
+        bytes.extend(row.lens_id.to_le_bytes());
+        for value in row.coefficients {
+            bytes.extend(value.to_le_bytes());
+        }
+    }
+    assert_eq!(CURVES.len(), 121);
+    assert_eq!(
+        crate::assets::sha256(&bytes).to_hex(),
+        "2fa8dc092d2067e1adc88545bef589eb721951636c2c102503b7a45c70df586d"
+    );
 }

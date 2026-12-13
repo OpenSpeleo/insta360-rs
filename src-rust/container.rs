@@ -1,10 +1,14 @@
 //! Bounded readers for the ISO-BMFF portion and proprietary trailer of INSV files.
 
 mod capture;
+mod profiles;
+pub(crate) mod v2;
 pub use capture::{
-    CaptureDetail, CaptureEnum, ContinueRecordInfo, EisCrop, FrameRate, OffsetCalibration,
-    ShootingLut,
+    AudioTrackInfo, CaptureDetail, CaptureEnum, ContinueRecordInfo, EisCrop, FrameRate,
+    Material3AInfo, OffsetCalibration, ShootingLut, ThumbnailRotation,
 };
+pub use profiles::ProfileEntry;
+pub use v2::V2Gyro;
 
 use std::collections::BTreeSet;
 use std::fs::File;
@@ -14,6 +18,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::calibration::{parse_offset, CalibrationCandidate, OffsetSource};
 use crate::error::io_error;
 use crate::profile::camera_profile_for_name;
 use crate::{CameraModel, Error, MediaInfo, Result, TrailerInfo, VideoTrackInfo};
@@ -32,9 +37,10 @@ const MAX_TIMING_SAMPLES: usize = 5_000_000;
 const MAX_PROTOBUF_FIELDS: usize = 65_536;
 const MAX_PROTOBUF_FIELD_NUMBER: u64 = (1 << 29) - 1;
 
-/// Validated V3 record origin and complete trailer range (with an optional wrapper).
+/// Validated JSON or V3 record origin and complete trailer range.
 #[derive(Clone, Copy, Debug)]
-pub(crate) struct V3TrailerLayout {
+pub(crate) struct TrailerLayout {
+    pub(crate) version: u8,
     pub(crate) offset: u64,
     pub(crate) size: u64,
     pub(crate) payload_offset: u64,
@@ -79,7 +85,7 @@ pub struct InputSet {
 }
 
 impl InputSet {
-    /// Creates an input set, validating file existence and paired-file naming.
+    /// Creates an input set, validating paths, paired names or recorded lens ownership.
     pub fn new(paths: Vec<PathBuf>) -> Result<Self> {
         if paths.is_empty() || paths.len() > 2 {
             return Err(Error::InvalidMedia(
@@ -97,12 +103,11 @@ impl InputSet {
 
         let first = pair_identity(&paths[0]);
         let second = pair_identity(&paths[1]);
-        let (first_kind, first_identity) = first.ok_or_else(|| {
-            Error::InvalidMedia("paired inputs must contain `_00_` and `_10_` markers".into())
-        })?;
-        let (second_kind, second_identity) = second.ok_or_else(|| {
-            Error::InvalidMedia("paired inputs must contain `_00_` and `_10_` markers".into())
-        })?;
+        let (Some((first_kind, first_identity)), Some((second_kind, second_identity))) =
+            (first, second)
+        else {
+            return Self::from_recorded_pair(paths);
+        };
 
         if first_identity != second_identity || first_kind == second_kind {
             return Err(Error::InvalidMedia(
@@ -115,6 +120,126 @@ impl InputSet {
             ordered.swap(0, 1);
         }
         Ok(Self { paths: ordered })
+    }
+
+    // A recording group alone describes multiple temporal chapters. Keep
+    // its index, or require a common serial and nonzero first-frame clock.
+    fn pair_key(inspection: &InsvInspection) -> Option<PairKey> {
+        let m = &inspection.metadata;
+        if m.sequence_metadata_invalid
+            || m.ambiguous_metadata
+            || inspection.video_tracks.len() != 1
+            || m.pano_record_type != Some(PanoRecordType::SplitFile)
+            || inspection.duration.is_none_or(|value| value.is_zero())
+            || inspection
+                .fps
+                .is_none_or(|value| !value.is_finite() || value <= 0.)
+            || m.camera_name.as_deref().is_none_or(str::is_empty)
+        {
+            return None;
+        }
+        if let Some(group) = m
+            .recording_group
+            .as_ref()
+            .filter(|g| !g.identity.is_empty())
+        {
+            return Some(PairKey::Group(
+                group.identity.clone(),
+                group.capture_type,
+                group.index,
+            ));
+        }
+        Some(PairKey::Clock(
+            m.serial.clone().filter(|s| !s.is_empty())?,
+            m.first_frame_timestamp.filter(|t| *t > 0)?,
+        ))
+    }
+
+    fn from_recorded_pair(mut paths: Vec<PathBuf>) -> Result<Self> {
+        let mut a = inspect_path(&paths[0])?;
+        let mut b = inspect_path(&paths[1])?;
+        if a.metadata.offsets.is_empty() {
+            std::mem::swap(&mut a, &mut b);
+            paths.swap(0, 1);
+        }
+        let inputs = Self { paths };
+        inputs.validate_pair(&a, &b)?;
+        Ok(inputs)
+    }
+
+    // Revalidate the exact inspections used by this consumer. A path can
+    // refer to different bytes after the picker first established ownership.
+    pub(crate) fn inspect(&self) -> Result<Vec<InsvInspection>> {
+        let mut inspections = self
+            .paths
+            .iter()
+            .map(|path| inspect_path(path))
+            .collect::<Result<Vec<_>>>()?;
+        if let [primary, secondary] = inspections.as_mut_slice() {
+            primary.metadata.companion = Some(self.validate_pair(primary, secondary)?);
+        }
+        Ok(inspections)
+    }
+
+    fn validate_pair(&self, a: &InsvInspection, b: &InsvInspection) -> Result<CompanionMetadata> {
+        let companion = crate::sequence::validate_companion(a, b)?;
+        let first = pair_identity(&self.paths[0]);
+        let second = pair_identity(&self.paths[1]);
+        if first.is_none() || second.is_none() {
+            let key = Self::pair_key(a);
+            if key.is_none()
+                || key != Self::pair_key(b)
+                || companion.conflicting_streams
+                || a.metadata.first_frame_timestamp != b.metadata.first_frame_timestamp
+                || !b.metadata.offsets.is_empty()
+                || first.is_some_and(|(kind, _)| kind == PairKind::Secondary)
+                || second.is_some_and(|(kind, _)| kind == PairKind::Primary)
+                || !a.metadata.offsets.iter().any(|offset| {
+                    let source = if offset.original {
+                        OffsetSource::Original
+                    } else {
+                        OffsetSource::Current
+                    };
+                    parse_offset(
+                        &CalibrationCandidate::new(offset.version, None, &offset.value),
+                        source,
+                    )
+                    .is_ok()
+                })
+            {
+                return Err(Error::InvalidMedia("renamed lens files need matching split-file identity, timing and exactly one primary calibration".into()));
+            }
+        }
+        Ok(companion)
+    }
+
+    /// Finds renamed simultaneous lens pairs among explicitly selected originals.
+    /// Unrelated chapters and single-file panoramas remain separate. The
+    /// selected paths are never expanded to search for renamed neighbors.
+    pub fn selected_pairs(paths: &[PathBuf]) -> Result<Vec<Self>> {
+        if paths.iter().all(|path| pair_identity(path).is_some()) {
+            return Ok(Vec::new());
+        }
+        let mut pairs = std::collections::BTreeMap::<PairKey, Vec<PathBuf>>::new();
+        for path in paths {
+            validate_input_path(path)?;
+            if let Some(key) = Self::pair_key(&inspect_path(path)?) {
+                let group = pairs.entry(key).or_default();
+                if !group.contains(path) {
+                    if group.len() == 2 {
+                        return Err(Error::InvalidMedia(
+                            "ambiguous simultaneous lens selection".into(),
+                        ));
+                    }
+                    group.push(path.clone());
+                }
+            }
+        }
+        pairs
+            .into_values()
+            .filter(|paths| paths.len() == 2 && paths.iter().any(|p| pair_identity(p).is_none()))
+            .map(Self::new)
+            .collect()
     }
 
     /// Discovers the primary file when given a legacy secondary file and includes
@@ -575,8 +700,11 @@ pub struct CompanionMetadata {
     pub(crate) offset_state: Option<OffsetState>,
     pub(crate) guard_detected_type: Option<GuardDetectedType>,
     pub(crate) lens_accessory_type: Option<LensAccessoryType>,
+    pub(crate) cooling_shell: crate::optics::CoolingShell,
     pub(crate) recorded_color_mode: Option<RecordedColorMode>,
     pub(crate) recorded_color_mode_invalid: bool,
+    pub(crate) conflicting_streams: bool,
+    pub(crate) conflicting_offsets: bool,
     hdr: bool,
     unsupported_projection: bool,
     realtime_clock: bool,
@@ -589,8 +717,11 @@ impl From<&InsvInspection> for CompanionMetadata {
             offset_state: metadata.offset_state,
             guard_detected_type: metadata.guard_detected_type,
             lens_accessory_type: metadata.lens_accessory_type,
+            cooling_shell: crate::optics::CoolingShell::from_metadata(metadata),
             recorded_color_mode: metadata.recorded_color_mode,
             recorded_color_mode_invalid: metadata.recorded_color_mode_invalid,
+            conflicting_streams: false,
+            conflicting_offsets: false,
             hdr: metadata.has_hdr_declaration(),
             unsupported_projection: metadata.has_unsupported_projection(),
             realtime_clock: inspection.supports_realtime_clock(),
@@ -605,6 +736,12 @@ pub struct InsvMetadata {
     /// to the primary file in per-input metadata exports.
     #[serde(skip)]
     pub companion: Option<CompanionMetadata>,
+    /// Bounded V2 or format-2 JSON. Kept distinct from protobuf declarations.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub json_metadata: Option<serde_json::Value>,
+    /// V2 only. The envelope is preserved by extraction, without a guessed time base.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub v2_gyro: Option<V2Gyro>,
     /// Recording identity and raw submedia position from protobuf field 26.
     pub recording_group: Option<RecordingGroup>,
     /// Temporal split declaration from protobuf field 88.
@@ -634,7 +771,11 @@ pub struct InsvMetadata {
     pub recorded_dolby: bool,
     /// Embedded base and original calibration offsets.
     pub offsets: Vec<EmbeddedOffset>,
-    /// Embedded optical/accessory profiles.
+    /// Complete field-145 payloads in wire order, including unknown groups.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub profile_extensions: Vec<Vec<u8>>,
+    /// Compatibility list of known, unique names. Use `profile_entries()` for
+    /// the full ordered inventory including scalar and duplicate entries.
     pub profiles: Vec<EmbeddedProfile>,
     /// Whether the gyro record uses the compact raw 20-byte sample layout.
     pub is_raw_gyro: Option<bool>,
@@ -704,11 +845,30 @@ pub struct InsvMetadata {
     pub lens_accessory_type: Option<LensAccessoryType>,
     /// X5 ND128 seam-correction fallback flag (tag 193).
     pub p3_fake_on: Option<bool>,
+    /// Conflicting metadata records or singular identity, layout or timing
+    /// declarations. Original bytes remain available through the record index.
+    pub ambiguous_metadata: bool,
     /// Top-level protobuf fields not understood, partially inspected, or not safely decoded.
     pub unknown_fields: Vec<UnknownMetadataField>,
 }
 
 impl InsvMetadata {
+    // Explicit single-chapter archival can retain independent sensor epochs.
+    // They cannot establish a simultaneous pair for discovery or decoding.
+    pub(crate) fn validate_lens_streams(&self) -> Result<()> {
+        if self
+            .companion
+            .as_ref()
+            .is_some_and(|other| other.conflicting_streams)
+        {
+            return Err(Error::InvalidMedia(
+                "simultaneous lens files disagree about the first-frame clock or video codec"
+                    .into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// The capture mode for the whole chapter. Keep ambiguous declarations
     /// distinct from absent metadata when comparing chapters or selecting a LUT.
     pub(crate) fn capture_color_mode(&self) -> std::result::Result<Option<RecordedColorMode>, ()> {
@@ -752,7 +912,8 @@ impl InsvMetadata {
 
     /// Whether either lens explicitly declares an incompatible projection.
     pub fn has_unsupported_projection(&self) -> bool {
-        self.is_evo_180()
+        self.ambiguous_metadata
+            || self.is_evo_180()
             || matches!(
                 self.file_category,
                 Some(
@@ -813,8 +974,11 @@ impl InsvMetadata {
     }
 
     pub(crate) fn supports_realtime_clock(&self) -> bool {
-        !self.sequence_metadata_invalid
+        self.json_metadata.is_none()
+            && !self.ambiguous_metadata
+            && !self.sequence_metadata_invalid
             && !self.has_timelapse()
+            && !self.requires_rate_mapping()
             && self.malformed_clock_tag().is_none()
             && self
                 .companion
@@ -887,7 +1051,7 @@ impl<R: Read + Seek> InsvReader<R> {
             layout.ok_or_else(|| Error::InvalidMedia("missing Insta360 trailer magic".into()))?;
         let (trailer, records) = self.read_trailer_records(layout)?;
 
-        let mut metadata = self.read_metadata(&records)?;
+        let mut metadata = self.read_metadata(layout, &records)?;
         populate_sample_counts(&mut metadata, &records);
         let movie = self.read_movie_info(&boxes)?;
         if !movie.video_tracks.is_empty() {
@@ -922,8 +1086,11 @@ impl<R: Read + Seek> InsvReader<R> {
 
     /// Returns parsed metadata and embedded calibration material.
     pub fn metadata(&mut self) -> Result<InsvMetadata> {
-        let (_, records) = self.read_trailer_index()?;
-        let mut metadata = self.read_metadata(&records)?;
+        let (_, layout) = self.container_layout()?;
+        let layout =
+            layout.ok_or_else(|| Error::InvalidMedia("missing Insta360 trailer magic".into()))?;
+        let (_, records) = self.read_trailer_records(layout)?;
+        let mut metadata = self.read_metadata(layout, &records)?;
         populate_sample_counts(&mut metadata, &records);
         Ok(metadata)
     }
@@ -1304,7 +1471,7 @@ impl<R: Read + Seek> InsvReader<R> {
 
     // Detect the terminal header before walking boxes: an unboxed V3 tail is
     // not ISO-BMFF. Only an exact top-level boundary can validate its origin.
-    pub(crate) fn container_layout(&mut self) -> Result<(Vec<BoxInfo>, Option<V3TrailerLayout>)> {
+    pub(crate) fn container_layout(&mut self) -> Result<(Vec<BoxInfo>, Option<TrailerLayout>)> {
         self.container_layout_controlled(MAX_TOP_LEVEL_BOXES, &mut || Ok(()))
     }
 
@@ -1313,22 +1480,16 @@ impl<R: Read + Seek> InsvReader<R> {
         &mut self,
         maximum_boxes: usize,
         control: &mut dyn FnMut() -> Result<()>,
-    ) -> Result<(Vec<BoxInfo>, Option<V3TrailerLayout>)> {
+    ) -> Result<(Vec<BoxInfo>, Option<TrailerLayout>)> {
         control()?;
-        let payload_offset = self.v3_payload_offset()?;
+        let terminal = self.terminal_layout()?;
+        let payload_offset = terminal.map(|layout| layout.offset);
         let mut boxes = Vec::new();
         let mut position = 0_u64;
         while position < self.file_size {
             control()?;
             if payload_offset == Some(position) {
-                return Ok((
-                    boxes,
-                    Some(V3TrailerLayout {
-                        offset: position,
-                        size: self.file_size - position,
-                        payload_offset: position,
-                    }),
-                ));
+                return Ok((boxes, terminal));
             }
             if boxes.len() == maximum_boxes {
                 return Err(Error::InvalidMedia(
@@ -1339,7 +1500,10 @@ impl<R: Read + Seek> InsvReader<R> {
             // seemingly valid boundary in the middle of its payload.
             let header = self.read_box_header(position, self.file_size)?;
             if let Some(payload_offset) = payload_offset {
-                if header.kind == *b"inst" && header.end() >= payload_offset {
+                if terminal.is_some_and(|layout| layout.version == 3)
+                    && header.kind == *b"inst"
+                    && header.end() >= payload_offset
+                {
                     // Some X6 wrappers insert ten zero bytes before the
                     // declared origin. Offsets are relative to that origin.
                     let body = header.payload_offset();
@@ -1374,7 +1538,8 @@ impl<R: Read + Seek> InsvReader<R> {
                         });
                         return Ok((
                             boxes,
-                            Some(V3TrailerLayout {
+                            Some(TrailerLayout {
+                                version: 3,
                                 offset: position,
                                 size: header.size,
                                 payload_offset,
@@ -1384,7 +1549,7 @@ impl<R: Read + Seek> InsvReader<R> {
                 }
                 if header.end() > payload_offset {
                     return Err(Error::InvalidMedia(
-                        "INSV V3 trailer does not begin at a top-level media boundary or valid top-level inst box".into(),
+                        "INSV trailer does not begin at a top-level media boundary or valid top-level inst box".into(),
                     ));
                 }
             }
@@ -1398,7 +1563,7 @@ impl<R: Read + Seek> InsvReader<R> {
         Ok((boxes, None))
     }
 
-    fn v3_payload_offset(&mut self) -> Result<Option<u64>> {
+    fn terminal_layout(&mut self) -> Result<Option<TrailerLayout>> {
         if self.file_size < 40 {
             return Ok(None);
         }
@@ -1407,12 +1572,26 @@ impl<R: Read + Seek> InsvReader<R> {
             return Ok(None);
         }
         let version = le_u32(&footer[4..8]);
+        let payload_size = u64::from(le_u32(&footer[..4]));
+        if version == 2 {
+            let v2_layout = v2::V2Layout::read(self.file_size, payload_size, |position, size| {
+                self.read_exact_at(position, size)
+            })?;
+            let offset = v2_layout
+                .gyro()?
+                .map_or(v2_layout.metadata_start, |gyro| gyro.offset);
+            return Ok(Some(TrailerLayout {
+                version: 2,
+                offset,
+                size: self.file_size - offset,
+                payload_offset: v2_layout.metadata_start,
+            }));
+        }
         if version != 3 {
             return Err(Error::MissingCapability(format!(
-                "INSV trailer version {version} is unsupported by the typed V3 reader"
+                "INSV trailer version {version} is unsupported"
             )));
         }
-        let payload_size = u64::from(le_u32(&footer[..4]));
         if payload_size < TRAILER_HEADER_SIZE {
             return Err(Error::InvalidMedia(
                 "INSV V3 trailer is shorter than its terminal header".into(),
@@ -1420,7 +1599,14 @@ impl<R: Read + Seek> InsvReader<R> {
         }
         self.file_size
             .checked_sub(payload_size)
-            .map(Some)
+            .map(|offset| {
+                Some(TrailerLayout {
+                    version: 3,
+                    offset,
+                    size: payload_size,
+                    payload_offset: offset,
+                })
+            })
             .ok_or_else(|| {
                 Error::InvalidMedia("INSV trailer declares more data than the file contains".into())
             })
@@ -1435,8 +1621,19 @@ impl<R: Read + Seek> InsvReader<R> {
 
     fn read_trailer_records(
         &mut self,
-        layout: V3TrailerLayout,
+        layout: TrailerLayout,
     ) -> Result<(TrailerInfo, Vec<RecordInfo>)> {
+        if layout.version == 2 {
+            return Ok((
+                TrailerInfo {
+                    offset: layout.offset,
+                    size: layout.size,
+                    version: 2,
+                    record_count: 0,
+                },
+                Vec::new(),
+            ));
+        }
         let header_offset = self.file_size - TRAILER_HEADER_SIZE;
         let trailer_offset = layout.offset;
         let trailer_size = layout.size;
@@ -1604,23 +1801,71 @@ impl<R: Read + Seek> InsvReader<R> {
         ))
     }
 
-    fn read_metadata(&mut self, records: &[RecordInfo]) -> Result<InsvMetadata> {
+    fn read_metadata(
+        &mut self,
+        layout: TrailerLayout,
+        records: &[RecordInfo],
+    ) -> Result<InsvMetadata> {
+        if layout.version == 2 {
+            let size = self.file_size - 40 - layout.payload_offset;
+            let mut result = self.decode_metadata_at(layout.payload_offset, size, 2, &[])?;
+            if layout.offset < layout.payload_offset {
+                result.v2_gyro = Some(V2Gyro {
+                    offset: layout.offset,
+                    size: layout.payload_offset - layout.offset - 44,
+                });
+            }
+            return Ok(result);
+        }
         let Some(record) = records.iter().find(|record| record.id == 1) else {
             return Ok(InsvMetadata::default());
         };
-        if record.format != 1 {
+        self.decode_metadata_at(record.offset, record.size, record.format, records)
+    }
+
+    fn decode_metadata_at(
+        &mut self,
+        offset: u64,
+        size: u64,
+        format: u8,
+        records: &[RecordInfo],
+    ) -> Result<InsvMetadata> {
+        // Directory and backward scans encounter records in different orders.
+        // Never choose a winner by location. Bound the entire comparison even
+        // if every record in the index claims the maximum payload size.
+        let ambiguous = || InsvMetadata {
+            ambiguous_metadata: true,
+            ..Default::default()
+        };
+        let repeats = records.iter().filter(|r| r.id == 1 && r.offset != offset);
+        if repeats
+            .clone()
+            .any(|r| r.format != format || r.size != size)
+            || size.saturating_mul(repeats.clone().count() as u64) > MAX_METADATA_SIZE
+        {
+            return Ok(ambiguous());
+        }
+        if !matches!(format, 1 | 2) {
             return Err(Error::MissingCapability(format!(
-                "INSV metadata format {} is unsupported by the typed protobuf reader",
-                record.format
+                "INSV metadata format {format} is unsupported"
             )));
         }
-        if record.size > MAX_METADATA_SIZE {
+        if size > MAX_METADATA_SIZE {
             return Err(Error::InvalidMedia(format!(
                 "metadata record exceeds the {MAX_METADATA_SIZE}-byte parser limit"
             )));
         }
-        let data = self.read_exact_at(record.offset, record.size as usize)?;
-        parse_metadata(&data)
+        let data = self.read_exact_at(offset, size as usize)?;
+        for other in repeats {
+            if self.read_exact_at(other.offset, size as usize)? != data {
+                return Ok(ambiguous());
+            }
+        }
+        if format == 2 {
+            v2::parse_json(&data)
+        } else {
+            parse_metadata(&data)
+        }
     }
 
     fn read_movie_info(&mut self, boxes: &[BoxInfo]) -> Result<MovieInfo> {
@@ -1898,25 +2143,20 @@ impl<R: Read + Seek> InsvReader<R> {
     }
 }
 
+fn inspect_path(path: &Path) -> Result<InsvInspection> {
+    let file = File::open(path).map_err(|error| io_error(path, error))?;
+    InsvReader::new(file)?
+        .inspect()
+        .map_err(|error| contextualize(path, error))
+}
+
 /// Probes a validated recording input set.
 pub fn probe(inputs: &InputSet) -> Result<MediaInfo> {
-    let mut inspections = Vec::with_capacity(inputs.paths.len());
-    for path in &inputs.paths {
-        let file = File::open(path).map_err(|error| io_error(path, error))?;
-        let mut reader = InsvReader::new(file)?;
-        let inspection = reader
-            .inspect()
-            .map_err(|error| contextualize(path, error))?;
-        inspections.push(inspection);
-    }
-
-    validate_pair_inspections(&inspections)?;
-    if let [primary, secondary] = inspections.as_mut_slice() {
-        primary.metadata.companion = Some(CompanionMetadata::from(&*secondary));
-    }
+    let inspections = inputs.inspect()?;
     let primary = inspections
         .first()
         .ok_or_else(|| Error::InvalidMedia("input set is empty".into()))?;
+    primary.metadata.validate_lens_streams()?;
 
     let mut tracks = Vec::new();
     for inspection in &inspections {
@@ -1974,6 +2214,12 @@ pub fn probe(inputs: &InputSet) -> Result<MediaInfo> {
         exposure_sample_count: primary.metadata.exposure_sample_count,
         trailer: primary.trailer,
     })
+}
+
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+enum PairKey {
+    Group(String, u32, u32),
+    Clock(String, i64),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2070,33 +2316,6 @@ fn replace_pair_marker(path: &Path, from: &str, to: &str) -> Option<PathBuf> {
     Some(path.with_file_name(replacement))
 }
 
-fn validate_pair_inspections(inspections: &[InsvInspection]) -> Result<()> {
-    if inspections.len() != 2 {
-        return Ok(());
-    }
-    let primary = &inspections[0];
-    let secondary = &inspections[1];
-    if let (Some(first), Some(second)) = (
-        primary.metadata.camera_name.as_deref(),
-        secondary.metadata.camera_name.as_deref(),
-    ) {
-        if first != second {
-            return Err(Error::InvalidMedia(
-                "paired files report different camera models".into(),
-            ));
-        }
-    }
-    if let (Some(first), Some(second)) = (primary.duration, secondary.duration) {
-        let difference = first.abs_diff(second);
-        if difference > Duration::from_millis(250) {
-            return Err(Error::InvalidMedia(
-                "paired files have incompatible durations".into(),
-            ));
-        }
-    }
-    Ok(())
-}
-
 fn validate_record_bounds(offset: u64, size: u64, record_region_end: u64) -> Result<()> {
     let footer_end = offset
         .checked_add(size)
@@ -2135,7 +2354,13 @@ pub(crate) fn parse_metadata(data: &[u8]) -> Result<InsvMetadata> {
         }
         Err(()) => metadata.sequence_metadata_invalid = true,
     }
+    let conflicts = conflicting_declarations(&fields);
+    metadata.ambiguous_metadata = !conflicts.is_empty();
     for field in &fields {
+        if conflicts.contains(&field.number) {
+            metadata.unknown_fields.push(retain_unknown_field(field));
+            continue;
+        }
         let handled = match (field.number, &field.value) {
             (1, ProtobufValue::Bytes(value)) => {
                 metadata.serial = utf8_value(value);
@@ -2272,9 +2497,8 @@ pub(crate) fn parse_metadata(data: &[u8]) -> Result<InsvMetadata> {
                 })
                 .is_ok(),
             (145, ProtobufValue::Bytes(value)) => {
-                let previous_length = metadata.profiles.len();
-                collect_profiles(value, &mut metadata.profiles, 0);
-                metadata.profiles.len() > previous_length
+                metadata.profile_extensions.push(value.to_vec());
+                true
             }
             (186, ProtobufValue::Varint(value)) => u32::try_from(*value)
                 .map(|value| {
@@ -2291,10 +2515,33 @@ pub(crate) fn parse_metadata(data: &[u8]) -> Result<InsvMetadata> {
             metadata.unknown_fields.push(retain_unknown_field(field));
         }
     }
-    populate_declared_track_layout(&mut metadata);
+    if !metadata.ambiguous_metadata {
+        populate_declared_track_layout(&mut metadata);
+    }
     deduplicate_offsets(&mut metadata.offsets);
-    deduplicate_profiles(&mut metadata.profiles);
+    metadata.collect_profiles()?;
     Ok(metadata)
+}
+
+// A repeated layout or clock scalar must not redirect an eye or change the
+// timeline. Retain all conflicting values without selecting any of them.
+// Repeated extensions and their submessages have independent wire semantics.
+fn conflicting_declarations(fields: &[ProtobufField<'_>]) -> BTreeSet<u32> {
+    let mut singular = std::collections::BTreeMap::new();
+    let mut conflicts = BTreeSet::new();
+    for field in fields {
+        if matches!(
+            field.number,
+            1 | 2 | 20 | 24 | 25 | 27..=30 | 59 | 62 | 64 | 65 | 68 | 79 | 80
+                | 104 | 127..=133 | 136 | 186
+        ) && singular
+            .insert(field.number, &field.value)
+            .is_some_and(|old| old != &field.value)
+        {
+            conflicts.insert(field.number);
+        }
+    }
+    conflicts
 }
 
 fn parse_sequence_metadata(
@@ -2516,49 +2763,6 @@ fn looks_like_offset(value: &str) -> bool {
         })
 }
 
-fn collect_profiles(data: &[u8], output: &mut Vec<EmbeddedProfile>, depth: usize) {
-    if depth > 4 {
-        return;
-    }
-    let Ok(fields) = protobuf_fields(data) else {
-        return;
-    };
-    for field in fields {
-        let ProtobufValue::Bytes(value) = field.value else {
-            continue;
-        };
-        if field.number == 1 {
-            if let Some(name) = utf8_value(value).filter(|name| is_known_profile(name)) {
-                output.push(EmbeddedProfile {
-                    name,
-                    payload: data.to_vec(),
-                });
-                return;
-            }
-        }
-        collect_profiles(value, output, depth + 1);
-    }
-}
-
-fn is_known_profile(value: &str) -> bool {
-    matches!(
-        value,
-        "bare"
-            | "BareUnderwater"
-            | "ProtectorA"
-            | "ProtectorS"
-            | "ProtectorAS"
-            | "InvisibleDiveWater"
-            | "InvisibleDiveAir"
-            | "ND16"
-            | "ND32"
-            | "ND64"
-            | "invisibleDive"
-            | "heat_bare"
-            | "heat_protector"
-    )
-}
-
 fn deduplicate_offsets(offsets: &mut Vec<EmbeddedOffset>) {
     offsets.sort_by(|left, right| {
         (left.version, left.original, &left.value).cmp(&(
@@ -2568,11 +2772,6 @@ fn deduplicate_offsets(offsets: &mut Vec<EmbeddedOffset>) {
         ))
     });
     offsets.dedup();
-}
-
-fn deduplicate_profiles(profiles: &mut Vec<EmbeddedProfile>) {
-    profiles.sort_by(|left, right| left.name.cmp(&right.name));
-    profiles.dedup_by(|left, right| left.name == right.name);
 }
 
 fn populate_sample_counts(metadata: &mut InsvMetadata, records: &[RecordInfo]) {
@@ -2598,7 +2797,7 @@ struct ProtobufField<'a> {
     value: ProtobufValue<'a>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 enum ProtobufValue<'a> {
     Varint(u64),
     Bytes(&'a [u8]),

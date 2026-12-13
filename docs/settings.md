@@ -40,11 +40,10 @@ Keep the normal path small:
   strength from 0 to 1 and style 0–3. The defaults are strength 1 and style 0.
   Off rejects both parameters.
 - **Output size**: an even, 2:1 equirectangular width/height.
-- **Licensed enhancement policy**: advanced, per feature: `Disabled`,
-  `Automatic`, or `Required`. `Automatic` may use a present, compatible,
-  integrity-checked asset and otherwise retains the deterministic fallback;
-  corruption is always an error. For photogrammetry, keep AI seam, ColorPlus,
-  defringe, deflicker, and denoise `Disabled` until separately qualified.
+- **ColorPlus and deflicker** are independent RGB8 media options. Both default
+  to off. Enabling them requires the `ai-stitching` feature and the matching
+  verified model. For photogrammetry, keep adaptive processing off. See
+  [processing order and limitations](asset-usage.md#colorplus-and-deflicker).
 - **Video interval**: optional source-relative start and duration. The start
   defaults to zero; duration defaults to the rest of the recording.
 - **Still format**: PNG, or JPEG with quality 1–100.
@@ -98,18 +97,22 @@ Equivalent controls are:
 ```text
 Rust    StitchConfig.backend = ProcessingBackend::{Auto,Cpu,Gpu}
         VideoExportOptions.acceleration = MediaAcceleration::{Auto,Software,Hardware}
+        VideoExportOptions.bit_depth = VideoBitDepth::{Auto,Eight,Ten}
 CLI     --backend auto|cpu|gpu
         --media-acceleration auto|software|hardware
+        --bit-depth auto|8|10
 Python  StitchConfig(backend=ProcessingBackend.AUTO|CPU|GPU)
         export_video(..., acceleration=MediaAcceleration.AUTO|SOFTWARE|HARDWARE)
+        export_video(..., bit_depth=VideoBitDepth.AUTO|EIGHT|TEN)
 ```
 
 The GPU export path supports safe YUV420P/RGB upload and CPU-visible readback.
 Export decoding remains software. Native random-access previews separately
 expose `PreviewAcceleration::Auto` and `Software`; `Auto` selects supported
-hardware decoding with software fallback. Chroma formats beyond planar 8-bit
-YUV420, asynchronous export frame slots, and native zero-copy surfaces remain
-implementation and qualification work.
+hardware decoding with software fallback. The
+[video output depth](sequence-stitching.md#video-precision) setting supports
+`auto`, `8` and `10` under `--bit-depth`. Ten-bit export accepts planar
+YUV420P10 and P010. GPU output still uses synchronous readback.
 
 For the supplied dive-case recording, the recommended setting is
 `--housing auto`. The recording explicitly carries X5 Dive Case Pro underwater

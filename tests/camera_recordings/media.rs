@@ -36,6 +36,28 @@ pub(super) fn archive(recording: &Recording, expectations: &Sdk) {
         assert_eq!(row["size"], expected.size);
         assert_eq!(row["encoding"], expected.encoding);
         assert_eq!(digest(&row["raw_path"]), expected.sha256);
+        if let (1, Some(extension)) = (expected.id, &expectations.profile_extension) {
+            let artifacts = row["calibration"].as_array().unwrap();
+            let parent = artifacts.iter().find(|a| a["field"] == 145).unwrap();
+            assert_eq!(digest(&parent["path"]), extension.sha256);
+            let entries: Vec<_> = artifacts
+                .iter()
+                .filter(|a| a["group"].is_number())
+                .collect();
+            assert_eq!(entries.len(), extension.groups.len());
+            let original = fs::read(base.join(parent["path"].as_str().unwrap())).unwrap();
+            let mut remaining = original.as_slice();
+            for (entry, group) in entries.iter().zip(&extension.groups) {
+                assert_eq!(entry["group"], *group);
+                let payload = fs::read(base.join(entry["path"].as_str().unwrap())).unwrap();
+                // All children on this real recording have one-byte keys and lengths.
+                assert_eq!(u32::from(remaining[0]), group * 8 + 2);
+                assert_eq!(usize::from(remaining[1]), payload.len());
+                assert_eq!(&remaining[2..2 + payload.len()], payload);
+                remaining = &remaining[2 + payload.len()..];
+            }
+            assert!(remaining.is_empty());
+        }
         let decoded = &row["decoded"];
         if let Some(fields) = &expected.decoded {
             assert_fields(decoded, fields);
@@ -329,4 +351,152 @@ fn check_streams(base: &Path, streams: &Value, expected: &[CorpusStream]) {
                 .len()
         );
     }
+}
+
+#[cfg(feature = "ai-stitching")]
+#[test]
+#[ignore = "requires hydrated recording corpus"]
+fn lfs_enhancements_render_adjacent_native_pairs_and_reset_for_stills() {
+    use insta360_rs::{
+        media::RecordingFrameRenderer,
+        paired::{PairedPreviewReader, PreviewAcceleration},
+        EquirectangularProjection, ProcessingBackend, RecordingSequence, RollingShutterCorrection,
+        Stabilization, StitchConfig,
+    };
+    use std::{
+        sync::{atomic::AtomicBool, Arc},
+        time::Duration,
+    };
+
+    for_each_recording(|recording| {
+        let sequence =
+            RecordingSequence::single(InputSet::discover(recording.path()).unwrap()).unwrap();
+        let mut reader =
+            PairedPreviewReader::new(&sequence, PreviewAcceleration::Software).unwrap();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let first = sdk(recording).native_frames[0].ordinal;
+        let read = |ordinal| Duration::from_micros(micros(ordinal, recording.fps));
+        let pair = reader.frame_at(read(first), cancel.clone()).unwrap();
+        let next = reader.frame_at(read(first + 1), cancel.clone()).unwrap();
+        let projection = EquirectangularProjection {
+            width: 512,
+            height: 256,
+        };
+        let renderer = |color_plus, deflicker| {
+            RecordingFrameRenderer::new(
+                sequence.clone(),
+                StitchConfig {
+                    backend: ProcessingBackend::Cpu,
+                    stabilization: Stabilization::Off,
+                    rolling_shutter: RollingShutterCorrection::Off,
+                    color_plus,
+                    deflicker,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let baseline = renderer(false, false)
+            .render(&pair, projection, &cancel)
+            .unwrap();
+        let mut enhanced = renderer(true, true);
+        let first = enhanced
+            .render_continuous(&pair, projection, &cancel)
+            .unwrap();
+        assert!(baseline.frame.as_rgb8() != first.frame.as_rgb8());
+        let second = enhanced
+            .render_continuous(&next, projection, &cancel)
+            .unwrap();
+        assert!(second.frame.as_rgb8() != first.frame.as_rgb8());
+        let still = enhanced.render(&pair, projection, &cancel).unwrap();
+        assert!(still.frame.as_rgb8() == first.frame.as_rgb8());
+    });
+}
+
+#[test]
+#[ignore = "requires hydrated recording corpus"]
+fn lfs_ten_bit_video_export_preserves_native_precision_when_available() {
+    use ffmpeg_next::{codec, format, media};
+    use insta360_rs::{
+        EquirectangularProjection, ExportEvent, Exporter, RollingShutterCorrection, Stabilization,
+        StitchConfig, VideoBitDepth, VideoExportOptions,
+    };
+    use std::time::Duration;
+
+    for_each_recording(|recording| {
+        let native = sdk(recording).pixel_format == "yuv420p10le";
+        let output = tempfile::tempdir().unwrap();
+        let path = output.path().join("panorama.mp4");
+        let exporter = Exporter::new(
+            InputSet::discover(recording.path()).unwrap(),
+            StitchConfig {
+                stabilization: Stabilization::Off,
+                rolling_shutter: RollingShutterCorrection::Off,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let options = VideoExportOptions {
+            projection: Some(EquirectangularProjection {
+                width: 512,
+                height: 256,
+            }),
+            duration: Some(Duration::from_millis(160)),
+            ..Default::default()
+        };
+        let preflight = exporter.preflight_video(&options).unwrap();
+        if !native {
+            assert_eq!(preflight.bit_depth, VideoBitDepth::Eight);
+            return;
+        }
+        let job = exporter.export_video(&path, options);
+        let mut encoder = None;
+        let mut fallback = false;
+        while let Some(event) = job.recv_event_timeout(Duration::from_secs(60)) {
+            match event {
+                ExportEvent::EncoderSelected(report) => encoder = Some(report),
+                ExportEvent::Warning(message) if message.contains("8-bit") => fallback = true,
+                _ => {}
+            }
+        }
+        let result = job.wait().unwrap();
+        assert!(result.frames_written > 0);
+        let encoder = encoder.expect("encoder selected");
+        eprintln!(
+            "{} encoded with {} at {:?} bits",
+            recording.id, encoder.name, encoder.bit_depth
+        );
+        assert_eq!(result.video_bit_depth, Some(encoder.bit_depth));
+        assert_eq!(
+            encoder.audio_tracks,
+            recording
+                .streams
+                .iter()
+                .filter(|stream| stream.kind == "audio")
+                .count()
+        );
+        let input = format::input(&path).unwrap();
+        assert_eq!(
+            input.streams().best(media::Type::Audio).is_some(),
+            encoder.audio_tracks != 0
+        );
+        let stream = input.streams().best(media::Type::Video).unwrap();
+        let decoder = codec::context::Context::from_parameters(stream.parameters())
+            .unwrap()
+            .decoder()
+            .video()
+            .unwrap();
+        match encoder.bit_depth {
+            VideoBitDepth::Ten => {
+                assert_eq!(preflight.bit_depth, VideoBitDepth::Ten);
+                assert!(!fallback);
+                assert_eq!(decoder.format(), format::Pixel::YUV420P10LE);
+            }
+            VideoBitDepth::Eight => {
+                assert!(fallback, "downconversion requires a warning");
+                assert_eq!(decoder.format(), format::Pixel::YUV420P);
+            }
+            VideoBitDepth::Auto => panic!("unresolved encoder precision"),
+        }
+    });
 }

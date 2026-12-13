@@ -79,30 +79,52 @@ struct Model {
     }
     Model(const void* bytes, size_t length, int id, int cpu_threads, int preference) {
         initialize(bytes, length, cpu_threads, preference);
-        const std::vector<const char*> names = id == 197
-            ? std::vector<const char*>{"ctt_h_img", "ctt_l_img", "sty_l_img"}
-            : id == 198 ? std::vector<const char*>{"input"}
-            : std::vector<const char*>{"input_0", "input_1", "mask_0", "mask_1"};
-        const std::vector<std::vector<int>> shapes = id == 197
-            ? std::vector<std::vector<int>>{{1,3,289,17},{1,3,256,256},{1,1,1,256}}
-            : id == 198 ? std::vector<std::vector<int>>{{1,3,224,224}}
-            : std::vector<std::vector<int>>{{1,3,544,64},{1,3,544,64},{1,1,544,64},{1,1,544,64}};
-        for (size_t i = 0; i < names.size(); ++i) {
-            inputs.emplace_back(interpreter->getSessionInput(session, names[i]));
-            if (inputs.back().host->shape() != shapes[i])
-                throw std::runtime_error("MNN input shape differs from the verified model contract");
-        }
-        const std::vector<const char*> output_names = id == 197
-            ? std::vector<const char*>{"output"}
-            : id == 198 ? std::vector<const char*>{"avgpool"}
-            : std::vector<const char*>{"flow_f", "flow_b"};
-        const std::vector<int> expected = id == 197
-            ? std::vector<int>{1,3,289,17} : id == 198
-            ? std::vector<int>{1,576} : std::vector<int>{1,2,136,16};
-        for (auto name : output_names) {
-            outputs.emplace_back(interpreter->getSessionOutput(session, name));
-            if (outputs.back().host->shape() != expected)
-                throw std::runtime_error("MNN output shape differs from the verified model contract");
+        auto bind = [](std::vector<TensorBuffer>& buffers, MNN::Tensor* tensor,
+                       const char* name, std::vector<int> expected) {
+            buffers.emplace_back(tensor);
+            const auto actual = buffers.back().host->shape();
+            if (actual != expected) {
+                std::string message = std::string("Unexpected MNN shape for ") + name + ":";
+                for (int dimension : actual) message += " " + std::to_string(dimension);
+                throw std::runtime_error(message);
+            }
+        };
+        auto input = [&](const char* name, std::vector<int> shape) {
+            bind(inputs, interpreter->getSessionInput(session, name), name, shape);
+        };
+        auto output = [&](const char* name, std::vector<int> shape) {
+            bind(outputs, interpreter->getSessionOutput(session, name), name, shape);
+        };
+        switch (id) {
+        case 54:
+            input("image_in", {1,3,256,256});
+            output("lut_out", {1,3,1089,33});
+            break;
+        case 197:
+            input("ctt_h_img", {1,3,289,17});
+            input("ctt_l_img", {1,3,256,256});
+            input("sty_l_img", {1,1,1,256});
+            output("output", {1,3,289,17});
+            break;
+        case 198:
+            input("input", {1,3,224,224});
+            output("avgpool", {1,576});
+            break;
+        case 207:
+            input("input_0", {1,1,544,960});
+            input("input_1", {1,1,544,960});
+            output("flow_f", {1,2,136,240});
+            break;
+        case 13001:
+            input("input_0", {1,3,544,64});
+            input("input_1", {1,3,544,64});
+            input("mask_0", {1,1,544,64});
+            input("mask_1", {1,1,544,64});
+            output("flow_f", {1,2,136,16});
+            output("flow_b", {1,2,136,16});
+            break;
+        default:
+            throw std::runtime_error("Unknown MNN tensor contract");
         }
         interpreter->releaseModel();
     }
@@ -155,7 +177,7 @@ void* insta360_mnn_create(const unsigned char* bytes, size_t length, int id, int
     try {
         if (std::strcmp(MNN::getVersion(), "3.6.2") != 0)
             throw std::runtime_error("Linked MNN runtime must be version 3.6.2");
-        if (!bytes || !length || (id != 197 && id != 198 && id != 13001))
+        if (!bytes || !length || (id != 54 && id != 197 && id != 198 && id != 207 && id != 13001))
             throw std::runtime_error("Invalid MNN model arguments");
         if (cpu_threads < 1 || cpu_threads > 4)
             throw std::runtime_error("MNN CPU thread count must be in 1..=4");

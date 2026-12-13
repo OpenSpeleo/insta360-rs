@@ -42,7 +42,7 @@ fn shared_housing_ids_can_be_inspected_without_guessing_camera_specific_masks() 
             ))
         );
         assert_eq!(inspection.ambiguity, None);
-        // X3 and X4 agree on the housing, but require different radial masks.
+        // X3 and X4 agree on the housing and share a contour in Studio.
         // Rendering still needs camera evidence to resolve that geometry.
         assert!(matches!(
             resolver.resolve_metadata(

@@ -124,7 +124,7 @@ jobs:
         uses: actions/cache@v6
         with:
           path: .git/lfs/objects
-          key: sdk-lfs-${{ runner.os }}-${{ hashFiles('tests/fixtures/recordings/*.insv') }}
+          key: sdk-lfs-${{ runner.os }}-${{ hashFiles('tests/fixtures/recordings/*.[iI][nN][sS][vV]') }}
           restore-keys: sdk-lfs-${{ runner.os }}-
       - &hydrate-lfs
         name: Fetch and verify the camera recordings
@@ -301,6 +301,7 @@ jobs:
     timeout-minutes: 90
     strategy: *platforms
     env:
+      INSTA360_RS_REQUIRE_MAIN10: '1'
       CARGO_TARGET_DIR: ${{ github.workspace }}/target/sdk-tests
       INSTA360_RS_REQUIRE_UNDERWATER_AI: '1'
       INSTA360_RS_REQUIRE_AI_STITCHING: '1'

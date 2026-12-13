@@ -174,6 +174,7 @@ fn decodes_x5_raw_imu_ranges_and_aligns_to_the_first_frame() {
         is_raw_gyro: Some(true),
         first_frame_timestamp: Some(1_000_000),
         gyro_timestamp_adjust_ms: Some(1.0),
+        has_gyro_timestamp_adjust: Some(true),
         imu_range: Some(ImuRange {
             accelerometer_g: 32.0,
             gyroscope_degrees_per_second: 2_000.0,
@@ -190,6 +191,39 @@ fn decodes_x5_raw_imu_ranges_and_aligns_to_the_first_frame() {
     assert!((samples[0].angular_velocity[0] - expected).abs() < 1.0e-12);
     assert!((samples[0].angular_velocity[1] + expected).abs() < 1.0e-12);
     assert_eq!(samples[0].angular_velocity[2], 0.0);
+}
+
+#[test]
+fn aligned_motion_uses_the_same_adjustment_validity_on_both_clocks() {
+    for raw in [true, false] {
+        let mut record = Vec::new();
+        if raw {
+            raw_sample(&mut record, 12_000, [32_768; 3], [32_768; 3]);
+        } else {
+            common_sample(&mut record, 12, [0.0; 3], [0.0; 3]);
+        }
+        for (flag, adjustment, expected_us) in [
+            (None, Some(1.0), None),
+            (Some(true), None, None),
+            (Some(false), Some(1.0), Some(2_000)),
+            (Some(true), Some(1.125), Some(875)),
+            (None, Some(0.0), Some(2_000)),
+        ] {
+            let metadata = InsvMetadata {
+                is_raw_gyro: Some(raw),
+                first_frame_timestamp: Some(if raw { 10_000 } else { 10 }),
+                gyro_timestamp_adjust_ms: adjustment,
+                has_gyro_timestamp_adjust: flag,
+                ..Default::default()
+            };
+            let samples = decode_motion_record(&record, &metadata);
+            if let Some(micros) = expected_us {
+                assert_eq!(samples.unwrap()[0].timestamp, Duration::from_micros(micros));
+            } else {
+                assert!(matches!(samples, Err(Error::MissingCalibration(_))));
+            }
+        }
+    }
 }
 
 #[test]

@@ -1,9 +1,8 @@
 //! Native polynomial normalization, shared by portable CPU and GPU renderers.
 //!
-//! SDK 1.10.4 INSCoreMedia arm64: GetDegreeCoeffs 0x19f2164,
-//! GetFov 0x19f4bd4, PolyPinholeModelToInstrinsicParams 0x19f4da0.
-//! Degree and FOV jump tables are at 0x51851a0 and 0x5185384.
-//! Binary SHA-256: 3b905b46e46053d9c426c4af8bb28e449666d3ddf1c03419ab564ed2b0a01409.
+//! Studio worker arm64 GetDegreeCoeffs 0x2b802ec and GetFov 0x2b82e94.
+//! Degree and FOV jump tables are at 0x4774db0 and 0x4774f94.
+//! See docs/insv-evidence/sources.json for the binary identity.
 //! These constants are distinct from modern physical housing-conversion curves.
 
 use super::{LensProjectionModel, ParsedLens};
@@ -316,6 +315,14 @@ fn degree_coefficients(lens_id: u32) -> ([f64; 5], bool) {
         177 => [0.0, 0.06491602, 0.00100608, -3.935e-05, 5.4e-07],
         178 => [0.0, 0.06512271, 0.00058398, -2.109e-05, 2.7e-07],
         179 => [0.0, 0.0660192, 0.00030978, -1.069e-05, 1.4e-07],
+        180 => [
+            0.0,
+            0.08766666088094896,
+            0.0006719544757043954,
+            -2.371154991988507e-05,
+            4.6691677995088455e-07,
+        ],
+        186 => [0.0, 0.06604984, -0.00027653, 6.76e-06, -4e-08],
         190 => [0.0, 0.0687763, 0.00155428, -6.757e-05, 1.04e-06],
         191 => [0.0, 0.0506809, 0.00063007, -2.195e-05, 3.1e-07],
         193 => [
@@ -327,6 +334,10 @@ fn degree_coefficients(lens_id: u32) -> ([f64; 5], bool) {
         ],
         194 => [0.0, 0.05975867, -3.482e-05, 5.6e-06, -3e-08],
         195 => [0.0, 0.0480692, -7.078e-05, 2.22e-06, -1e-08],
+        200 => [0.0, 0.11063589, -5.75e-05, 1.349e-05, 0.0],
+        201 => [0.0, 0.10697494, 0.00039974, -7.76e-06, 2.8e-07],
+        202 => [0.0, 0.06926614, -3.307e-05, 5.39e-06, -5e-08],
+        203 => [0.0, 0.054216, 3.186e-05, -1.34e-06, 1e-08],
         _ => return ([0.0, 1.0, 0.0, 0.0, 0.0], false),
     };
     (coefficients, true)
@@ -358,7 +369,7 @@ fn native_fov(lens_id: u32) -> (f64, bool) {
         111 => 147.1,
         122 => 110.8,
         126 => 157.3,
-        132 => 156.0,
+        132 | 202 => 156.0,
         140 | 141 | 156 => 195.0,
         144 => 91.74627778172767,
         145 => 39.682267222317165,
@@ -366,10 +377,14 @@ fn native_fov(lens_id: u32) -> (f64, bool) {
         177 => 110.4,
         178 => 121.0,
         179 => 126.4,
+        180 => 101.0,
+        186 => 185.0,
         190 => 98.0,
         191 => 106.6,
         194 => 145.0,
         195 => 189.0,
+        200 => 90.036,
+        201 => 90.0,
         _ => return (190.0, true),
     };
     (fov, false)
@@ -402,7 +417,7 @@ mod tests {
         }
         assert_eq!(
             crate::assets::sha256(&encoded).to_hex(),
-            "58240e64f84da50bf89a8115606294f5dcf629c6e088f5b05b28db77ddfe7070"
+            "66586b6f79d4f157d210f20735e3d493be4f04350075d864805a776e930a94fd"
         );
     }
 

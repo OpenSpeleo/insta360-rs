@@ -71,7 +71,8 @@ remains inspectable without a V8 projector.
 Optical inspection compares housing, environment and lens-accessory identities
 separately from render geometry. Shared lens IDs 86/87 identify the invisible
 dive housing in water/air without a camera name, while rendering still requires
-the camera name to select the different X3 and X4 source masks.
+the camera name for profile selection. The early Studio dispatch for 86/87
+shares the same contours on X3 and X4.
 
 The registry is not a calibration database. The recording's current/original
 offset remains the sole source of per-unit intrinsics, distortion, principal
@@ -182,11 +183,12 @@ does not establish real-camera accuracy at that tolerance.
 
 ## X4 and X6 housing conversion
 
-X4 uses lens 86 underwater and 87 in air, also used by X3; the camera identity
-selects the X4-specific mask. X6/C9 uses 198 underwater and 199 in air.
-Conversion from supported V6 source optics is prepared once. Already encoded
-matching V2/V3/V6 housing offsets retain their per-unit data; converting a bare
-V3 offset through these new routes is not enabled.
+X4 uses lens 86 underwater and 87 in air. Studio routes both through the same
+early mask dispatch as X3. The camera identity selects the conversion profile.
+X6/C9 uses 198 underwater and 199 in air. Conversion from supported V6 source
+optics is prepared once. Already encoded matching V2/V3/V6 housing offsets
+retain their per-unit data; converting a bare V3 offset through these new routes
+is not enabled.
 
 The older supporting addresses in the polynomial table refer to the ARM64 image
 in **Insta360 iOS SDK 1.10.4**, artifact
@@ -240,15 +242,17 @@ new pixel focal is this scale times 9.2635. Recorded principal points,
 extrinsics and distortion slots 5–12 are preserved; `xi` changes to 2.45543. The
 X6 guard uses the same 90° scale, with separate parameters below.
 
-X4 housing mask selection is at 0x16d4a14 in `calcFisheyeMaskONEX4AndProtector`;
-it loads eleven knots and calls `fisheyeCircleMaskFromOffsetErodeMethod2` at
-0x16d537c. X6 selection is at 0x16d7ee0 in `calcFisheyeMaskC9AndProtector`,
-loads four knots from 0x5149e50 and calls Method2 at 0x16d8834. Both interpolate
-half-FOV angles before calibrated projection, then share integer rasterization,
-erosion and L2/mask5 feathering with scalar 0.24390244483947754. This
-interpolation order differs from X5 Method3, which interpolates already
-projected squared radii. Exact knot lists, FOV/blend defaults and their separate
-provenance are in the generated [housing catalog](housing-catalog.md).
+Studio arm64 `calcFisheyeMask` at `0x288d4f8` routes 86 and 87 to the shared
+contour at `0x2890340`. The supporting iOS X4 housing mask selection is at
+0x16d4a14 in `calcFisheyeMaskONEX4AndProtector`. It loads eleven knots and calls
+`fisheyeCircleMaskFromOffsetErodeMethod2` at 0x16d537c. X6 selection is at
+0x16d7ee0 in `calcFisheyeMaskC9AndProtector`, loads four knots from 0x5149e50
+and calls Method2 at 0x16d8834. Both interpolate half-FOV angles before
+calibrated projection, then share integer rasterization, erosion and L2/mask5
+feathering with scalar 0.24390244483947754. This interpolation order differs
+from X5 Method3, which interpolates already projected squared radii. Exact knot
+lists, FOV/blend defaults and their separate provenance are in the generated
+[housing catalog](housing-catalog.md).
 
 Independent QR fit goldens, the analytic X6 water equation, serialized-offset
 idempotence, repeated preparation and CPU/GPU mask parity cover these routes.
@@ -401,9 +405,18 @@ radius; it is separate from renderer clipping and blend settings.
 
 Studio arm64 `GetDegreeCoeffs` at `0x2b802ec` and its adjacent `GetFov` at
 `0x2b82e94` use dispatch tables `0x4774db0` and `0x4774f94`. All registered
-panoramic lens rows agree with the older polynomial tables. Differences in rows
-180, 186 and 200–203 concern unregistered lenses. These polynomial reference
-angles have a different role from the FOV used to clip projected rays.
+panoramic lens rows agree with the older polynomial tables. The current
+dispatcher includes Studio's coefficients for 180, 186 and 200–203. These rows
+do not establish support for additional camera layouts. Tests check the complete
+242-row coefficient and FOV table. These polynomial reference angles have a
+different role from the FOV used to clip projected rays.
+
+The distinct physical curve lookup comes from Studio arm64 `ins::Lens::getCoeff`
+at `0x41715c` with dispatch at `0x43c9124`. All 52 previously stored curves
+matched. The current table covers 121 dedicated rows including ONE R/RS family
+IDs 33, 39, 51, 59 and 62. An independent digest covers lens IDs and the
+floating-point coefficient bits. A physical curve alone never enables an optical
+conversion.
 
 The recovered SDK 1.10.4 arm64 `INSCoreMedia` symbols are `GetDegreeCoeffs` at
 `0x19f2164`, `GetFov` at `0x19f4bd4`, and `PolyPinholeModelToInstrinsicParams`

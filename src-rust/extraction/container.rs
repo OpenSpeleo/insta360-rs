@@ -14,11 +14,45 @@ use crate::{Error, InsvReader, Result};
 mod auxiliary;
 
 const MAGIC: &[u8; 32] = b"8db42d694ccc418790edff439fe026bf";
-const GYRO_MAGIC: &[u8; 32] = b"9c792b1ac55c40418d36ffb0d1d16b58";
+#[cfg(test)]
+use crate::container::v2::GYRO_MAGIC;
 const MAX_BOXES: usize = 65_536;
 const MAX_RECORDS: usize = 65_536;
 const MAX_DECODE_SIZE: u64 = 8 * 1024 * 1024;
 const COPY_BUFFER_SIZE: usize = 64 * 1024;
+
+// Metadata can fan out into one file per two wire bytes. Keep one allowance
+// across every record, eye and chapter, independent of raw preservation.
+pub(super) struct MetadataBudget {
+    bytes: u64,
+    files: usize,
+    warned: bool,
+}
+
+impl Default for MetadataBudget {
+    fn default() -> Self {
+        Self {
+            bytes: 1024 * 1024,
+            files: 4096,
+            warned: false,
+        }
+    }
+}
+
+impl MetadataBudget {
+    fn reserve(&mut self, bytes: u64, files: usize, warnings: &mut Vec<String>) -> bool {
+        if bytes > self.bytes || files > self.files {
+            if !self.warned {
+                warnings.push("V3 metadata expansion limit reached. Additional decoded settings and calibration files may be omitted. Original records are preserved.".into());
+                self.warned = true;
+            }
+            return false;
+        }
+        self.bytes -= bytes;
+        self.files -= files;
+        true
+    }
+}
 
 #[derive(Clone, Debug)]
 struct Record {
@@ -57,13 +91,19 @@ pub(super) fn extract_container(input: &Path, output_dir: &Path) -> Result<Compo
     let cancel = std::sync::atomic::AtomicBool::new(false);
     let mut callback = |_| {};
     let mut progress = ProgressTracker::new(&cancel, &mut callback, 1, 0);
-    extract_container_controlled(input, output_dir, &mut progress)
+    extract_container_controlled(
+        input,
+        output_dir,
+        &mut progress,
+        &mut MetadataBudget::default(),
+    )
 }
 
 pub(super) fn extract_container_controlled(
     input: &Path,
     output_dir: &Path,
     progress: &mut ProgressTracker<'_>,
+    budget: &mut MetadataBudget,
 ) -> Result<ComponentExtraction> {
     progress.copied(0)?;
     let file = File::open(input).map_err(|error| io_error(input, error))?;
@@ -108,7 +148,7 @@ pub(super) fn extract_container_controlled(
             trailer["directory"] = json!({"offset": offset, "size": size, "raw_path": path});
         }
         for (index, record) in tail.records.iter().enumerate() {
-            records.push(extractor.extract_record(index, record)?);
+            records.push(extractor.extract_record(index, record, budget)?);
         }
         let camera = records.iter().find_map(|record| {
             record
@@ -302,26 +342,20 @@ impl Extractor<'_, '_> {
 
     fn parse_v2(&mut self, tail: &mut Tail, metadata_size: u64) -> Result<()> {
         tail.framing = "v2";
-        let metadata_start = (self.file_size - 40)
-            .checked_sub(metadata_size)
-            .ok_or_else(|| invalid("V2 metadata length exceeds the file"))?;
-        tail.start = metadata_start;
-        tail.media_end = metadata_start;
-        tail.metadata = Some((metadata_start, metadata_size));
-        if metadata_start >= 44 {
-            let gyro_header = self.read(metadata_start - 44, 44)?;
-            if &gyro_header[12..] == GYRO_MAGIC {
-                // Preserve a recognized damaged header as part of the tail too.
-                tail.start = metadata_start - 44;
-                tail.media_end = tail.start;
-                let gyro_size = u64::from(le_u32(&gyro_header[..4]));
-                let gyro_start = tail.start.checked_sub(gyro_size).ok_or_else(|| {
-                    invalid("V2 gyro length exceeds the bytes preceding its header")
-                })?;
-                tail.start = gyro_start;
-                tail.media_end = gyro_start;
-                tail.gyro = Some((gyro_start, gyro_size));
-            }
+        let layout = crate::container::v2::V2Layout::read(
+            self.file_size,
+            metadata_size,
+            |position, size| self.read(position, size),
+        )?;
+        tail.start = layout
+            .gyro_header
+            .map_or(layout.metadata_start, |(header, _)| header);
+        tail.media_end = tail.start;
+        tail.metadata = Some((layout.metadata_start, metadata_size));
+        if let Some(gyro) = layout.gyro()? {
+            tail.start = gyro.offset;
+            tail.media_end = gyro.offset;
+            tail.gyro = Some((gyro.offset, gyro.size));
         }
         Ok(())
     }
@@ -545,7 +579,12 @@ impl Extractor<'_, '_> {
         Ok(boxes)
     }
 
-    fn extract_record(&mut self, index: usize, record: &Record) -> Result<Value> {
+    fn extract_record(
+        &mut self,
+        index: usize,
+        record: &Record,
+        budget: &mut MetadataBudget,
+    ) -> Result<Value> {
         let signature = self.read(record.offset, record.size.min(16) as usize)?;
         let extension = image_extension(&signature).unwrap_or(match (record.id, record.format) {
             (1, 1) => "pb",
@@ -562,41 +601,86 @@ impl Extractor<'_, '_> {
             "physical_index": index, "directory_index": record.directory_index, "raw_path": raw_path,
             "encoding": "opaque",
         });
+        if record.id == 1
+            && matches!(record.format, 1 | 2)
+            && !budget.reserve(record.size, 1, &mut self.warnings)
+        {
+            description["metadata_expansion_limited"] = json!(true);
+            return Ok(description);
+        }
         match (record.id, record.format) {
-            (1, 1) if record.size <= MAX_DECODE_SIZE => {
+            (1, 1) => {
                 let bytes = self.read(record.offset, record.size as usize)?;
                 match crate::container::parse_metadata(&bytes) {
                     Ok(metadata) => {
+                        let artifacts = metadata.offsets.len()
+                            + metadata.profile_extensions.len()
+                            + metadata.profile_entries().count();
+                        if !budget.reserve(0, artifacts, &mut self.warnings) {
+                            description["metadata_expansion_limited"] = json!(true);
+                            return Ok(description);
+                        }
+                        self.progress.check()?;
                         let path = PathBuf::from(format!("metadata/record-{index:04}.json"));
-                        let mut parsed = serde_json::to_value(&metadata)
-                            .map_err(|error| Error::Media(format!("could not serialize INSV metadata: {error}")))?;
+                        let mut parsed = serde_json::to_value(&metadata).map_err(|error| {
+                            Error::Media(format!("could not serialize INSV metadata: {error}"))
+                        })?;
                         parsed["capture_details"] = json!(metadata.capture_details());
                         self.write_json(&path, &parsed)?;
+                        // Every extension has a byte-exact artifact below. Keep
+                        // its byte array out of repeated manifest previews.
+                        parsed
+                            .as_object_mut()
+                            .expect("metadata is an object")
+                            .remove("profile_extensions");
                         description["encoding"] = json!("protobuf_metadata");
                         description["decoded"] = json!({"path": path, "metadata": parsed});
                         let mut calibration = Vec::new();
                         for (offset_index, offset) in metadata.offsets.iter().enumerate() {
-                            let form = if offset.original { "original" } else { "current" };
+                            let form = if offset.original {
+                                "original"
+                            } else {
+                                "current"
+                            };
                             let path = PathBuf::from(format!("calibration/record-{index:04}-offset-{offset_index:03}-v{}-{form}.txt", offset.version));
                             self.write_bytes(&path, offset.value.as_bytes())?;
                             calibration.push(json!({"version": offset.version, "original": offset.original, "path": path}));
                         }
-                        for (profile_index, profile) in metadata.profiles.iter().enumerate() {
-                            let path = PathBuf::from(format!("calibration/record-{index:04}-profile-{profile_index:03}.pb"));
-                            self.write_bytes(&path, &profile.payload)?;
-                            calibration.push(json!({"name": profile.name, "path": path}));
+                        for (extension_index, bytes) in
+                            metadata.profile_extensions.iter().enumerate()
+                        {
+                            let path = PathBuf::from(format!("calibration/record-{index:04}-extension-145-{extension_index:03}.pb"));
+                            self.write_bytes(&path, bytes)?;
+                            calibration.push(
+                                json!({"extension_index":extension_index,"field":145,"path":path}),
+                            );
+                        }
+                        for (profile_index, profile) in metadata.profile_entries().enumerate() {
+                            let path = PathBuf::from(format!(
+                                "calibration/record-{index:04}-profile-{profile_index:03}.pb"
+                            ));
+                            self.write_bytes(&path, profile.payload)?;
+                            calibration.push(json!({"name": profile.name, "path": path,
+                                "extension_index":profile.extension_index, "group":profile.group, "scalar":profile.scalar}));
                         }
                         description["calibration"] = json!(calibration);
                     }
-                    Err(error) => self.warnings.push(format!("Metadata record {index} remains opaque: {error}")),
+                    Err(error) => self
+                        .warnings
+                        .push(format!("Metadata record {index} remains opaque: {error}")),
                 }
             }
             (1, 2) => {
                 description["encoding"] = json!("json_metadata");
-                description["decoded"] = self.extract_json(record.offset, record.size, &format!("metadata/record-{index:04}.json"))?;
+                description["decoded"] = self.extract_json(
+                    record.offset,
+                    record.size,
+                    &format!("metadata/record-{index:04}.json"),
+                )?;
             }
-            (1, 1) => self.warnings.push(format!("Metadata record {index} exceeds the {MAX_DECODE_SIZE}-byte decode limit; raw payload preserved")),
-            (1, format) => self.warnings.push(format!("Metadata record {index} uses unsupported format {format}; raw payload preserved")),
+            (1, format) => self.warnings.push(format!(
+                "Metadata record {index} uses unsupported format {format}; raw payload preserved"
+            )),
             _ => {}
         }
         Ok(description)
@@ -1087,6 +1171,86 @@ mod tests {
                 &bytes[8..]
             );
         }
+    }
+
+    #[test]
+    fn optional_calibration_expansion_is_bounded_across_records_and_inputs() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let directory = tempdir().unwrap();
+        let input = directory.path().join("input.insv");
+        // One tag 145 extension, two empty children and one shooting-control message.
+        let wire = [0x8a, 9, 4, 10, 0, 10, 0, 0xa2, 13, 2, 8, 5];
+        let bytes = v3(&[(1, 1, &wire), (1, 1, &wire)], None);
+        fs::write(&input, &bytes).unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut callback = |_| {};
+        let mut progress = ProgressTracker::new(&cancel, &mut callback, 2, bytes.len() as u64);
+        for (bytes, files) in [(wire.len() as u64, 20), (1024, 4)] {
+            let mut budget = MetadataBudget {
+                bytes,
+                files,
+                warned: false,
+            };
+            for eye in 0..2 {
+                let output = directory.path().join(format!("eye-{eye}-{files}"));
+                let result =
+                    extract_container_controlled(&input, &output, &mut progress, &mut budget)
+                        .unwrap();
+                let records = result.description["records"].as_array().unwrap();
+                assert_eq!(records.len(), 2);
+                for (index, record) in records.iter().enumerate() {
+                    assert_eq!(
+                        fs::read(output.join(record["raw_path"].as_str().unwrap())).unwrap(),
+                        wire
+                    );
+                    if eye == 0 && index == 0 {
+                        assert_eq!(record["calibration"].as_array().unwrap().len(), 3);
+                        assert_eq!(
+                            record["decoded"]["metadata"]["capture_details"][0]["shooting_lut"]
+                                ["contrast_level"],
+                            5
+                        );
+                        assert_eq!(
+                            fs::read(
+                                output.join(record["calibration"][0]["path"].as_str().unwrap())
+                            )
+                            .unwrap(),
+                            wire[3..7]
+                        );
+                    } else {
+                        assert_eq!(record["metadata_expansion_limited"], true);
+                        assert!(record.get("decoded").is_none());
+                        assert!(record.get("calibration").is_none());
+                    }
+                }
+                assert_eq!(result.warnings.len(), usize::from(eye == 0));
+            }
+        }
+        cancel.store(true, Ordering::Relaxed);
+        let output = directory.path().join("cancelled");
+        assert!(matches!(
+            extract_container_controlled(
+                &input,
+                &output,
+                &mut progress,
+                &mut MetadataBudget::default()
+            ),
+            Err(Error::Cancelled)
+        ));
+        assert!(!output.exists());
+    }
+
+    #[test]
+    fn thousands_of_empty_profiles_preserve_the_record_without_expanding_files() {
+        // Field 145 holds 8192 empty length-delimited children (16384 bytes).
+        let mut wire = vec![0x8a, 9, 0x80, 0x80, 1];
+        wire.extend([10, 0].repeat(8192));
+        let (directory, result) = extract(&v3(&[(1, 1, &wire)], Some(&[0])));
+        let record = &result.description["records"][0];
+        assert_eq!(record["metadata_expansion_limited"], true);
+        assert_eq!(artifact(&directory, record, "raw_path"), wire);
+        assert_eq!(result.warnings.len(), 1);
+        assert!(!directory.path().join("output/calibration").exists());
     }
 
     #[test]

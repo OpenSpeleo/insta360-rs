@@ -20,8 +20,12 @@ mod pipeline;
 mod pipeline_impl;
 mod stabilization;
 
+#[cfg(feature = "ai-stitching")]
+pub use pipeline_impl::StillColorPlus;
+
 pub use pipeline_impl::{
-    inspect_frame_dimensions, validate_color_metadata, FrameCalibrationInfo, FrameDimensions,
+    inspect_frame_dimensions, inspect_video_bit_depth, inspect_video_bit_depth_with_cancel,
+    resolve_chapter_calibration, validate_color_metadata, FrameCalibrationInfo, FrameDimensions,
     FrameRenderInfo, FrameStitchPlan, NativeColorProcessor, RecordingFrameRenderer, RenderedFrame,
 };
 
@@ -66,6 +70,9 @@ pub enum ExportEvent {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EncoderReport {
+    /// Actual encoder input precision after opening the codec.
+    #[serde(default)]
+    pub bit_depth: crate::VideoBitDepth,
     pub name: String,
     pub hardware: bool,
     pub audio_tracks: usize,
@@ -75,6 +82,9 @@ pub struct EncoderReport {
 /// are candidates; `EncoderSelected` reports the one that actually opens.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct VideoPreflight {
+    /// Planned precision. Automatic selection can fall back at encoder open.
+    #[serde(default)]
+    pub bit_depth: crate::VideoBitDepth,
     pub projection: EquirectangularProjection,
     pub duration: Duration,
     pub frame_rate: f64,
@@ -181,12 +191,27 @@ impl Exporter {
     /// Resolves camera/calibration/timing and every implemented video option
     /// without writing output. Call off the application's UI thread.
     pub fn preflight_video(&self, options: &VideoExportOptions) -> Result<VideoPreflight> {
-        let sequence = self
-            .sequence
-            .clone()
-            .map(Ok)
-            .unwrap_or_else(|| RecordingSequence::single(self.inputs.clone()))?;
-        pipeline_impl::preflight_video(&sequence, &self.config, options)
+        self.preflight_video_with_cancel(options, &AtomicBool::new(false))
+    }
+
+    /// Cancellable preflight, including any sampling required for automatic optics.
+    pub fn preflight_video_with_cancel(
+        &self,
+        options: &VideoExportOptions,
+        cancel: &AtomicBool,
+    ) -> Result<VideoPreflight> {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(crate::Error::Cancelled);
+        }
+        let single;
+        let sequence = match &self.sequence {
+            Some(sequence) => sequence,
+            None => {
+                single = RecordingSequence::single(self.inputs.clone())?;
+                &single
+            }
+        };
+        pipeline_impl::preflight_video(sequence, &self.config, options, cancel)
     }
 
     pub fn export_frames(
@@ -283,6 +308,7 @@ impl Drop for ExportJob {
 pub(crate) struct ExportContext {
     cancel: Arc<AtomicBool>,
     events: Sender<ExportEvent>,
+    warnings: Arc<std::sync::Mutex<Vec<String>>>,
 }
 
 impl ExportContext {
@@ -295,7 +321,20 @@ impl ExportContext {
     }
 
     pub(crate) fn emit(&self, event: ExportEvent) {
+        if let ExportEvent::Warning(message) = &event {
+            let mut warnings = self.warnings.lock().unwrap_or_else(|e| e.into_inner());
+            if !warnings.contains(message) {
+                warnings.push(message.clone());
+            }
+        }
         let _ = self.events.try_send(event);
+    }
+
+    fn warnings(&self) -> Vec<String> {
+        self.warnings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 }
 
@@ -308,6 +347,7 @@ fn spawn_export(
     let context = ExportContext {
         cancel: Arc::clone(&cancel),
         events: events_tx,
+        warnings: Default::default(),
     };
     let worker = std::thread::Builder::new()
         .name("insta360-export".into())

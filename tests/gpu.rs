@@ -1011,9 +1011,12 @@ fn camera_housing_metadata_masks_match_cpu_and_reuse_gpu_frames() {
         height: 64,
     };
     let orientation = Orientation::from_euler_degrees(13.0, -21.0, 37.0).unwrap();
-    // Independently encode each housing revision in metadata, retaining the
-    // same per-unit optics. The only recipe selection authority is the lens ID.
+    // Keep the same per-unit optics across housings and alternate contours.
     for (camera, lens_id) in [
+        ("Insta360 X4", 71),
+        ("Insta360 X4", 106),
+        ("Insta360 X5", 113),
+        ("Insta360 X6", 193),
         ("Insta360 X5", 117),
         ("Insta360 X5", 118),
         ("Insta360 X5", 119),
@@ -1036,7 +1039,7 @@ fn camera_housing_metadata_masks_match_cpu_and_reuse_gpu_frames() {
         for index in [27, 54] {
             fields[index] = lens_id.to_string();
         }
-        let metadata = InsvMetadata {
+        let mut metadata = InsvMetadata {
             camera_name: Some(camera.into()),
             offsets: vec![EmbeddedOffset {
                 version: 6,
@@ -1046,6 +1049,16 @@ fn camera_housing_metadata_masks_match_cpu_and_reuse_gpu_frames() {
             blend_angle: Some(190),
             ..InsvMetadata::default()
         };
+        if matches!(lens_id, 71 | 113) {
+            metadata.unknown_fields = insta360_rs::container::decode_metadata_record(&[0xc8, 6, 2])
+                .unwrap()
+                .unknown_fields;
+        } else if lens_id == 193 {
+            metadata.recording_group = Some(insta360_rs::container::RecordingGroup {
+                capture_type: 1,
+                ..Default::default()
+            });
+        }
         let calibration = CalibrationResolver::default()
             .resolve_metadata(
                 &metadata,
@@ -1057,6 +1070,9 @@ fn camera_housing_metadata_masks_match_cpu_and_reuse_gpu_frames() {
             calibration.lenses.each_ref().map(|lens| lens.lens_type),
             [lens_id; 2]
         );
+        let report = calibration.optical_resolution.as_ref().unwrap();
+        assert_eq!(report.cooling_shell, matches!(lens_id, 71 | 113));
+        assert_eq!(report.bullet_time, lens_id == 193);
         let lenses = [textured_lens(128, 128, 0), textured_lens(128, 128, 1)];
         let expected = cpu
             .stitch_with_orientation(&lenses, &calibration, projection, orientation)

@@ -46,9 +46,10 @@ strides, matrix, range and chroma location.
 `GpuStitcher::stitch_nv12_with_motion` and `stitch_nv12_to_yuv420_with_motion`
 upload those planes directly, preserving the same calibration, masks, LUT and
 motion policy as planar YUV420. The media renderer selects this path for FFmpeg
-NV12 frames and leaves the borrowed original unchanged. P010 and unsupported
-color layouts retain the existing conversion fallback; they are never
-reinterpreted as 8-bit NV12.
+NV12 frames and leaves the borrowed original unchanged. For
+[10-bit video](sequence-stitching.md#video-precision) P010 and planar YUV420P10
+use a dedicated native path. Image and 8-bit exports still use the compatible
+conversion fallback for P010.
 
 `StitchConfig::backend` controls image reconstruction:
 
@@ -93,11 +94,16 @@ equations and limits.
 Explicit `Hardware` fails if no named hardware encoder can be opened. Export
 decoding remains software, while native random-access previews have a separate
 hardware-decoding policy. Native GPU codec surfaces are not exposed. `Auto`
-tries hardware HEVC encoders first regardless of the panorama renderer and falls
-back to software when hardware candidates are unavailable or fail to open. It
-does not yet restart after a mid-stream encoder failure. Encoder policy and
-fallback-order tests cover strict hardware/software selection and automatic
-fallback without requiring a physical GPU.
+tries hardware HEVC encoders first at each eligible precision, then software. A
+failure after encoding starts ends the export.
+
+`VideoExportOptions::bit_depth` defaults to `VideoBitDepth::Auto`. For
+[10-bit SDR sources](sequence-stitching.md#video-precision), automatic selection
+tries every compatible Main 10 encoder before reducing precision. Use `Ten` to
+require Main 10 or `Eight` for compatibility. `media::inspect_video_bit_depth`
+checks source formats and the default encoder policy.
+`VideoPreflight::bit_depth` includes the requested acceleration policy.
+`ExportResult::video_bit_depth` reports the actual depth or `None` for images.
 
 `VideoExportOptions::start` and `VideoExportOptions::duration` select a
 source-relative half-open interval `[start, start + duration)`. Either may be
@@ -285,11 +291,10 @@ cuts; `Drop` omits audio. See [sequence stitching](sequence-stitching.md) for
 preflight, chapter motion continuity, clipping, unsupported layouts and
 qualification.
 
-GPU export consumes retained decoded YUV420P planes directly when possible and
-can return encoder-ready YUV420P after GPU stitching. Other decoded layouts use
-CPU RGB conversion before upload. Both image RGB and video YUV results are read
-back synchronously; the public API does not yet expose asynchronous GPU frame
-slots or zero-copy surfaces.
+GPU export supports direct YUV420P and NV12 uploads and can return encoder-ready
+8-bit YUV420P. For 10-bit video it uploads YUV420P10 or P010 and returns packed
+RGB10 for conversion to the selected encoder format. Other layouts use CPU RGB
+conversion before upload. GPU readback remains synchronous.
 
 `ResolvedCalibration::lens_geometry` is resolved once. CPU and WGSL consume the
 same half-FOV and blend angle, while per-unit intrinsics/extrinsics remain from
@@ -307,10 +312,16 @@ serialized lenses without the optional prepared field remain inspectable and
 need a refresh before rendering. CPU and GPU reject invalid or stale
 normalization before producing output. See [calibration](calibration.md).
 
-`BundledAssetProvider::manifest()` returns the validated manifest for the 51
+`BundledAssetProvider::manifest()` returns the validated manifest for the 48
 embedded Insta360/Studio payloads. `BUNDLED_MANIFEST` exposes its original JSON,
 and `BundledAssetProvider` loads payloads without filesystem access.
 Applications can continue to supply directory or in-memory providers.
+
+`media::resolve_chapter_calibration` resolves recorded optics first. A supported
+ambiguous guard or housing declaration can trigger a bounded
+[image comparison](housings.md#image-based-resolution). This call accepts a
+cancellation flag. Successful estimates carry `OpticalEvidence::ImageAlignment`.
+Metadata inspection alone never decodes video to infer these values.
 
 `ModelBundle::load_verified_for` applies `Disabled`, `Automatic`, or `Required`
 policy after camera/lens/target compatibility selection. It validates byte
@@ -420,6 +431,12 @@ those cameras. A request to convert without a matching profile fails with
 `GpuStitcher::set_color_lut`. See [runtime asset usage](asset-usage.md) for
 metadata precedence and scope.
 
+`StitchConfig::color_plus` and `StitchConfig::deflicker` default to false. They
+enable adaptive color and temporal exposure smoothing independently on RGB8
+media renders with the `ai-stitching` feature. A single frame can use ColorPlus.
+Deflicker requires adjacent frames for correction. See
+[processing order and reset rules](asset-usage.md#colorplus-and-deflicker).
+
 HEVC output declares limited (MPEG) range on the encoder and submitted YUV420
 frames for both RGB conversion and direct GPU YUV. Range describes the encoded
 sample levels independently of color conversion; Rec.709 primaries and transfer
@@ -503,6 +520,23 @@ reference-image and file-export tests remain required. These checks establish
 temporal ownership and timing contracts; they do not establish 4K60 throughput,
 physical-GPU performance or real-camera visual qualification.
 
+## Capture metadata and V2 recordings
+
+`InsvReader::inspect` and `metadata` expose V2 and V3 format-2 JSON in
+`InsvMetadata::json_metadata` and the optional V2 gyro envelope range in
+`v2_gyro`. V2 has no indexed records. JSON keys remain descriptive.
+
+Use `InsvMetadata::profile_entries()` to iterate individual field-145 children
+in wire order, including unknown and repeated names. Each entry borrows its
+payload from `profile_extensions`. A recognized group-2 scalar is descriptive.
+Existing probe clients can continue using the unique `optical_profiles` list.
+
+The [capture field registry](INSV_FORMAT.md#field-registry) describes the
+supplemental capture settings and the distinction between a declaration and a
+supported processing path. `requires_rate_mapping()` flags retiming evidence.
+Use `InsvInspection::supports_realtime_clock()` to check eligibility across the
+full metadata and record inventory before using a real-time mapper.
+
 ## X4 recording access
 
 `InsvMetadata::capture_details()` exposes supplemental protobuf declarations;
@@ -561,6 +595,8 @@ qualified capture timings available and are reported by `source_error()`.
 
 The timing result identifies the physical input and vendor exposure record. It
 marks record 4 as shared only when that record serves both lenses in one file.
+`InputSet::selected_pairs` can also recognize
+[renamed simultaneous lenses](recording-sequences.md) in an explicit selection.
 For a simultaneous `_00_`/`_10_` pair the primary file qualifies A. The
 companion clock and its link to the body IMU have no qualified model. B timing
 and attitude queries return a missing-capability error. The primary file's raw

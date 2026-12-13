@@ -1,4 +1,4 @@
-"""Public installed bindings and independent playback of all three camera recordings."""
+"""Public installed bindings and independent playback of the camera recordings."""
 
 import functools
 import json
@@ -34,7 +34,11 @@ def extradata(stream):
 
 def catalog():
     manifest = CHECKOUT_RECORDINGS.with_suffix(".json")
-    rows = json.loads(manifest.read_text(encoding="utf-8"))["recordings"]
+    entries = json.loads(manifest.read_text(encoding="utf-8"))
+    rows = entries["recordings"]
+    for row in rows:
+        ((original,),) = entries["layouts"][row["id"]]["chapters"]
+        row["filename"] = original["name"]
     if not rows:
         raise ValueError(f"No recordings in {manifest}")
     return rows
@@ -75,7 +79,7 @@ class RecordingChecks:
         self.source = (
             Path(override)
             if override
-            else Path(directory or CHECKOUT_RECORDINGS) / f"insta360-{name}.insv"
+            else Path(directory or CHECKOUT_RECORDINGS) / fixture["filename"]
         )
         if not (override or directory):
             if not self.source.exists():
@@ -117,7 +121,62 @@ class RecordingChecks:
                 duration=self.duration,
             )
             self.assertEqual(result.frames_written, 5)
-            self.check_movie(source, path)
+            self.check_movie(source, path, result.video_bit_depth)
+            if self.recording["sdk"]["pixel_format"] != "yuv420p10le":
+                return
+            if os.environ.get("INSTA360_RS_REQUIRE_MAIN10") == "1":
+                self.assertEqual(result.video_bit_depth, api.VideoBitDepth.TEN)
+                strict = root / "strict.mp4"
+                result = api.export_video(
+                    source,
+                    strict,
+                    config=config,
+                    audio=api.AudioPolicy.COPY,
+                    acceleration=api.MediaAcceleration.SOFTWARE,
+                    bit_depth=api.VideoBitDepth.TEN,
+                    start=self.start,
+                    duration=self.duration,
+                )
+                self.assertEqual(result.video_bit_depth, api.VideoBitDepth.TEN)
+                self.check_movie(source, strict, result.video_bit_depth)
+                raw = run_tool(
+                    "ffmpeg",
+                    "-v",
+                    "error",
+                    "-i",
+                    strict,
+                    "-frames:v",
+                    "1",
+                    "-pix_fmt",
+                    "yuv420p10le",
+                    "-f",
+                    "rawvideo",
+                    "-",
+                )
+                self.assertEqual(len(raw), 384 * 192 * 3)
+                self.assertTrue(
+                    any(sample & 3 for sample in raw[0 : 384 * 192 * 2 : 2])
+                )
+            # The blocking API must report why the same recording lost precision.
+            enhanced = root / "enhanced.mp4"
+            result = api.export_video(
+                source,
+                enhanced,
+                config=api.StitchConfig(
+                    backend=api.ProcessingBackend.CPU,
+                    width=384,
+                    height=192,
+                    stabilization=self.stabilization,
+                    color_plus=True,
+                ),
+                audio=api.AudioPolicy.COPY,
+                acceleration=api.MediaAcceleration.SOFTWARE,
+                start=self.start,
+                duration=self.duration,
+            )
+            self.assertEqual(result.video_bit_depth, api.VideoBitDepth.EIGHT)
+            self.assertTrue(any("Color Plus" in text for text in result.warnings))
+            self.check_movie(source, enhanced, result.video_bit_depth)
 
     def test_original_stream_packets_and_both_decoded_lenses(self):
         path = self.source
@@ -238,7 +297,7 @@ class RecordingChecks:
         source = self.source
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "hardware.mp4"
-            api.export_video(
+            result = api.export_video(
                 source,
                 path,
                 config=api.StitchConfig(
@@ -252,9 +311,9 @@ class RecordingChecks:
                 start=self.start,
                 duration=self.duration,
             )
-            self.check_movie(source, path)
+            self.check_movie(source, path, result.video_bit_depth)
 
-    def check_movie(self, source, path):
+    def check_movie(self, source, path, depth):
         desc = inspect(path, "-show_streams", "-show_data")
         video, audio = desc["streams"]
         self.assertEqual(
@@ -264,6 +323,13 @@ class RecordingChecks:
         self.assertEqual(audio["codec_name"], "aac")
         config_record = extradata(video)
         self.assertEqual(config_record[0], 1)
+        self.assertIn(depth, (api.VideoBitDepth.EIGHT, api.VideoBitDepth.TEN))
+        if depth == api.VideoBitDepth.TEN:
+            self.assertEqual(self.recording["sdk"]["pixel_format"], "yuv420p10le")
+            self.assertEqual(video["pix_fmt"], "yuv420p10le")
+            self.assertEqual(video["profile"], "Main 10")
+        else:
+            self.assertEqual(video["pix_fmt"], "yuv420p")
         offset = 23
         parameter_sets = set()
         for _ in range(config_record[22]):

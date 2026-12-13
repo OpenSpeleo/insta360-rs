@@ -14,10 +14,10 @@ use crate::calibration::OffsetSource;
 use crate::color::CubeLut;
 use crate::container::{InsvMetadata, RecordedColorMode};
 use crate::{
-    AudioPolicy, BackendReport, CalibrationResolver, ColorConversion, CpuStitcher,
-    EquirectangularProjection, Error, ExportResult, FrameSelection, GpuFailure, GpuFailureCode,
-    GpuFailureStage, ImageExportOptions, ImageFormat, InputSet, LensFrame, MediaAcceleration,
-    Orientation, PanoramaFrame, ProcessingBackend, ResolvedCalibration, Result, StitchConfig,
+    AudioPolicy, BackendReport, ColorConversion, CpuStitcher, EquirectangularProjection, Error,
+    ExportResult, FrameSelection, GpuFailure, GpuFailureCode, GpuFailureStage, ImageExportOptions,
+    ImageFormat, InputSet, LensFrame, MediaAcceleration, Orientation, PanoramaFrame,
+    ProcessingBackend, ResolvedCalibration, Result, StitchConfig, VideoBitDepth,
     VideoExportOptions,
 };
 
@@ -29,6 +29,13 @@ use crate::stream::{
     allocate_video_frame, convert_scaled_rgb, scale_video_frame, set_scaler_color, RgbScaler,
 };
 
+#[path = "accessory.rs"]
+mod accessory;
+pub use accessory::resolve_chapter_calibration;
+#[path = "enhancements.rs"]
+mod enhancements;
+#[cfg(feature = "ai-stitching")]
+pub use enhancements::StillColorPlus;
 #[path = "render.rs"]
 mod render;
 pub use render::{
@@ -291,6 +298,8 @@ fn export_frames_attempt(
         started,
     );
     let result = ExportResult {
+        warnings: context.warnings(),
+        video_bit_depth: None,
         frames_written: outputs.len() as u64,
         outputs,
         elapsed: started.elapsed(),
@@ -308,6 +317,7 @@ mod sequence_export;
 #[path = "underwater_color.rs"]
 mod underwater_color;
 pub(super) use sequence_export::preflight_video;
+pub use sequence_export::{inspect_video_bit_depth, inspect_video_bit_depth_with_cancel};
 
 pub(super) fn export_video(
     inputs: crate::RecordingSequence,
@@ -475,21 +485,8 @@ fn stitch_motion(
     stabilizer.frame_motion(pts_micros)
 }
 
-// Keep calibration/container coupling in this adapter: the public calibration API is
-// intentionally evolving while the media pipeline remains an independent consumer.
-fn resolve_calibration(
-    metadata: &InsvMetadata,
-    config: &StitchConfig,
-) -> Result<ResolvedCalibration> {
-    CalibrationResolver::new(config.calibration_policy).resolve_metadata(
-        metadata,
-        &config.optical_selection(),
-        OffsetSource::Current,
-    )
-}
-
 fn unsupported_hdr() -> Error {
-    Error::MissingCapability("stitched export produces 8-bit SDR output; Dolby, PQ and HLG input require a verified HDR tone mapper; original encoded extraction remains available".into())
+    Error::MissingCapability("Stitched export supports SDR. Dolby, PQ and HLG input require a verified HDR tone mapper. Original encoded extraction remains available.".into())
 }
 
 fn validate_sdr_metadata(metadata: &InsvMetadata) -> Result<()> {
@@ -609,6 +606,7 @@ enum SessionRenderer {
 
 enum StitchedVideoFrame {
     Rgb(PanoramaFrame),
+    Rgb10(EquirectangularProjection, Vec<u8>),
     #[cfg(feature = "gpu")]
     Yuv420(crate::gpu::GpuYuv420Output),
 }
@@ -617,6 +615,7 @@ impl StitchedVideoFrame {
     fn width(&self) -> u32 {
         match self {
             Self::Rgb(frame) => frame.width(),
+            Self::Rgb10(projection, _) => projection.width,
             #[cfg(feature = "gpu")]
             Self::Yuv420(frame) => frame.width(),
         }
@@ -625,6 +624,7 @@ impl StitchedVideoFrame {
     fn height(&self) -> u32 {
         match self {
             Self::Rgb(frame) => frame.height(),
+            Self::Rgb10(projection, _) => projection.height,
             #[cfg(feature = "gpu")]
             Self::Yuv420(frame) => frame.height(),
         }
@@ -844,7 +844,7 @@ impl StitchSession {
                         )?;
                         return match output {
                             StitchedVideoFrame::Rgb(frame) => Ok(frame),
-                            StitchedVideoFrame::Yuv420(_) => unreachable!("requested RGB output"),
+                            _ => unreachable!("requested RGB output"),
                         };
                     }
                 }
@@ -865,6 +865,56 @@ impl StitchSession {
             Some(restoration) => restoration.process(panorama),
             None => Ok(panorama),
         }
+    }
+
+    fn stitch_video_ten(
+        &mut self,
+        pair: SynchronizedPair<'_>,
+        calibration: &ResolvedCalibration,
+        projection: EquirectangularProjection,
+        motion: &FrameMotion,
+        cancel: &AtomicBool,
+    ) -> Result<StitchedVideoFrame> {
+        fn source<'a>(
+            frame: &'a DecodedVideoFrame<'_>,
+        ) -> Result<crate::stitch::Yuv42016Frame<'a>> {
+            validate_transfer(frame.format.color.transfer)?;
+            match frame.stitch_source()? {
+                Some(StitchSource::Yuv42016(source)) if source.bit_depth == 10 => Ok(source),
+                _ => Err(Error::MissingCapability(
+                    "10-bit export requires native 10-bit YUV420 with supported color metadata on every frame".into(),
+                )),
+            }
+        }
+        let frames = [source(&pair.frames[0])?, source(&pair.frames[1])?];
+        self.prepare_stitch_plan(&pair, calibration, motion, cancel)?;
+        let bytes = match &self.renderer {
+            SessionRenderer::Cpu(stitcher) => stitcher.stitch_rgb10(
+                &frames.map(StitchSource::Yuv42016),
+                calibration,
+                projection,
+                motion,
+                self.current_plan.as_deref(),
+                self.color_lut.as_deref(),
+            )?,
+            #[cfg(feature = "gpu")]
+            SessionRenderer::Gpu(stitcher) => {
+                use crate::gpu::{GpuOutputKind, GpuRenderedFrame, GpuSourceFrames};
+                let GpuRenderedFrame::Rgb10(bytes) = stitcher.stitch_sources(
+                    GpuSourceFrames::Yuv10(&frames),
+                    calibration,
+                    projection,
+                    motion,
+                    GpuOutputKind::Rgb10.into(),
+                    self.current_plan.as_deref(),
+                )?
+                else {
+                    unreachable!("requested ten-bit RGB output")
+                };
+                bytes
+            }
+        };
+        Ok(StitchedVideoFrame::Rgb10(projection, bytes))
     }
 
     fn stitch_video(
@@ -1007,7 +1057,7 @@ fn stitch_decoded_gpu_planned(
         crate::gpu::GpuOutputKind::Rgb.into(),
     )? {
         StitchedVideoFrame::Rgb(frame) => Ok(frame),
-        StitchedVideoFrame::Yuv420(_) => unreachable!("requested RGB output"),
+        _ => unreachable!("requested RGB output"),
     }
 }
 
@@ -1105,6 +1155,7 @@ fn stitch_decoded_gpu_output(
     };
     Ok(match rendered {
         GpuRenderedFrame::Rgb(frame) => StitchedVideoFrame::Rgb(frame),
+        GpuRenderedFrame::Rgb10(bytes) => StitchedVideoFrame::Rgb10(projection, bytes),
         GpuRenderedFrame::Yuv420(frame) => StitchedVideoFrame::Yuv420(frame),
     })
 }
@@ -1161,11 +1212,27 @@ fn rgb_to_yuv_scaler(
     height: u32,
     rec709: bool,
 ) -> Result<ffmpeg::software::scaling::Context> {
-    let mut scaler = ffmpeg::software::scaling::Context::get(
-        ffmpeg::format::Pixel::RGB24,
+    rgb_scaler(
         width,
         height,
+        rec709,
+        ffmpeg::format::Pixel::RGB24,
         ffmpeg::format::Pixel::YUV420P,
+    )
+}
+
+fn rgb_scaler(
+    width: u32,
+    height: u32,
+    rec709: bool,
+    input: ffmpeg::format::Pixel,
+    output: ffmpeg::format::Pixel,
+) -> Result<ffmpeg::software::scaling::Context> {
+    let mut scaler = ffmpeg::software::scaling::Context::get(
+        input,
+        width,
+        height,
+        output,
         width,
         height,
         ffmpeg::software::scaling::Flags::BILINEAR,
@@ -1205,9 +1272,8 @@ impl SynchronizedPair<'_> {
 
 /// Plane and color description captured while the owning AVFrame is alive.
 ///
-/// This is deliberately independent from the CPU `LensFrame`: a future GPU
-/// importer can inspect and upload each original plane without another decode
-/// or an eager RGB conversion.
+/// The renderer borrows each original plane without another decode or an
+/// eager RGB conversion.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct DecodedVideoFormat {
     pixel_format: ffmpeg::format::Pixel,
@@ -1258,6 +1324,23 @@ struct VideoColorInfo {
     chroma_location: ffmpeg::util::chroma::Location,
 }
 
+/// One format table for export planning and frame access. Entries give
+/// component precision, least-significant padding, byte order and UV packing.
+fn high_depth_yuv420_layout(format: ffmpeg::format::Pixel) -> Option<(u8, u8, bool, bool)> {
+    use ffmpeg::format::Pixel;
+    Some(match format {
+        Pixel::P010LE => (10, 6, false, true),
+        Pixel::P010BE => (10, 6, true, true),
+        Pixel::YUV420P10LE => (10, 0, false, false),
+        Pixel::YUV420P10BE => (10, 0, true, false),
+        Pixel::YUV420P12LE => (12, 0, false, false),
+        Pixel::YUV420P12BE => (12, 0, true, false),
+        Pixel::YUV420P16LE => (16, 0, false, false),
+        Pixel::YUV420P16BE => (16, 0, true, false),
+        _ => return None,
+    })
+}
+
 struct DecodedVideoFrame<'a> {
     // The AVFrame is ref-counted by FFmpeg. Keeping it here retains both
     // software plane buffers and any future native hardware-surface payload.
@@ -1300,18 +1383,10 @@ impl<'a> DecodedVideoFrame<'a> {
             return Ok(Some(StitchSource::Nv12(frame)));
         }
         use crate::stitch::{Plane, Yuv42016Frame};
-        use ffmpeg::format::Pixel;
-        let (bit_depth, lsb_shift, big_endian, interleaved_chroma) = match self.format.pixel_format
-        {
-            Pixel::P010LE => (10, 6, false, true),
-            Pixel::P010BE => (10, 6, true, true),
-            Pixel::YUV420P10LE => (10, 0, false, false),
-            Pixel::YUV420P10BE => (10, 0, true, false),
-            Pixel::YUV420P12LE => (12, 0, false, false),
-            Pixel::YUV420P12BE => (12, 0, true, false),
-            Pixel::YUV420P16LE => (16, 0, false, false),
-            Pixel::YUV420P16BE => (16, 0, true, false),
-            _ => return Ok(None),
+        let Some((bit_depth, lsb_shift, big_endian, interleaved_chroma)) =
+            high_depth_yuv420_layout(self.format.pixel_format)
+        else {
+            return Ok(None);
         };
         let required = if interleaved_chroma { 2 } else { 3 };
         if self.format.planes.len() < required {
@@ -1319,7 +1394,9 @@ impl<'a> DecodedVideoFrame<'a> {
                 "decoded high-bit-depth YUV420 frame has missing planes".into(),
             ));
         }
-        let Some((range, matrix, chroma_location)) = self.gpu_yuv_metadata() else {
+        let Some((range, matrix, chroma_location)) =
+            self.format.color.yuv_metadata(self.format.pixel_format)
+        else {
             return Ok(None);
         };
         let plane = |index: usize| Plane {
@@ -1356,7 +1433,9 @@ impl<'a> DecodedVideoFrame<'a> {
                 "decoded planar YUV420 frame has fewer than three planes".into(),
             ));
         }
-        let Some((range, matrix, chroma_location)) = self.gpu_yuv_metadata() else {
+        let Some((range, matrix, chroma_location)) =
+            self.format.color.yuv_metadata(self.format.pixel_format)
+        else {
             return Ok(None);
         };
         Ok(Some(GpuYuv420Frame {
@@ -1393,7 +1472,9 @@ impl<'a> DecodedVideoFrame<'a> {
                 "decoded NV12 frame has fewer than two planes".into(),
             ));
         }
-        let Some((range, matrix, chroma_location)) = self.gpu_yuv_metadata() else {
+        let Some((range, matrix, chroma_location)) =
+            self.format.color.yuv_metadata(self.format.pixel_format)
+        else {
             return Ok(None);
         };
         Ok(Some(GpuNv12Frame {
@@ -1412,9 +1493,12 @@ impl<'a> DecodedVideoFrame<'a> {
             chroma_location,
         }))
     }
+}
 
-    fn gpu_yuv_metadata(
-        &self,
+impl VideoColorInfo {
+    fn yuv_metadata(
+        self,
+        pixel_format: ffmpeg::format::Pixel,
     ) -> Option<(
         crate::stitch::YuvRange,
         crate::stitch::YuvMatrix,
@@ -1423,14 +1507,14 @@ impl<'a> DecodedVideoFrame<'a> {
         use crate::stitch::{
             ChromaLocation as GpuChromaLocation, YuvMatrix as GpuYuvMatrix, YuvRange as GpuYuvRange,
         };
-        let is_full_range_format = self.format.pixel_format == ffmpeg::format::Pixel::YUVJ420P;
-        let range = match self.format.color.range {
+        let is_full_range_format = pixel_format == ffmpeg::format::Pixel::YUVJ420P;
+        let range = match self.range {
             ffmpeg::util::color::Range::JPEG => GpuYuvRange::Full,
             ffmpeg::util::color::Range::MPEG => GpuYuvRange::Limited,
             ffmpeg::util::color::Range::Unspecified if is_full_range_format => GpuYuvRange::Full,
             ffmpeg::util::color::Range::Unspecified => GpuYuvRange::Limited,
         };
-        let matrix = match self.format.color.matrix {
+        let matrix = match self.matrix {
             ffmpeg::util::color::Space::BT709 | ffmpeg::util::color::Space::Unspecified => {
                 GpuYuvMatrix::Bt709
             }
@@ -1440,7 +1524,7 @@ impl<'a> DecodedVideoFrame<'a> {
             ffmpeg::util::color::Space::BT2020NCL => GpuYuvMatrix::Bt2020,
             _ => return None,
         };
-        let chroma_location = match self.format.color.chroma_location {
+        let chroma_location = match self.chroma_location {
             ffmpeg::util::chroma::Location::Center => GpuChromaLocation::Center,
             ffmpeg::util::chroma::Location::Left => GpuChromaLocation::Left,
             ffmpeg::util::chroma::Location::Unspecified if is_full_range_format => {
@@ -1510,8 +1594,20 @@ struct HevcWriter {
 #[derive(Clone, Copy)]
 struct HevcEncodingPolicy {
     acceleration: MediaAcceleration,
+    // Auto reaches the writer only for native RGB10. Try all Main 10
+    // encoders before dropping precision on the last conversion.
+    bit_depth: VideoBitDepth,
     direct_bt709_yuv: bool,
     converted_rec709: bool,
+}
+
+fn main10_format(codec: ffmpeg::Codec) -> Option<ffmpeg::format::Pixel> {
+    use ffmpeg::format::Pixel;
+    codec
+        .video()
+        .ok()?
+        .formats()?
+        .find(|pixel| matches!(pixel, Pixel::YUV420P10LE | Pixel::P010LE))
 }
 
 impl HevcWriter {
@@ -1572,9 +1668,24 @@ impl HevcWriter {
         let rate = ffmpeg::Rational::from(frame_rate);
 
         let mut failures = Vec::new();
-        let (codec, encoder) = candidates
-            .into_iter()
-            .find_map(|codec| {
+        let depths: &[VideoBitDepth] = match policy.bit_depth {
+            VideoBitDepth::Auto => &[VideoBitDepth::Ten, VideoBitDepth::Eight],
+            VideoBitDepth::Ten => &[VideoBitDepth::Ten],
+            VideoBitDepth::Eight => &[VideoBitDepth::Eight],
+        };
+        let (codec, encoder) = depths
+            .iter()
+            .flat_map(|depth| {
+                candidates.iter().filter_map(move |&codec| {
+                    let pixel = if *depth == VideoBitDepth::Ten {
+                        main10_format(codec)?
+                    } else {
+                        ffmpeg::format::Pixel::YUV420P
+                    };
+                    Some((codec, pixel))
+                })
+            })
+            .find_map(|(codec, pixel)| {
                 Self::open_encoder(
                     codec,
                     width,
@@ -1585,6 +1696,7 @@ impl HevcWriter {
                     time_base,
                     rate,
                     policy,
+                    pixel,
                 )
                 .inspect_err(|error| failures.push(format!("{}: {error}", codec.name())))
                 .ok()
@@ -1626,8 +1738,22 @@ impl HevcWriter {
         output
             .write_header_with(muxer_options)
             .map_err(|error| media_error("writing the MP4 header", error))?;
+        let bit_depth = match encoder.format() {
+            ffmpeg::format::Pixel::YUV420P10LE | ffmpeg::format::Pixel::P010LE => {
+                VideoBitDepth::Ten
+            }
+            _ => VideoBitDepth::Eight,
+        };
         let scaler = if policy.direct_bt709_yuv {
             None
+        } else if policy.bit_depth != VideoBitDepth::Eight {
+            Some(rgb_scaler(
+                width,
+                height,
+                true,
+                ffmpeg::format::Pixel::X2RGB10LE,
+                encoder.format(),
+            )?)
         } else {
             Some(rgb_to_yuv_scaler(width, height, policy.converted_rec709)?)
         };
@@ -1648,6 +1774,7 @@ impl HevcWriter {
             flushing: false,
             audio_last_dts: vec![None; audio_indices.len()],
             encoder_report: super::EncoderReport {
+                bit_depth,
                 name: codec.name().to_owned(),
                 hardware: !matches!(codec.name(), "libx265" | "libkvazaar"),
                 audio_tracks: audio_indices.len(),
@@ -1668,6 +1795,7 @@ impl HevcWriter {
         time_base: ffmpeg::Rational,
         rate: ffmpeg::Rational,
         policy: HevcEncodingPolicy,
+        pixel: ffmpeg::format::Pixel,
     ) -> Result<(ffmpeg::Codec, ffmpeg::encoder::Video)> {
         let mut encoder = ffmpeg::codec::context::Context::new_with_codec(codec)
             .encoder()
@@ -1675,14 +1803,17 @@ impl HevcWriter {
             .map_err(|error| media_error("creating the HEVC encoder", error))?;
         encoder.set_width(width);
         encoder.set_height(height);
-        encoder.set_format(ffmpeg::format::Pixel::YUV420P);
+        encoder.set_format(pixel);
         // Both RGB conversion and direct GPU YUV produce limited-range samples,
         // independently of whether the source transfer curve was converted.
         encoder.set_color_range(ffmpeg::util::color::Range::MPEG);
         encoder.set_time_base(time_base);
         encoder.set_frame_rate(Some(rate));
         encoder.set_gop((frame_rate * 2.0).round().clamp(1.0, u32::MAX as f64) as u32);
-        if policy.direct_bt709_yuv || policy.converted_rec709 {
+        if policy.direct_bt709_yuv
+            || policy.converted_rec709
+            || policy.bit_depth != VideoBitDepth::Eight
+        {
             encoder.set_colorspace(ffmpeg::util::color::Space::BT709);
         }
         // The YUV matrix does not establish the RGB transfer curve or gamut.
@@ -1711,6 +1842,11 @@ impl HevcWriter {
                 .open_as(codec)
                 .map_err(|error| media_error("opening the HEVC encoder", error))?
         };
+        if encoder.format() != pixel {
+            return Err(Error::MissingCapability(
+                "HEVC encoder changed the requested pixel format".into(),
+            ));
+        }
         Ok((codec, encoder))
     }
 }
@@ -1828,32 +1964,41 @@ impl HevcWriter {
         timestamp: FrameTimestamp,
         frame_index: u64,
     ) -> Result<()> {
-        if panorama.width() != self.width || panorama.height() != self.height {
+        self.write_rgb(
+            panorama.width(),
+            panorama.height(),
+            panorama.as_rgb8(),
+            timestamp,
+            frame_index,
+        )
+    }
+
+    fn write_rgb(
+        &mut self,
+        width: u32,
+        height: u32,
+        pixels: &[u8],
+        timestamp: FrameTimestamp,
+        frame_index: u64,
+    ) -> Result<()> {
+        if width != self.width || height != self.height {
             return Err(Error::InvalidMedia(
                 "stitched video frame dimensions changed during export".into(),
             ));
         }
-        let mut rgb = allocate_video_frame(
-            ffmpeg::format::Pixel::RGB24,
-            panorama.width(),
-            panorama.height(),
-        )?;
-        copy_rgb_into_frame(panorama.as_rgb8(), &mut rgb)?;
-        let mut yuv = allocate_video_frame(
-            ffmpeg::format::Pixel::YUV420P,
-            panorama.width(),
-            panorama.height(),
-        )?;
-        scale_video_frame(
-            self.scaler.as_mut().ok_or_else(|| {
-                Error::InvalidMedia("RGB frame sent to a direct-YUV HEVC writer".into())
-            })?,
-            &rgb,
-            &mut yuv,
-        )?;
+        let scaler = self.scaler.as_mut().ok_or_else(|| {
+            Error::InvalidMedia("RGB frame sent to a direct-YUV HEVC writer".into())
+        })?;
+        let format = scaler.input().format;
+        let mut rgb = allocate_video_frame(format, width, height)?;
+        copy_rgb_into_frame(pixels, &mut rgb)?;
+        let mut yuv = allocate_video_frame(self.encoder.format(), width, height)?;
+        scale_video_frame(scaler, &rgb, &mut yuv)?;
         yuv.set_color_range(ffmpeg::util::color::Range::MPEG);
-        if self.rec709_output {
+        if self.rec709_output || format == ffmpeg::format::Pixel::X2RGB10LE {
             yuv.set_color_space(ffmpeg::util::color::Space::BT709);
+        }
+        if self.rec709_output {
             yuv.set_color_primaries(ffmpeg::util::color::Primaries::BT709);
             yuv.set_color_transfer_characteristic(
                 ffmpeg::util::color::TransferCharacteristic::BT709,
@@ -1881,6 +2026,13 @@ impl HevcWriter {
     ) -> Result<()> {
         match frame {
             StitchedVideoFrame::Rgb(panorama) => self.write(panorama, timestamp, frame_index),
+            StitchedVideoFrame::Rgb10(projection, bytes) => self.write_rgb(
+                projection.width,
+                projection.height,
+                bytes,
+                timestamp,
+                frame_index,
+            ),
             #[cfg(feature = "gpu")]
             StitchedVideoFrame::Yuv420(yuv) => self.write_yuv420(yuv, timestamp, frame_index),
         }
@@ -2015,9 +2167,14 @@ impl HevcWriter {
 }
 
 fn copy_rgb_into_frame(rgb: &[u8], frame: &mut ffmpeg::frame::Video) -> Result<()> {
+    let bytes_per_pixel = if frame.format() == ffmpeg::format::Pixel::X2RGB10LE {
+        4
+    } else {
+        RGB_CHANNELS
+    };
     let row_len = usize::try_from(frame.width())
         .ok()
-        .and_then(|width| width.checked_mul(RGB_CHANNELS))
+        .and_then(|width| width.checked_mul(bytes_per_pixel))
         .ok_or_else(|| Error::InvalidMedia("RGB row size overflowed".into()))?;
     let height = frame.height() as usize;
     let expected = row_len
@@ -2415,6 +2572,7 @@ mod tests {
         ExportContext {
             cancel: Arc::new(AtomicBool::new(false)),
             events,
+            warnings: Default::default(),
         }
     }
 
@@ -2840,6 +2998,192 @@ mod tests {
         }
     }
 
+    #[test]
+    fn ten_bit_adjacent_codes_survive_stitching_and_hevc_color_conversion() {
+        use ffmpeg::format::Pixel;
+        ffmpeg::init().unwrap();
+        let render = |backend| {
+            let calibration =
+                crate::calibration::synthetic_dual_fisheye_calibration(32, 32).unwrap();
+            let projection = EquirectangularProjection {
+                width: 64,
+                height: 32,
+            };
+            let motion = FrameMotion::global(Orientation::IDENTITY).unwrap();
+            let mut session =
+                StitchSession::select(backend, backend, None, &test_context()).unwrap();
+            for (format, shift, big_endian) in [
+                (Pixel::YUV420P10LE, 0, false),
+                (Pixel::P010LE, 6, false),
+                (Pixel::YUV420P10BE, 0, true),
+                (Pixel::P010BE, 6, true),
+            ] {
+                // Both of these neutral grays round to the same 8-bit value.
+                let mut previous = [None, None];
+                for code in [500u16, 501] {
+                    let mut source = ffmpeg::frame::Video::new(format, 32, 32);
+                    source.set_color_space(ffmpeg::util::color::Space::BT709);
+                    source.set_color_range(ffmpeg::util::color::Range::MPEG);
+                    for plane in 0..source.planes() {
+                        let value = if plane == 0 { code } else { 512 } << shift;
+                        let bytes = if big_endian {
+                            value.to_be_bytes()
+                        } else {
+                            value.to_le_bytes()
+                        };
+                        for word in source.data_mut(plane).chunks_exact_mut(2) {
+                            word.copy_from_slice(&bytes);
+                        }
+                    }
+                    let pair = SynchronizedPair {
+                        frames: std::array::from_fn(|_| DecodedVideoFrame::borrow(&source)),
+                    };
+                    let StitchedVideoFrame::Rgb10(_, pixels) = session
+                        .stitch_video_ten(
+                            pair,
+                            &calibration,
+                            projection,
+                            &motion,
+                            &AtomicBool::new(false),
+                        )
+                        .unwrap()
+                    else {
+                        panic!("expected RGB10");
+                    };
+                    let center = ((16 * 64) + 32) * 4;
+                    let pixel = u32::from_le_bytes(pixels[center..center + 4].try_into().unwrap());
+                    let expected = ((f32::from(code) - 64.0) * 1023.0 / 876.0).round() as u32;
+                    assert_eq!(pixel, expected * 0x100401, "{backend:?} {format:?} {code}");
+                    for (index, output) in
+                        [Pixel::YUV420P10LE, Pixel::P010LE].into_iter().enumerate()
+                    {
+                        let mut rgb = allocate_video_frame(Pixel::X2RGB10LE, 64, 32).unwrap();
+                        copy_rgb_into_frame(&pixels, &mut rgb).unwrap();
+                        let mut yuv = allocate_video_frame(output, 64, 32).unwrap();
+                        let mut scaler =
+                            rgb_scaler(64, 32, true, Pixel::X2RGB10LE, output).unwrap();
+                        scale_video_frame(&mut scaler, &rgb, &mut yuv).unwrap();
+                        let start = yuv.stride(0) * 16 + 32 * 2;
+                        let luma =
+                            u16::from_le_bytes(yuv.data(0)[start..start + 2].try_into().unwrap());
+                        let actual = if output == Pixel::P010LE {
+                            luma >> 6
+                        } else {
+                            luma
+                        };
+                        // libswscale can round the RGB-to-limited-range conversion
+                        // one code high. Adjacent input values must remain distinct.
+                        assert!(
+                            actual.abs_diff(code) <= 1,
+                            "{backend:?} {format:?} to {output:?} {code} became {actual}"
+                        );
+                        if let Some(lower) = previous[index].replace(actual) {
+                            assert!(
+                                actual > lower,
+                                "ten-bit samples collapsed on {backend:?} {format:?} to {output:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        };
+        render(ProcessingBackend::Cpu);
+        #[cfg(feature = "gpu")]
+        if crate::gpu::available_adapters().is_empty() {
+            assert!(
+                std::env::var_os("INSTA360_RS_REQUIRE_GPU").is_none(),
+                "required GPU unavailable"
+            );
+        } else {
+            render(ProcessingBackend::Gpu);
+        }
+    }
+
+    #[test]
+    fn ten_bit_x6_lut_uses_unrounded_chroma_on_cpu_and_gpu() {
+        use ffmpeg::format::Pixel;
+        ffmpeg::init().unwrap();
+        let metadata = InsvMetadata {
+            camera_name: Some("Insta360 X6".into()),
+            recorded_color_mode: Some(RecordedColorMode::ILog),
+            ..Default::default()
+        };
+        let lut = resolve_color_lut(&metadata, ColorConversion::Auto)
+            .unwrap()
+            .unwrap();
+        // Two equivalent native layouts with a non-neutral full-range signal.
+        // Compute the expected color independently of either renderer.
+        let [y, cb, cr] = [503u16, 427, 628];
+        let luma = f32::from(y) / 1023.0;
+        let blue = (f32::from(cb) - 512.0) / 1023.0;
+        let red = (f32::from(cr) - 512.0) / 1023.0;
+        let converted = lut
+            .sample([
+                luma + 1.5748 * red,
+                luma - 0.187324 * blue - 0.468124 * red,
+                luma + 1.8556 * blue,
+            ])
+            .map(|c| (c.clamp(0.0, 1.0) * 1023.0).round() as u32);
+        let frames = [Pixel::YUV420P10LE, Pixel::P010LE].map(|format| {
+            let mut source = ffmpeg::frame::Video::new(format, 32, 32);
+            source.set_color_range(ffmpeg::util::color::Range::JPEG);
+            source.set_color_space(ffmpeg::util::color::Space::BT709);
+            for plane in 0..source.planes() {
+                for (index, word) in source.data_mut(plane).chunks_exact_mut(2).enumerate() {
+                    let value = match (format, plane) {
+                        (Pixel::P010LE, 0) => y << 6,
+                        (Pixel::P010LE, _) => [cb, cr][index % 2] << 6,
+                        _ => [y, cb, cr][plane],
+                    };
+                    word.copy_from_slice(&value.to_le_bytes());
+                }
+            }
+            source
+        });
+        let calibration = crate::calibration::synthetic_dual_fisheye_calibration(32, 32).unwrap();
+        let projection = EquirectangularProjection {
+            width: 64,
+            height: 32,
+        };
+        let motion = FrameMotion::global(Orientation::IDENTITY).unwrap();
+        let render = |backend| {
+            let mut session =
+                StitchSession::select(backend, backend, None, &test_context()).unwrap();
+            session.set_color_lut(Some(Arc::clone(&lut)));
+            let pair = SynchronizedPair {
+                frames: frames.each_ref().map(DecodedVideoFrame::borrow),
+            };
+            let StitchedVideoFrame::Rgb10(_, pixels) = session
+                .stitch_video_ten(
+                    pair,
+                    &calibration,
+                    projection,
+                    &motion,
+                    &AtomicBool::new(false),
+                )
+                .unwrap()
+            else {
+                panic!("expected RGB10");
+            };
+            for x in [0, 32] {
+                let start = ((16 * 64) + x) * 4;
+                let pixel = u32::from_le_bytes(pixels[start..start + 4].try_into().unwrap());
+                let rgb = [(pixel >> 20) & 1023, (pixel >> 10) & 1023, pixel & 1023];
+                for (actual, expected) in rgb.into_iter().zip(converted) {
+                    assert!(
+                        actual.abs_diff(expected) <= 1,
+                        "{backend:?} lens {x} expected {converted:?}, received {rgb:?}"
+                    );
+                }
+            }
+        };
+        render(ProcessingBackend::Cpu);
+        #[cfg(feature = "gpu")]
+        if !crate::gpu::available_adapters().is_empty() {
+            render(ProcessingBackend::Gpu);
+        }
+    }
+
     #[cfg(feature = "gpu")]
     #[test]
     fn p010_gpu_media_preserves_precision_conversion_before_rgb_upload() {
@@ -3145,10 +3489,7 @@ mod tests {
                         .unwrap()
                     {
                         StitchedVideoFrame::Rgb(frame) => frame,
-                        #[cfg(feature = "gpu")]
-                        StitchedVideoFrame::Yuv420(_) => {
-                            panic!("RGB source layouts must retain RGB encoding")
-                        }
+                        _ => panic!("RGB source layouts must retain RGB encoding"),
                     }
                 } else {
                     session
@@ -3503,8 +3844,7 @@ mod tests {
             .unwrap();
         match video {
             StitchedVideoFrame::Rgb(frame) => assert_eq!(frame.as_rgb8(), expected),
-            #[cfg(feature = "gpu")]
-            StitchedVideoFrame::Yuv420(_) => panic!("CPU session returns RGB"),
+            _ => panic!("CPU session returns RGB"),
         }
     }
 
@@ -3837,6 +4177,7 @@ mod tests {
                 30.0,
                 80,
                 HevcEncodingPolicy {
+                    bit_depth: VideoBitDepth::Eight,
                     acceleration,
                     direct_bt709_yuv: false,
                     converted_rec709: false,
@@ -3913,6 +4254,7 @@ mod tests {
                 30.0,
                 80,
                 HevcEncodingPolicy {
+                    bit_depth: VideoBitDepth::Eight,
                     acceleration: MediaAcceleration::Software,
                     direct_bt709_yuv: false,
                     converted_rec709,

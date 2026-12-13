@@ -489,6 +489,12 @@ pub struct StitchConfig {
     /// Camera-specific I-Log conversion, applied after stitching.
     #[serde(default)]
     pub color_conversion: ColorConversion,
+    /// Apply the learned ColorPlus LUT to the rendered SDR panorama.
+    #[serde(default)]
+    pub color_plus: bool,
+    /// Suppress flicker across continuous SDR frames. Independent stills lack history.
+    #[serde(default)]
+    pub deflicker: bool,
 }
 
 impl Default for StitchConfig {
@@ -506,6 +512,8 @@ impl Default for StitchConfig {
             backend: ProcessingBackend::Auto,
             projection: None,
             color_conversion: ColorConversion::Auto,
+            color_plus: false,
+            deflicker: false,
         }
     }
 }
@@ -621,8 +629,24 @@ pub enum MediaAcceleration {
     Hardware,
 }
 
+/// Bit depth of the stitched HEVC video. Explicit ten-bit export requires
+/// native ten-bit input, compatible processing and an available Main 10 encoder.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
+pub enum VideoBitDepth {
+    /// Preserve native ten-bit video where supported. Warn on downconversion.
+    #[default]
+    Auto,
+    #[cfg_attr(feature = "cli", value(name = "8"))]
+    Eight,
+    #[cfg_attr(feature = "cli", value(name = "10"))]
+    Ten,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VideoExportOptions {
+    #[serde(default)]
+    pub bit_depth: VideoBitDepth,
     pub quality: u8,
     pub audio: AudioPolicy,
     #[serde(default)]
@@ -640,6 +664,7 @@ impl Default for VideoExportOptions {
     fn default() -> Self {
         Self {
             quality: 90,
+            bit_depth: VideoBitDepth::Auto,
             audio: AudioPolicy::Copy,
             acceleration: MediaAcceleration::Auto,
             projection: None,
@@ -651,6 +676,12 @@ impl Default for VideoExportOptions {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExportResult {
+    /// Distinct export diagnostics, retained even when progress events are dropped.
+    #[serde(default)]
+    pub warnings: Vec<String>,
+    /// Actual encoded precision. Image exports and older serialized reports omit this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub video_bit_depth: Option<VideoBitDepth>,
     /// Effective optical choices and corrections used by the stitched export.
     pub optics: Option<crate::optics::OpticalResolution>,
     pub outputs: Vec<PathBuf>,

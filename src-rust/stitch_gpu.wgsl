@@ -4,7 +4,8 @@ struct FrameParams {
     output_to_camera: vec4<f32>,
     feather_dead_zone: vec4<f32>,
     lut_domain_min_size: vec4<f32>,
-    lut_domain_scale: vec4<f32>,
+    lut_domain_scale: vec3<f32>,
+    output_rgb10: u32,
 };
 
 struct LensParams {
@@ -243,16 +244,26 @@ fn project_camera(lens: LensParams, ray: vec3<f32>, clip: bool) -> vec3<f32> {
     }
 }
 
+// Ten-bit texels arrive as unmodified byte pairs in RG8 or RGBA8.
+// Reassemble each word before interpolation so filtering cannot round its bytes.
+fn read_yuv_component(bytes: vec2<f32>, metadata: u32, interleaved: bool) -> f32 {
+    if (metadata & 16u) == 0u { return bytes.x; }
+    let pair = vec2<u32>(round(bytes * 255.0));
+    let word = select(pair.x | (pair.y << 8u), pair.y | (pair.x << 8u), (metadata & 32u) != 0u);
+    return f32((word >> select(0u, 6u, interleaved)) & 1023u) / 1023.0;
+}
+
 fn yuv_to_rgb(yuv: vec3<f32>, metadata: u32) -> vec3<f32> {
     let full_range = (metadata & 1u) != 0u;
     let matrix = (metadata >> 1u) & 3u;
+    let maximum = select(255.0, 1023.0 / 4.0, (metadata & 16u) != 0u);
     var y = yuv.x;
-    var cb = yuv.y - (128.0 / 255.0);
-    var cr = yuv.z - (128.0 / 255.0);
+    var cb = yuv.y - (128.0 / maximum);
+    var cr = yuv.z - (128.0 / maximum);
     if !full_range {
-        y = (y * 255.0 - 16.0) / 219.0;
-        cb = (yuv.y * 255.0 - 128.0) / 224.0;
-        cr = (yuv.z * 255.0 - 128.0) / 224.0;
+        y = (y * maximum - 16.0) / 219.0;
+        cb = (yuv.y * maximum - 128.0) / 224.0;
+        cr = (yuv.z * maximum - 128.0) / 224.0;
     }
     var color: vec3<f32>;
     if matrix == 0u {
@@ -290,45 +301,54 @@ fn sample_yuv420(lens_index: u32, source: vec2<f32>) -> vec3<f32> {
     chroma_source.y = (source.y - 0.5) * 0.5;
     let chroma_dimensions = ceil(dimensions * 0.5);
     let chroma_coordinate = (chroma_source + vec2<f32>(0.5)) / chroma_dimensions;
-    var yuv: vec3<f32>;
-    if lens_index == 0u {
-        yuv = vec3<f32>(
-            textureSampleLevel(first_y_texture, source_sampler, luma_coordinate, 0.0).r,
-            textureSampleLevel(first_u_texture, source_sampler, chroma_coordinate, 0.0).r,
-            textureSampleLevel(first_v_texture, source_sampler, chroma_coordinate, 0.0).r,
-        );
-    } else {
-        yuv = vec3<f32>(
-            textureSampleLevel(second_y_texture, source_sampler, luma_coordinate, 0.0).r,
-            textureSampleLevel(second_u_texture, source_sampler, chroma_coordinate, 0.0).r,
-            textureSampleLevel(second_v_texture, source_sampler, chroma_coordinate, 0.0).r,
-        );
-    }
-    if lens.source.z >= 1.5 {
-        // NV12 stores U and V in the two channels of one chroma texel.
+    let ten_bit = (metadata & 16u) != 0u;
+    let interleaved = lens.source.z >= 1.5;
+    let neutral = select(128.0 / 255.0, 512.0 / 1023.0, ten_bit);
+    var yuv = vec3<f32>(64.0 / 1023.0, neutral, neutral);
+    if !ten_bit {
         if lens_index == 0u {
-            yuv.z = textureSampleLevel(first_u_texture, source_sampler, chroma_coordinate, 0.0).g;
+            yuv = vec3<f32>(
+                textureSampleLevel(first_y_texture, source_sampler, luma_coordinate, 0.0).r,
+                textureSampleLevel(first_u_texture, source_sampler, chroma_coordinate, 0.0).r,
+                textureSampleLevel(first_v_texture, source_sampler, chroma_coordinate, 0.0).r,
+            );
         } else {
-            yuv.z = textureSampleLevel(second_u_texture, source_sampler, chroma_coordinate, 0.0).g;
+            yuv = vec3<f32>(
+                textureSampleLevel(second_y_texture, source_sampler, luma_coordinate, 0.0).r,
+                textureSampleLevel(second_u_texture, source_sampler, chroma_coordinate, 0.0).r,
+                textureSampleLevel(second_v_texture, source_sampler, chroma_coordinate, 0.0).r,
+            );
+        }
+        if lens.source.z >= 1.5 {
+            // NV12 stores U and V in the two channels of one chroma texel.
+            if lens_index == 0u {
+                yuv.z = textureSampleLevel(first_u_texture, source_sampler, chroma_coordinate, 0.0).g;
+            } else {
+                yuv.z = textureSampleLevel(second_u_texture, source_sampler, chroma_coordinate, 0.0).g;
+            }
         }
     }
-    if masks.offsets[lens_index] != 0xffffffffu {
+    let masked = masks.offsets[lens_index] != 0xffffffffu;
+    if ten_bit || masked {
         let position = clamp(chroma_source, vec2<f32>(0.0), chroma_dimensions - vec2<f32>(1.0));
         let low = vec2<u32>(floor(position));
         let high = vec2<u32>(ceil(position));
         let low_row = low.y * u32(chroma_dimensions.x);
         let high_row = high.y * u32(chroma_dimensions.x);
-        let valid = vec4<bool>(
-            chroma_supported(lens_index, low_row + low.x),
-            chroma_supported(lens_index, low_row + high.x),
-            chroma_supported(lens_index, high_row + low.x),
-            chroma_supported(lens_index, high_row + high.x),
-        );
+        var valid = vec4<bool>(true);
+        if masked {
+            valid = vec4<bool>(
+                chroma_supported(lens_index, low_row + low.x),
+                chroma_supported(lens_index, low_row + high.x),
+                chroma_supported(lens_index, high_row + low.x),
+                chroma_supported(lens_index, high_row + high.x),
+            );
+        }
         // Supported chroma cells include their complete 2x2 luma footprints.
         // Their union also contains every luma interpolation tap, for either
         // chroma siting. Keep hardware interpolation throughout that interior;
         // only boundary pixels require manual support reconstruction below.
-        if all(valid) {
+        if !ten_bit && all(valid) {
             return yuv_to_rgb(yuv, metadata);
         }
         let luma_low = vec2<u32>(floor(source));
@@ -342,16 +362,16 @@ fn sample_yuv420(lens_index: u32, source: vec2<f32>) -> vec3<f32> {
         var luma = 0.0;
         var luma_support = 0.0;
         for (var i = 0u; i < 4u; i += 1u) {
-            if luma_weights[i] <= 0.0 || mask_pixel_weight(lens_index, luma_points[i]) <= 0.0 {
+            if luma_weights[i] <= 0.0 || (masked && mask_pixel_weight(lens_index, luma_points[i]) <= 0.0) {
                 continue;
             }
-            var value: f32;
+            var bytes: vec2<f32>;
             if lens_index == 0u {
-                value = textureLoad(first_y_texture, vec2<i32>(luma_points[i]), 0).r;
+                bytes = textureLoad(first_y_texture, vec2<i32>(luma_points[i]), 0).rg;
             } else {
-                value = textureLoad(second_y_texture, vec2<i32>(luma_points[i]), 0).r;
+                bytes = textureLoad(second_y_texture, vec2<i32>(luma_points[i]), 0).rg;
             }
-            luma += value * luma_weights[i];
+            luma += read_yuv_component(bytes, metadata, interleaved) * luma_weights[i];
             luma_support += luma_weights[i];
         }
         if luma_support > 0.0 {
@@ -370,23 +390,23 @@ fn sample_yuv420(lens_index: u32, source: vec2<f32>) -> vec3<f32> {
                 continue;
             }
             let p = vec2<i32>(points[i]);
-            var uv: vec2<f32>;
+            var first: vec4<f32>;
+            var second: vec2<f32>;
             if lens_index == 0u {
-                uv = vec2<f32>(textureLoad(first_u_texture, p, 0).r, textureLoad(first_v_texture, p, 0).r);
-                if lens.source.z >= 1.5 {
-                    uv = textureLoad(first_u_texture, p, 0).rg;
-                }
+                first = textureLoad(first_u_texture, p, 0);
+                if !interleaved { second = textureLoad(first_v_texture, p, 0).rg; }
             } else {
-                uv = vec2<f32>(textureLoad(second_u_texture, p, 0).r, textureLoad(second_v_texture, p, 0).r);
-                if lens.source.z >= 1.5 {
-                    uv = textureLoad(second_u_texture, p, 0).rg;
-                }
+                first = textureLoad(second_u_texture, p, 0);
+                if !interleaved { second = textureLoad(second_v_texture, p, 0).rg; }
             }
+            if interleaved { second = select(first.gb, first.ba, ten_bit); }
+            let uv = vec2<f32>(read_yuv_component(first.rg, metadata, interleaved),
+                read_yuv_component(second, metadata, interleaved));
             value += uv * weights[i];
             support += weights[i];
         }
-        yuv.y = 128.0 / 255.0;
-        yuv.z = 128.0 / 255.0;
+        yuv.y = neutral;
+        yuv.z = neutral;
         if support > 0.0 {
             yuv.y = value.x / support;
             yuv.z = value.y / support;
@@ -1015,6 +1035,12 @@ fn stitch(@builtin(global_invocation_id) id: vec3<u32>) {
                 + second_low * second.illumination_weight) / illumination_total;
             color = high + illumination;
         }
+    }
+    if frame.output_rgb10 != 0u {
+        let converted = convert_color(clamp(color, vec3<f32>(0.0), vec3<f32>(1.0)));
+        let rgb = vec3<u32>(floor(clamp(converted, vec3<f32>(0.0), vec3<f32>(1.0)) * 1023.0 + 0.5));
+        output_pixels[id.y * frame.output_size.x + id.x] = (rgb.r << 20u) | (rgb.g << 10u) | rgb.b;
+        return;
     }
     let stitched = quantize(color);
     if frame.lut_domain_min_size.w >= 2.0 {

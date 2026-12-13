@@ -74,9 +74,7 @@ if [[ $wheel_platform == macos ]]; then
 else
     x265_options+=(-DCMAKE_C_COMPILER=cl -DCMAKE_CXX_COMPILER=cl -DSTATIC_LINK_CRT=OFF)
 fi
-"$INSTA360_CMAKE" -S "$build_dir/x265_$x265_version/source" -B "$build_dir/x265-build" "${x265_options[@]}"
-"$INSTA360_CMAKE" --build "$build_dir/x265-build" --parallel "$INSTA360_WHEEL_JOBS"
-"$INSTA360_CMAKE" --install "$build_dir/x265-build"
+build_x265 "$INSTA360_CMAKE" "$wheel_platform"
 
 if [[ $wheel_platform == windows ]]; then
     # FFmpeg's MSVC flag filter maps -lz to zlib.lib and -lx265 to x265.lib.

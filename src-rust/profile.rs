@@ -134,7 +134,7 @@ pub enum MaskBoundaryInterpolation {
 /// Recipe for an accessory-specific, source-pixel radial mask.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RadialMaskRecipe {
-    /// Lower-hemisphere boundary samples. The upper hemisphere uses the last radius.
+    /// Lower-hemisphere boundary samples. The front contour caps the paired circle.
     pub lower_hemisphere_boundary: &'static [MaskBoundaryPoint],
     /// Native order of boundary interpolation and lens projection.
     pub interpolation: MaskBoundaryInterpolation,
@@ -165,20 +165,36 @@ pub struct LensProfile {
 
 impl LensProfile {
     /// Native mask for a physical lens in factory offset order. Studio uses
-    /// asymmetric contours on guarded lenses. The default has no cooling case.
+    /// asymmetric contours. This returns the ordinary video mask without a cooling case.
     pub fn mask_for_lens(self, index: usize) -> Option<RadialMaskRecipe> {
-        match index {
-            0 => self.mask_recipe,
-            1 => self.mask_recipe.map(|mut recipe| {
-                recipe.lower_hemisphere_boundary = match self.lens_id {
-                    106..=108 | 140 | 141 | 196 => X4_GUARD_SECOND,
-                    115 | 156 | 197 => X5_GUARD_SECOND,
-                    _ => recipe.lower_hemisphere_boundary,
-                };
-                recipe
-            }),
-            _ => None,
+        self.video_mask(index, false, false)
+    }
+
+    /// Select the source contour in physical lens order, before projecting the mask.
+    pub fn video_mask(
+        self,
+        index: usize,
+        cooling: bool,
+        bullet_time: bool,
+    ) -> Option<RadialMaskRecipe> {
+        let mut recipe = self.mask_recipe?;
+        if index > 1 {
+            return None;
         }
+        recipe.lower_hemisphere_boundary = match (index, self.lens_id) {
+            (0, 193) if bullet_time => X6_BULLET_FRONT,
+            (1, 193) if bullet_time => X6_BULLET_REAR,
+            (1, 193) => X6_REAR,
+            (1, 113) if cooling => X5_COOLING,
+            (1, 113) => X5_REAR,
+            (1, 115 | 156) if cooling => GUARD_COOLING,
+            (1, 115 | 156 | 197) => X5_GUARD_SECOND,
+            (1, 71) if recipe == X3_MASK => X3_STANDARD,
+            (1, 71 | 106..=108) if cooling => X4_COOLING,
+            (1, 71 | 106..=108 | 131 | 140..=142 | 196) => X4_GUARD_SECOND,
+            _ => recipe.lower_hemisphere_boundary,
+        };
+        Some(recipe)
     }
 
     /// Half of the full fisheye FOV, in radians, for projection clipping.
@@ -377,6 +393,139 @@ const fn knot(azimuth_degrees: f64, half_fov_degrees: f64) -> MaskBoundaryPoint 
         half_fov_degrees,
     }
 }
+
+const X3_STANDARD: &[MaskBoundaryPoint] = &[
+    knot(0.0, 91.0),
+    knot(13.0, 91.0),
+    knot(18.0, 92.0),
+    knot(24.0, 93.5),
+    knot(28.0, 95.5),
+    knot(37.0, 96.5),
+    knot(45.0, 96.5),
+    knot(53.5, 96.5),
+    knot(57.0, 97.5),
+    knot(61.0, 98.5),
+    knot(70.0, 99.5),
+];
+const X4_COOLING: &[MaskBoundaryPoint] = &[
+    knot(0.0, 90.80000305175781),
+    knot(14.0, 91.0),
+    knot(19.0, 91.5),
+    knot(24.0, 92.5),
+    knot(28.0, 93.5),
+    knot(37.0, 94.5),
+    knot(45.0, 94.5),
+    knot(53.5, 95.5),
+    knot(57.0, 96.5),
+    knot(61.0, 97.5),
+    knot(70.0, 99.5),
+];
+const X5_FRONT: &[MaskBoundaryPoint] = &[
+    knot(0.0, 90.5),
+    knot(11.0, 90.5),
+    knot(17.0, 92.0),
+    knot(33.0, 95.69999694824219),
+    knot(57.0, 97.0),
+];
+const X5_REAR: &[MaskBoundaryPoint] = &[
+    knot(0.0, 91.5),
+    knot(10.0, 91.5),
+    knot(15.0, 92.0),
+    knot(20.0, 93.0),
+    knot(27.0, 94.0),
+    knot(40.0, 97.0),
+];
+const X5_COOLING: &[MaskBoundaryPoint] = &[
+    knot(0.0, 90.5),
+    knot(11.0, 90.5),
+    knot(17.0, 90.5),
+    knot(20.0, 91.5),
+    knot(24.0, 92.0),
+    knot(28.0, 92.5),
+    knot(37.0, 93.0),
+    knot(45.0, 94.5),
+    knot(53.5, 95.5),
+    knot(57.0, 96.5),
+    knot(61.0, 97.0),
+];
+const GUARD_COOLING: &[MaskBoundaryPoint] = &[
+    knot(0.0, 90.5),
+    knot(11.0, 90.5),
+    knot(17.0, 90.5),
+    knot(20.0, 91.5),
+    knot(24.0, 92.0),
+    knot(28.0, 92.5),
+    knot(37.0, 93.0),
+    knot(45.0, 94.0),
+];
+const X6_FRONT: &[MaskBoundaryPoint] = &[
+    knot(0.0, 90.19999694824219),
+    knot(13.0, 90.19999694824219),
+    knot(18.0, 91.25),
+    knot(24.0, 92.25),
+    knot(28.0, 93.25),
+    knot(37.0, 94.25),
+    knot(45.0, 95.5),
+    knot(53.5, 96.5),
+    knot(57.0, 97.5),
+    knot(61.0, 98.5),
+    knot(70.0, 99.5),
+];
+const X6_REAR: &[MaskBoundaryPoint] = &[
+    knot(0.0, 91.0),
+    knot(10.0, 91.0),
+    knot(13.0, 91.0),
+    knot(18.0, 91.5),
+    knot(40.0, 95.5),
+    knot(57.0, 98.5),
+    knot(61.0, 100.0),
+];
+const X6_BULLET_FRONT: &[MaskBoundaryPoint] = &[
+    knot(0.0, 91.19999694824219),
+    knot(13.0, 91.19999694824219),
+    knot(18.0, 92.25),
+    knot(24.0, 93.25),
+    knot(28.0, 94.25),
+    knot(37.0, 95.25),
+    knot(45.0, 96.5),
+    knot(53.5, 96.5),
+    knot(57.0, 97.5),
+    knot(61.0, 98.5),
+    knot(70.0, 99.5),
+];
+const X6_BULLET_REAR: &[MaskBoundaryPoint] = &[
+    knot(0.0, 91.5),
+    knot(10.0, 91.5),
+    knot(13.0, 91.5),
+    knot(18.0, 92.0),
+    knot(40.0, 96.5),
+    knot(57.0, 98.5),
+    knot(61.0, 100.0),
+];
+
+const X3_MASK: RadialMaskRecipe = RadialMaskRecipe {
+    lower_hemisphere_boundary: X3_STANDARD,
+    provenance: studio_provenance("calcFisheyeMask 0x288d4f8, X3 0x28902f0, Method2 0x28909b4"),
+    ..X4_DIVE_MASK
+};
+const X3_DIVE_MASK: RadialMaskRecipe = RadialMaskRecipe {
+    provenance: studio_provenance("calcFisheyeMask 0x288d4f8, 86/87 override 0x2890340"),
+    ..X4_DIVE_MASK
+};
+const X5_BARE_MASK: RadialMaskRecipe = RadialMaskRecipe {
+    lower_hemisphere_boundary: X5_FRONT,
+    provenance: studio_provenance(
+        "calcFisheyeMaskONEX5AndProtector 0x28937b8, default flow version below 7",
+    ),
+    ..X5_DIVE_MASK
+};
+const X6_BARE_MASK: RadialMaskRecipe = RadialMaskRecipe {
+    lower_hemisphere_boundary: X6_FRONT,
+    provenance: studio_provenance(
+        "calcFisheyeMaskC9AndProtector 0x28959c4, bullet-time switch +0x10",
+    ),
+    ..X6_DIVE_MASK
+};
 
 const X4_GUARD_SECOND: &[MaskBoundaryPoint] = &[
     knot(0., 91.5),
@@ -613,22 +762,28 @@ const X4_AIR_LENSES: &[LensProfile] = &[
         200.0,
         "LensTypeB2LGDivingAir literal 150 at 0x1e23dc4; converter 65 at 0x5b9cad0",
     ),
-    lens!(
-        131,
-        OpticalProfile::BareAir,
-        200.0,
-        190.0,
-        "INSLensTypeB2",
-        "INSB2Lens"
-    ),
-    lens!(
-        142,
-        OpticalProfile::BareAir,
-        200.0,
-        190.0,
-        "INSLensTypeB2LG",
-        "INSB2LGLens"
-    ),
+    LensProfile {
+        mask_recipe: Some(B2_GUARD_MASK),
+        ..lens!(
+            131,
+            OpticalProfile::BareAir,
+            200.0,
+            190.0,
+            "INSLensTypeB2",
+            "INSB2Lens"
+        )
+    },
+    LensProfile {
+        mask_recipe: Some(B2_GUARD_MASK),
+        ..lens!(
+            142,
+            OpticalProfile::BareAir,
+            200.0,
+            190.0,
+            "INSLensTypeB2LG",
+            "INSB2LGLens"
+        )
+    },
     studio_accessory(
         140,
         OpticalProfile::ProtectorAS,
@@ -739,95 +894,122 @@ const X3_LENSES: &[LensProfile] = &[
         "INSLensTypeOneX3586PanoLianChuang",
         "INSOneX3586LianChuangLens"
     ),
-    lens!(
-        71,
-        OpticalProfile::BareAir,
-        200.0,
-        190.0,
-        "INSLensTypeOneX3586PanoHongJing",
-        "INSOneX3586HongJingLens"
-    ),
-    lens!(
-        76,
-        OpticalProfile::ProtectorS,
-        190.0,
-        186.0,
-        "INSLensTypeOneX3586HongJingProtect",
-        "INSOneX3586HongJingProtectLens"
-    ),
-    lens!(
-        77,
-        OpticalProfile::ProtectorA,
-        190.0,
-        186.0,
-        "INSLensTypeOneX3586HongJingSphereProtect",
-        "INSOneX3586HongJingSphereProtectLens"
-    ),
-    lens!(
-        78,
-        OpticalProfile::DiveCaseUnderwater,
-        190.0,
-        186.0,
-        "INSLensTypeOneX3586HongJingDrivingWater",
-        "INSOneX3586HongJingDrivingWaterLens"
-    ),
-    lens!(
-        79,
-        OpticalProfile::DiveCaseAir,
-        190.0,
-        186.0,
-        "INSLensTypeOneX3586HongJingDrivingAir",
-        "INSOneX3586HongJingDrivingAirLens"
-    ),
-    lens!(
-        84,
-        OpticalProfile::ProtectorAS,
-        190.0,
-        186.0,
-        "INSLensTypeOneX3SphereProtectPlasticMergeGlass",
-        "INSOneX3SphereProtectPlasticMergeGlass"
-    ),
-    lens!(
-        86,
-        OpticalProfile::InvisibleDiveCaseUnderwater,
-        190.0,
-        186.0,
-        "INSLensTypeOneX3586HongJingDivingVer2Water",
-        "INSOneX3586HongJingDivingVer2WaterLens"
-    ),
-    lens!(
-        87,
-        OpticalProfile::InvisibleDiveCaseAir,
-        190.0,
-        186.0,
-        "INSLensTypeOneX3586HongJingDivingVer2Air",
-        "INSOneX3586HongJingDivingVer2AirLens"
-    ),
+    LensProfile {
+        mask_recipe: Some(X3_MASK),
+        ..lens!(
+            71,
+            OpticalProfile::BareAir,
+            200.0,
+            190.0,
+            "INSLensTypeOneX3586PanoHongJing",
+            "INSOneX3586HongJingLens"
+        )
+    },
+    LensProfile {
+        mask_recipe: Some(X3_MASK),
+        ..lens!(
+            76,
+            OpticalProfile::ProtectorS,
+            190.0,
+            186.0,
+            "INSLensTypeOneX3586HongJingProtect",
+            "INSOneX3586HongJingProtectLens"
+        )
+    },
+    LensProfile {
+        mask_recipe: Some(X3_MASK),
+        ..lens!(
+            77,
+            OpticalProfile::ProtectorA,
+            190.0,
+            186.0,
+            "INSLensTypeOneX3586HongJingSphereProtect",
+            "INSOneX3586HongJingSphereProtectLens"
+        )
+    },
+    LensProfile {
+        mask_recipe: Some(X3_MASK),
+        ..lens!(
+            78,
+            OpticalProfile::DiveCaseUnderwater,
+            190.0,
+            186.0,
+            "INSLensTypeOneX3586HongJingDrivingWater",
+            "INSOneX3586HongJingDrivingWaterLens"
+        )
+    },
+    LensProfile {
+        mask_recipe: Some(X3_MASK),
+        ..lens!(
+            79,
+            OpticalProfile::DiveCaseAir,
+            190.0,
+            186.0,
+            "INSLensTypeOneX3586HongJingDrivingAir",
+            "INSOneX3586HongJingDrivingAirLens"
+        )
+    },
+    LensProfile {
+        mask_recipe: Some(X3_MASK),
+        ..lens!(
+            84,
+            OpticalProfile::ProtectorAS,
+            190.0,
+            186.0,
+            "INSLensTypeOneX3SphereProtectPlasticMergeGlass",
+            "INSOneX3SphereProtectPlasticMergeGlass"
+        )
+    },
+    LensProfile {
+        mask_recipe: Some(X3_DIVE_MASK),
+        ..lens!(
+            86,
+            OpticalProfile::InvisibleDiveCaseUnderwater,
+            190.0,
+            186.0,
+            "INSLensTypeOneX3586HongJingDivingVer2Water",
+            "INSOneX3586HongJingDivingVer2WaterLens"
+        )
+    },
+    LensProfile {
+        mask_recipe: Some(X3_DIVE_MASK),
+        ..lens!(
+            87,
+            OpticalProfile::InvisibleDiveCaseAir,
+            190.0,
+            186.0,
+            "INSLensTypeOneX3586HongJingDivingVer2Air",
+            "INSOneX3586HongJingDivingVer2AirLens"
+        )
+    },
 ];
 
 const X4_LENSES: &[LensProfile] = &[
     LensProfile {
-        mask_recipe: Some(X4_DIVE_MASK),
+        mask_recipe: Some(X3_DIVE_MASK),
         lens_id_provenance: binary_provenance(
             "OffsetConvert::convertOffset X4 selector 47 ->86 at 0x1e31d10; calcFisheyeMaskONEX4AndProtector selects 86/87 at 0x16d4a14",
         ),
         ..X3_LENSES[7]
     },
     LensProfile {
-        mask_recipe: Some(X4_DIVE_MASK),
+        mask_recipe: Some(X3_DIVE_MASK),
         lens_id_provenance: binary_provenance(
             "OffsetConvert::convertOffset X4 selector 48 ->87 at 0x1e31d20; calcFisheyeMaskONEX4AndProtector selects 86/87 at 0x16d4a14",
         ),
         ..X3_LENSES[8]
     },
-    lens!(
+    LensProfile {
+        mask_recipe: Some(X4_GUARD_MASK),
+        ..lens!(
         71,
         OpticalProfile::BareAir,
         200.0,
         190.0,
         "INSLensTypeOneX4586PanoHongJing",
         "INSOneX3586HongJingLens"
-    ),
+    )
+    },
     LensProfile {
         mask_recipe: Some(X4_GUARD_MASK),
         ..lens!(
@@ -864,14 +1046,17 @@ const X4_LENSES: &[LensProfile] = &[
 ];
 
 const X5_LENSES: &[LensProfile] = &[
-    lens!(
+    LensProfile {
+        mask_recipe: Some(X5_BARE_MASK),
+        ..lens!(
         113,
         OpticalProfile::BareAir,
         200.0,
         190.0,
         "INSLensTypeA3",
         "INSA3Lens"
-    ),
+    )
+    },
     LensProfile {
         lens_id: 114,
         selection: OpticalProfile::BareUnderwater.selection(),
@@ -939,14 +1124,17 @@ const X5_LENSES: &[LensProfile] = &[
 ];
 
 const X6_LENSES: &[LensProfile] = &[
-    lens!(
+    LensProfile {
+        mask_recipe: Some(X6_BARE_MASK),
+        ..lens!(
         193,
         OpticalProfile::BareAir,
         200.0,
         190.0,
         "INSLensTypeC9",
         "INSC9Lens"
-    ),
+    )
+    },
     studio_accessory(197, OpticalProfile::UnspecifiedAccessory, 190., X6_GUARD_MASK, "LensTypeC9ProtectShell, ProtectionCaseOffset 0xd96b04/0xd96b44 selector 76 for A, S and ND"),
     LensProfile {
         lens_id: 198,
@@ -1310,6 +1498,13 @@ mod tests {
         assert_eq!(underwater.fallback.full_fov_degrees, 158.);
         assert!(underwater.blend_angle_radians().is_none());
         for (camera, id, fov, interpolation, knots) in [
+            (CameraModel::X3, 71, 200., Angle, [11, 11]),
+            (CameraModel::X3, 84, 190., Angle, [11, 11]),
+            (CameraModel::X3, 86, 190., Angle, [11, 11]),
+            (CameraModel::X4, 71, 200., Angle, [11, 7]),
+            (CameraModel::X4Air, 131, 200., Angle, [11, 7]),
+            (CameraModel::X5, 113, 200., ProjectedRadius, [5, 6]),
+            (CameraModel::X6, 193, 200., Angle, [11, 7]),
             (CameraModel::X4, 107, 190., Angle, [11, 7]),
             (CameraModel::X4Air, 196, 195., Angle, [11, 7]),
             (CameraModel::X5, 115, 195., ProjectedRadius, [4, 5]),
@@ -1358,12 +1553,25 @@ mod tests {
         let mask = x5_water.mask_recipe.unwrap();
         assert_eq!(mask.lower_hemisphere_boundary, DIVE_MASK_BOUNDARY);
         assert_eq!(mask.feather_weight_per_pixel, 0.243_902_444_839_477_54);
+        let x5 = lens_profile(&CameraModel::X5, 113).unwrap();
+        let last = |mask: RadialMaskRecipe| *mask.lower_hemisphere_boundary.last().unwrap();
+        assert_eq!(last(x5.mask_for_lens(1).unwrap()), knot(40., 97.));
+        assert_eq!(last(x5.video_mask(1, true, false).unwrap()), knot(61., 97.));
+        let x4 = lens_profile(&CameraModel::X4, 71).unwrap();
         assert_eq!(
-            lens_profile(&CameraModel::X5, 113).unwrap().mask_recipe,
-            None
+            last(x4.video_mask(1, true, false).unwrap()),
+            knot(70., 99.5)
         );
 
         let x6 = lens_profile(&CameraModel::X6, 193).unwrap();
+        for (index, ordinary, bullet) in [(0, 90.2_f32, 91.2_f32), (1, 91., 91.5)] {
+            let start = |mask: RadialMaskRecipe| mask.lower_hemisphere_boundary[0].half_fov_degrees;
+            assert_eq!(start(x6.mask_for_lens(index).unwrap()), f64::from(ordinary));
+            assert_eq!(
+                start(x6.video_mask(index, false, true).unwrap()),
+                f64::from(bullet)
+            );
+        }
         assert_eq!(
             x6.fallback,
             ProjectionFallback {

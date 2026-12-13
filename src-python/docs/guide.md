@@ -135,6 +135,7 @@ the CLI:
 from insta360_rs import (
     AudioPolicy,
     MediaAcceleration,
+    VideoBitDepth,
     Environment,
     Housing,
     ProcessingBackend,
@@ -155,6 +156,7 @@ export_video(
     duration=60.0,
     audio=AudioPolicy.DROP,
     acceleration=MediaAcceleration.AUTO,
+    bit_depth=VideoBitDepth.AUTO,
     config=config,
 )
 ```
@@ -167,6 +169,13 @@ and currently selects the HEVC encoder: `SOFTWARE` and `HARDWARE` restrict the
 candidate class, while `AUTO` tries all eligible candidates in preference order
 when configuration/opening fails. It does not enable hardware decoding or
 restart after a mid-stream encoder error.
+
+Both video APIs accept `bit_depth=VideoBitDepth.AUTO` by default. Native 10-bit
+SDR is preserved when all lenses, effects and the HEVC encoder support it. For
+guaranteed 10-bit output, choose `VideoBitDepth.TEN`. It fails on 8-bit sources,
+RGB8 effects or an unavailable Main 10 encoder. Use `VideoBitDepth.EIGHT` for
+8-bit compatibility. Read `result.video_bit_depth` for the actual output depth.
+Image exports return `None` for that field.
 
 The Python API exposes both blocking `export_video` and job-based
 `start_export_video`; both accept the same `acceleration=` keyword, defaulting
@@ -215,8 +224,14 @@ config.underwater_color = UnderwaterColorOptions(
 Use Off for consistent un-restored photogrammetry data. Color processing retains
 job-local temporal state and resets across independent images and recording
 boundaries. Missing/corrupt required resources fail explicitly. The general Rust
-asset provider is not a Python export argument. SVM accessory classification and
-ColorPlus remain unavailable.
+asset provider is not a Python export argument.
+
+Use `StitchConfig(color_plus=True, deflicker=True)` for adaptive color and
+temporal exposure smoothing during RGB8 rendering. Both flags default to
+`False`. ColorPlus can process isolated frames. Deflicker starts correcting on
+the second continuous frame and resets across gaps of at least 200 ms. Both use
+the independent MNN runtime included in packaged wheels. See
+[processing order and limitations](../../docs/asset-usage.md#colorplus-and-deflicker).
 
 `config.seam_mode = SeamMode.AI` selects video AI stitching through the
 independent MNN engine included in packaged wheels. Dynamic and Optical Flow are

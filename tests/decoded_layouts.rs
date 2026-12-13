@@ -86,8 +86,14 @@ fn trailer_with_fields(
         },
         offset(lens_type, version).as_bytes(),
     );
-    integer(&mut data, 68, 0); // Explicit bare optics, independent of filename.
-    integer(&mut data, 129, 2); // Full dual-fisheye projection.
+    // The split-eye cases put an explicit offset state or projection first.
+    // Supply each default only when that singular tag has no override.
+    if !extra.starts_with(&[0xa0, 4]) {
+        integer(&mut data, 68, 0); // Explicit bare optics, independent of filename.
+    }
+    if !extra.starts_with(&[0x88, 8]) {
+        integer(&mut data, 129, 2); // Full dual-fisheye projection.
+    }
     integer(&mut data, 130, 1); // No recorded frame rotation.
     integer(
         &mut data,
@@ -720,14 +726,24 @@ fn long_legacy_sources_keep_advancing_with_bounded_queues_and_recover_after_canc
 }
 
 fn high_depth_source(directory: &Path, source: &Path, transfer: &str) -> InputSet {
-    let output = directory.join(format!("VID_{transfer}_00_002.insv"));
+    high_depth_with_layout(directory, source, transfer, "yuv420p10le", 0)
+}
+
+fn high_depth_with_layout(
+    directory: &Path,
+    source: &Path,
+    transfer: &str,
+    pixel: &str,
+    chroma: u8,
+) -> InputSet {
+    let output = directory.join(format!("VID_{transfer}_{pixel}_{chroma}_00_002.insv"));
     let transfer_id = match transfer {
         "smpte2084" => 16,
         "arib-std-b67" => 18,
         _ => 1,
     };
     let x265 = format!(
-        "pools=1:frame-threads=1:log-level=error:colorprim=1:transfer={transfer_id}:colormatrix=1"
+        "pools=1:frame-threads=1:log-level=error:colorprim=1:transfer={transfer_id}:colormatrix=1:chromaloc={chroma}"
     );
     let mut command = Command::new("ffmpeg");
     command
@@ -743,7 +759,7 @@ fn high_depth_source(directory: &Path, source: &Path, transfer: &str) -> InputSe
             "-x265-params",
             &x265,
             "-pix_fmt",
-            "yuv420p10le",
+            pixel,
             "-colorspace",
             "bt709",
             "-color_primaries",
@@ -826,6 +842,7 @@ fn packed_ten_bit_sdr_retains_native_samples_and_exports_explicit_eight_bit_outp
         .export_video(
             &video,
             VideoExportOptions {
+                bit_depth: insta360_rs::VideoBitDepth::Eight,
                 audio: AudioPolicy::Drop,
                 acceleration: MediaAcceleration::Software,
                 ..VideoExportOptions::default()
@@ -859,6 +876,185 @@ fn packed_ten_bit_sdr_retains_native_samples_and_exports_explicit_eight_bit_outp
     let mut frame = ffmpeg_next::frame::Video::empty();
     decoder.receive_frame(&mut frame).unwrap();
     assert_eq!(frame.format(), ffmpeg_next::format::Pixel::YUV420P);
+}
+
+#[test]
+fn ten_bit_video_preflight_rejects_upconversion_and_reports_downconversion() {
+    use insta360_rs::VideoBitDepth;
+    let dir = tempfile::tempdir().unwrap();
+    let source = fixture(
+        dir.path(),
+        "Insta360 ONE X2",
+        41,
+        3,
+        Layout::Packed,
+        6,
+        "0",
+        false,
+    );
+    let native = high_depth_source(dir.path(), &source.paths()[0], "bt709");
+    let eight = Exporter::new(source, config()).unwrap();
+    let auto = VideoExportOptions {
+        audio: AudioPolicy::Drop,
+        ..Default::default()
+    };
+    let ten = VideoExportOptions {
+        bit_depth: VideoBitDepth::Ten,
+        ..auto.clone()
+    };
+    assert!(matches!(
+        eight.preflight_video_with_cancel(&auto, &std::sync::atomic::AtomicBool::new(true)),
+        Err(insta360_rs::Error::Cancelled)
+    ));
+    assert_eq!(
+        eight.preflight_video(&auto).unwrap().bit_depth,
+        VideoBitDepth::Eight
+    );
+    assert!(eight
+        .preflight_video(&ten)
+        .unwrap_err()
+        .to_string()
+        .contains("native 10-bit"));
+    for (color_plus, deflicker) in [(true, false), (false, true)] {
+        let effects = Exporter::new(
+            native.clone(),
+            StitchConfig {
+                color_plus,
+                deflicker,
+                ..config()
+            },
+        )
+        .unwrap();
+        assert!(effects
+            .preflight_video(&ten)
+            .unwrap_err()
+            .to_string()
+            .contains("incompatible"));
+    }
+    let sequence = RecordingSequence::single(native.clone()).unwrap();
+    let exporter = Exporter::new(native, config()).unwrap();
+    let report = exporter.preflight_video(&auto).unwrap();
+    let (planned, _) =
+        insta360_rs::media::inspect_video_bit_depth(&sequence, &config(), VideoBitDepth::Auto)
+            .unwrap();
+    assert_eq!(planned, report.bit_depth);
+    let rgb8 = StitchConfig {
+        deflicker: true,
+        ..config()
+    };
+    let (planned, warnings) =
+        insta360_rs::media::inspect_video_bit_depth(&sequence, &rgb8, VideoBitDepth::Auto).unwrap();
+    assert_eq!(planned, VideoBitDepth::Eight);
+    assert!(warnings.iter().any(|message| message.contains("deflicker")));
+    assert!(
+        insta360_rs::media::inspect_video_bit_depth(&sequence, &rgb8, VideoBitDepth::Ten).is_err()
+    );
+    if report.bit_depth == VideoBitDepth::Eight {
+        assert!(report
+            .warnings
+            .iter()
+            .any(|message| message.contains("Main 10")));
+        assert!(exporter
+            .preflight_video(&ten)
+            .unwrap_err()
+            .to_string()
+            .contains("Main 10"));
+        return;
+    }
+    assert_eq!(
+        exporter.preflight_video(&ten).unwrap().bit_depth,
+        VideoBitDepth::Ten
+    );
+    // A registered hardware encoder can be unavailable on this machine. Auto
+    // must still publish a valid video, and Ten must never silently downgrade.
+    let automatic = exporter
+        .export_video(dir.path().join("auto.mp4"), auto)
+        .wait()
+        .unwrap();
+    let video = dir.path().join("main10.mp4");
+    let strict = exporter.export_video(&video, ten).wait();
+    if automatic.video_bit_depth == Some(VideoBitDepth::Eight) {
+        assert!(strict
+            .unwrap_err()
+            .to_string()
+            .contains("opening every eligible HEVC encoder failed"));
+        assert!(!video.exists());
+        return;
+    }
+    assert_eq!(automatic.video_bit_depth, Some(VideoBitDepth::Ten));
+    assert_eq!(strict.unwrap().video_bit_depth, Some(VideoBitDepth::Ten));
+    let input = ffmpeg_next::format::input(&video).unwrap();
+    let stream = input
+        .streams()
+        .best(ffmpeg_next::media::Type::Video)
+        .unwrap();
+    let decoder = ffmpeg_next::codec::context::Context::from_parameters(stream.parameters())
+        .unwrap()
+        .decoder()
+        .video()
+        .unwrap();
+    assert_eq!(decoder.format(), ffmpeg_next::format::Pixel::YUV420P10LE);
+}
+
+#[test]
+fn paired_cooling_selection_uses_both_lenses_and_only_supported_cameras() {
+    use insta360_rs::media::resolve_chapter_calibration;
+    let dir = tempfile::tempdir().unwrap();
+    let inputs = fixture(
+        dir.path(),
+        "Insta360 X5",
+        113,
+        6,
+        Layout::Legacy,
+        6,
+        "0",
+        false,
+    );
+    let tail_len = trailer("Insta360 X5", 113, 6, Layout::Legacy).len() as u64;
+    let sizes: Vec<_> = inputs
+        .paths()
+        .iter()
+        .map(|path| fs::metadata(path).unwrap().len() - tail_len)
+        .collect();
+    let resolve = |camera: &str, lens, fields: [&[u8]; 2]| {
+        for ((path, size), extra) in inputs.paths().iter().zip(&sizes).zip(fields) {
+            let mut file = OpenOptions::new().append(true).open(path).unwrap();
+            file.set_len(*size).unwrap();
+            file.write_all(&trailer_with_fields(camera, lens, 6, Layout::Legacy, extra))
+                .unwrap();
+        }
+        let sequence = RecordingSequence::single(inputs.clone()).unwrap();
+        resolve_chapter_calibration(&sequence.chapters[0], &config(), &AtomicBool::new(false))
+            .map(|calibration| calibration.optical_resolution.unwrap().cooling_shell)
+    };
+    let on: &[u8] = &[0xc8, 6, 2];
+    let off: &[u8] = &[0xc8, 6, 3];
+    let automatic_on: &[u8] = &[0xc8, 6, 1, 0xd0, 6, 1];
+    let automatic_off: &[u8] = &[0xc8, 6, 1, 0xd0, 6, 2];
+    for (camera, lens) in [("Insta360 X4", 71), ("Insta360 X5", 113)] {
+        for fields in [
+            [on, &[]],
+            [&[], on],
+            [on, on],
+            [on, automatic_off],
+            [&[], automatic_on],
+        ] {
+            assert!(
+                resolve(camera, lens, fields).unwrap(),
+                "{camera} {fields:?}"
+            );
+        }
+        assert!(!resolve(camera, lens, [automatic_on, off]).unwrap());
+        for fields in [[on, off], [off, on], [automatic_off, automatic_on]] {
+            assert!(resolve(camera, lens, fields)
+                .unwrap_err()
+                .to_string()
+                .contains("conflicting cooling shell"));
+        }
+    }
+    for (camera, lens) in [("Insta360 X4 Air", 131), ("Insta360 X6", 193)] {
+        assert!(!resolve(camera, lens, [on, on]).unwrap());
+    }
 }
 
 #[test]
@@ -2298,5 +2494,81 @@ fn preview_selection_preserves_track_legacy_and_packed_layout_identity() {
                 .identity(),
             expected[0]
         );
+    }
+}
+
+#[test]
+fn incompatible_high_depth_chroma_falls_back_before_render_and_strict_leaves_no_file() {
+    use insta360_rs::media::inspect_video_bit_depth_with_cancel;
+    use insta360_rs::VideoBitDepth;
+    let dir = tempfile::tempdir().unwrap();
+    let source = fixture(
+        dir.path(),
+        "Insta360 ONE X2",
+        41,
+        3,
+        Layout::Packed,
+        6,
+        "0",
+        false,
+    );
+    for (pixel, chroma) in [("yuv420p10le", 2), ("yuv422p10le", 0)] {
+        let input = high_depth_with_layout(dir.path(), &source.paths()[0], "bt709", pixel, chroma);
+        let sequence = RecordingSequence::single(input.clone()).unwrap();
+        let cancelled = AtomicBool::new(true);
+        assert!(matches!(
+            inspect_video_bit_depth_with_cancel(
+                &sequence,
+                &config(),
+                VideoBitDepth::Auto,
+                &cancelled
+            ),
+            Err(insta360_rs::Error::Cancelled)
+        ));
+        let (depth, warnings) = inspect_video_bit_depth_with_cancel(
+            &sequence,
+            &config(),
+            VideoBitDepth::Auto,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(depth, VideoBitDepth::Eight);
+        assert_eq!(warnings.len(), 1);
+        let exporter = Exporter::new(input.clone(), config()).unwrap();
+        let path = dir.path().join(format!("{pixel}.mp4"));
+        let mut options = VideoExportOptions {
+            audio: AudioPolicy::Drop,
+            bit_depth: VideoBitDepth::Ten,
+            ..Default::default()
+        };
+        assert!(exporter.preflight_video(&options).is_err());
+        assert!(exporter
+            .export_video(&path, options.clone())
+            .wait()
+            .is_err());
+        assert!(!path.exists());
+        options.bit_depth = VideoBitDepth::Auto;
+        let result = exporter.export_video(&path, options).wait().unwrap();
+        assert_eq!(result.video_bit_depth, Some(VideoBitDepth::Eight));
+        assert!(result.warnings.contains(&warnings[0]));
+        let movie = ffmpeg_next::format::input(&path).unwrap();
+        let video = movie
+            .streams()
+            .best(ffmpeg_next::media::Type::Video)
+            .unwrap();
+        let decoder = ffmpeg_next::codec::context::Context::from_parameters(video.parameters())
+            .unwrap()
+            .decoder()
+            .video()
+            .unwrap();
+        assert_eq!(decoder.format(), ffmpeg_next::format::Pixel::YUV420P);
+        fs::remove_file(&input.paths()[0]).unwrap();
+        assert!(inspect_video_bit_depth_with_cancel(
+            &sequence,
+            &config(),
+            VideoBitDepth::Eight,
+            &AtomicBool::new(false)
+        )
+        .is_ok());
     }
 }

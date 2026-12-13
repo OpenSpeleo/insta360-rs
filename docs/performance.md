@@ -73,8 +73,12 @@ conversion to GPU compute. It uploads decoded YUV420P and 8-bit NV12 directly;
 NV12 uses R8 luma and RG8 interleaved chroma textures with decoded row strides.
 This avoids full-resolution RGB conversion and scalar RGB-to-RGBA packing for
 hardware-decoded preview frames. Source surfaces still transfer to CPU memory
-before upload; this is not native GPU surface sharing. P010 and unsupported
-decoded/color layouts retain the existing CPU `swscale` RGB fallback.
+before upload; this is not native GPU surface sharing. For
+[10-bit SDR video](sequence-stitching.md#video-precision), the renderer uploads
+P010 and planar YUV420P10 byte pairs directly. The packed RGB10 panorama
+requires four bytes per pixel on readback and a CPU conversion to the selected
+encoder format. Image and 8-bit exports retain the CPU `swscale` RGB fallback
+for P010.
 
 CPU lens and stream readers configure FFmpeg's RGB scaler with the decoded
 matrix and effective color range. The scaler uses the ordinary planar YUV layout

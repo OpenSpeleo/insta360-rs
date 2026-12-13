@@ -57,6 +57,29 @@ struct MaskKey {
     recipes: [Option<RadialMaskRecipe>; 2],
 }
 
+impl MaskKey {
+    // Studio's X4, X5 and C9 routines (0x2890db8, 0x2893470 and
+    // 0x2895928) project one angular limit through both sets of intrinsics.
+    // Only erosion uses the asymmetric rear contour. Independently prepared
+    // single masks still use their own boundary.
+    fn outer_angle(&self, index: usize) -> Option<f64> {
+        let source =
+            if self.recipes[0].is_some() && self.lenses[0].lens_type == self.lenses[1].lens_type {
+                0
+            } else {
+                index
+            };
+        let last = self.recipes[source]?.lower_hemisphere_boundary.last()?;
+        // calcFisheyeMaskv sets a dedicated limit for X4 guards and B2
+        // guards/ND. Projection validity still uses the calibrated FOV.
+        let limit = match self.lenses[source].lens_type {
+            106 | 107 | 140 | 141 | 196 => 96.0,
+            _ => self.geometry[source]?.full_fov_degrees * 0.5,
+        };
+        Some(last.half_fov_degrees.min(limit))
+    }
+}
+
 /// Only the current geometry is retained. Cloned CPU stitchers share this cache.
 #[derive(Debug, Default)]
 pub(crate) struct MaskCache(Mutex<Option<(MaskKey, Arc<PreparedMasks>)>>);
@@ -106,6 +129,7 @@ impl MaskCache {
                 index,
                 key.recipes[index],
                 key.geometry[index],
+                key.outer_angle(index),
             )
         };
         let masks = if key.recipes.iter().all(Option::is_some) {
@@ -129,7 +153,7 @@ impl MaskCache {
                 }
             })?
         } else {
-            // Bare and single-mask inputs need no helper thread.
+            // Unmasked and single-mask inputs need no helper thread.
             [build(0)?, build(1)?]
         };
         let masks = Arc::new(masks);
@@ -160,6 +184,7 @@ fn build_mask(
     lens_index: usize,
     recipe: Option<RadialMaskRecipe>,
     geometry: Option<ResolvedLensGeometry>,
+    outer_angle: Option<f64>,
 ) -> Result<Option<FisheyeMask>> {
     let Some(recipe) = recipe else {
         return Ok(None);
@@ -185,6 +210,13 @@ fn build_mask(
             "housing mask requires 1..=1024 ordered finite angular boundaries and a positive feather scale",
         ));
     }
+    let canvas_half = f64::from(lens.canvas_width) * 0.5;
+    let scale_x = f64::from(dimensions.0) / canvas_half;
+    let scale_y = f64::from(dimensions.1) / f64::from(lens.canvas_height);
+    // Distances and angles must use a single unit even when a decoder
+    // scales the two axes independently. In the rotated raster each row
+    // advances along the source X axis.
+    let row_step = scale_y / scale_x;
     let center = calibration_to_source_dimensions(dimensions, lens, lens_index, lens.cx, lens.cy);
     let project_radius = |azimuth_degrees: f64, half_fov_degrees: f64| -> Result<f64> {
         let theta = half_fov_degrees.to_radians();
@@ -197,7 +229,7 @@ fn build_mask(
         let (x, y) = project_camera_ray_with_clipping(lens, ray, Some(geometry), false)
             .ok_or_else(|| invalid("housing boundary cannot be projected by this lens"))?;
         let source = calibration_to_source_dimensions(dimensions, lens, lens_index, x, y);
-        let radius = (source.0 - center.0).powi(2) + (source.1 - center.1).powi(2);
+        let radius = ((source.0 - center.0) * row_step).powi(2) + (source.1 - center.1).powi(2);
         if !radius.is_finite() || radius < 0.0 {
             return Err(invalid("housing mask radius is non-finite"));
         }
@@ -212,20 +244,7 @@ fn build_mask(
             ))
         })
         .collect::<Result<Vec<_>>>()?;
-    // Native 0x16d601c..28 caps the circle FOV by the last recipe point and
-    // the requested FOV, then projects that circle on the zero-azimuth axis.
-    // Studio's calcFisheyeMaskv supplies 96 degrees for the X4 standard
-    // guards (0x288d61c) and B2 guards and ND (0x288d6f4). The angular
-    // validity of the render itself still uses the calibrated full FOV.
-    let mask_limit = match lens.lens_type {
-        106 | 107 | 140 | 141 | 196 => 96.0,
-        _ => geometry.full_fov_degrees * 0.5,
-    };
-    let outer_angle = points
-        .last()
-        .expect("nonempty recipe")
-        .half_fov_degrees
-        .min(mask_limit);
+    let outer_angle = outer_angle.ok_or_else(|| invalid("missing housing circle limit"))?;
     let outer = project_radius(0.0, outer_angle)?;
     let width = dimensions.0 as usize;
     let height = dimensions.1 as usize;
@@ -233,9 +252,6 @@ fn build_mask(
 
     // INSCoreMedia 0x16d64cc..65c4 rasterizes a CCW-rotated image. Its
     // center is truncated in the native canvas before scaling to mask size.
-    let canvas_half = f64::from(lens.canvas_width) * 0.5;
-    let scale_x = f64::from(dimensions.0) / canvas_half;
-    let scale_y = f64::from(dimensions.1) / f64::from(lens.canvas_height);
     let native_x = lens.cx - canvas_half * lens_index as f64;
     let rotated_center = [
         lens.cy.trunc() * scale_y,
@@ -243,10 +259,10 @@ fn build_mask(
     ];
     let binary = match recipe.interpolation {
         MaskBoundaryInterpolation::ProjectedRadius => {
-            raster_mask(width, height, rotated_center, outer, &boundaries)?
+            raster_mask(width, height, rotated_center, row_step, outer, &boundaries)?
         }
         MaskBoundaryInterpolation::Angle => {
-            raster_mask_with(width, height, rotated_center, outer, |angle| {
+            raster_mask_with(width, height, rotated_center, row_step, outer, |angle| {
                 let Some(pair) = points.windows(2).find(|pair| {
                     pair[0].azimuth_degrees <= angle && angle < pair[1].azimuth_degrees
                 }) else {
@@ -276,10 +292,11 @@ fn raster_mask(
     width: usize,
     height: usize,
     center: [f64; 2],
+    row_step: f64,
     outer_squared: f64,
     boundary: &[(f64, f64)],
 ) -> Result<Vec<u8>> {
-    raster_mask_with(width, height, center, outer_squared, |angle| {
+    raster_mask_with(width, height, center, row_step, outer_squared, |angle| {
         Ok(interpolate_mask_radius_squared(
             angle,
             boundary,
@@ -292,6 +309,7 @@ fn raster_mask_with(
     width: usize,
     height: usize,
     center: [f64; 2],
+    row_step: f64,
     outer_squared: f64,
     radius_squared: impl Fn(f64) -> Result<f64>,
 ) -> Result<Vec<u8>> {
@@ -300,6 +318,8 @@ fn raster_mask_with(
     if center
         .iter()
         .any(|value| !value.is_finite() || value.abs() > 1.0e9)
+        || !row_step.is_finite()
+        || row_step <= 0.0
         || !radius.is_finite()
         || radius > 1.0e6
     {
@@ -307,20 +327,35 @@ fn raster_mask_with(
             "housing circle exceeds the raster coordinate limit",
         ));
     }
-    fill_circle(
-        &mut rotated,
-        height,
-        width,
-        [center[0] as i64, center[1] as i64],
-        radius as i64,
-    );
+    if row_step == 1.0 {
+        fill_circle(
+            &mut rotated,
+            height,
+            width,
+            [center[0] as i64, center[1] as i64],
+            radius as i64,
+        );
+    } else {
+        // An anisotropically decoded circle is an ellipse in source pixels.
+        for (row, scan) in rotated.chunks_exact_mut(height).enumerate() {
+            let dy = (row as f64 - center[1]) * row_step;
+            let remaining = outer_squared - dy * dy;
+            if remaining < 0.0 {
+                continue;
+            }
+            let dx = remaining.sqrt();
+            let start = (center[0] - dx).ceil().clamp(0.0, height as f64) as usize;
+            let end = ((center[0] + dx).floor() + 1.).clamp(0.0, height as f64) as usize;
+            scan[start..end].fill(255);
+        }
+    }
     // Native erodes from the right edge to the image midpoint and stops at
     // the first accepted pixel. The row band is cos(20°) times the circle radius.
-    let band = f64::from(f32::from_bits(0x3f708fb2)) * radius;
+    let band = f64::from(f32::from_bits(0x3f708fb2)) * radius / row_step;
     let begin = (center[1] - band).max(0.0).min(width as f64) as usize;
     let end = (center[1] + band).max(0.0).min(width as f64) as usize;
     for row in begin..end {
-        let dy = row as f64 - center[1];
+        let dy = (row as f64 - center[1]) * row_step;
         for column in (height / 2 + 1..height).rev() {
             let dx = column as f64 - center[0];
             let angle = dy.abs().atan2(dx.abs()).to_degrees();
@@ -603,6 +638,16 @@ mod tests {
     }
 
     #[test]
+    fn anisotropic_source_retains_the_same_angular_boundary_on_both_axes() {
+        let mask = raster_mask(128, 32, [16., 64.], 0.25, 100., &[(0., 100.)]).unwrap();
+        let inside = |x: usize, y: usize| mask[y * 128 + x] != 0;
+        assert!(inside(63 + 40, 16) && inside(63, 16 + 10));
+        assert!(!inside(63 + 41, 16) && !inside(63, 16 + 11));
+        assert!(inside(63 + 32, 16 - 6));
+        assert!(!inside(63 + 32, 16 - 7));
+    }
+
+    #[test]
     fn integer_circle_has_independent_scanline_golden() {
         let mut binary = vec![0; 7 * 7];
         fill_circle(&mut binary, 7, 7, [3, 3], 3);
@@ -716,7 +761,7 @@ mod tests {
             (60.0, 400.0),
             (90.0, 400.0),
         ];
-        let binary = raster_mask(64, 64, [32.0, 32.0], 400.0, &boundary).unwrap();
+        let binary = raster_mask(64, 64, [32.0, 32.0], 1.0, 400.0, &boundary).unwrap();
         assert_eq!(binary[47 * 64 + 31], 0);
         for (x, y) in [(46, 32), (16, 32), (31, 17)] {
             assert_eq!(binary[y * 64 + x], 1);
@@ -765,7 +810,7 @@ mod tests {
             blend_angle_degrees: 100.0,
             blend_angle_recorded: false,
         });
-        let angle = build_mask((128, 128), lens, 0, Some(recipe), geometry)
+        let angle = build_mask((128, 128), lens, 0, Some(recipe), geometry, Some(40.0))
             .unwrap()
             .unwrap();
         let projected = build_mask(
@@ -777,6 +822,7 @@ mod tests {
                 ..recipe
             }),
             geometry,
+            Some(40.0),
         )
         .unwrap()
         .unwrap();
@@ -890,7 +936,53 @@ mod tests {
     }
 
     #[test]
+    fn studio_outer_circle_uses_one_angle_and_each_lens_intrinsics() {
+        use crate::CameraModel::*;
+        let cache = MaskCache::default();
+        for (camera, id, angle) in [
+            (X4, 71, 99.5_f64),
+            (X4, 106, 96.),
+            (X4Air, 196, 96.),
+            (X5, 113, 97.),
+            (X6, 193, 99.5),
+        ] {
+            let mut calibration = synthetic_dual_fisheye_calibration(416, 416).unwrap();
+            let profile = crate::profile::lens_profile(&camera, id).unwrap();
+            calibration.camera_model = Some(camera);
+            calibration.lens_geometry = [Some(ResolvedLensGeometry {
+                full_fov_degrees: profile.fallback.full_fov_degrees,
+                blend_angle_degrees: 186.,
+                blend_angle_recorded: false,
+            }); 2];
+            for (lens, focal) in calibration.lenses.iter_mut().zip([140., 165.]) {
+                lens.lens_type = id;
+                lens.xi = Some(1.);
+                lens.fx = focal;
+                lens.fy = focal;
+            }
+            let masks = cache.prepare([(416, 416); 2], &calibration).unwrap();
+            // With xi = 1 and no distortion r = f * tan(theta / 2).
+            // Read the upper axis, clear of the asymmetric lower contour.
+            for (index, mask) in masks.iter().enumerate() {
+                let radius =
+                    (calibration.lenses[index].fy * (angle * 0.5).to_radians().tan()) as usize;
+                let mask = mask.as_ref().unwrap();
+                assert!(
+                    mask.pixel_weight(207, 208 - radius) > 0.,
+                    "lens {id}, eye {index}"
+                );
+                assert_eq!(
+                    mask.pixel_weight(207, 207 - radius),
+                    0.,
+                    "lens {id}, eye {index}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn paired_mask_preparation_matches_sequential_work_and_preserves_cache_error_contracts() {
+        const DIVE_CAP: f64 = 94.0;
         let dimensions = [(64, 48), (48, 64)];
         let mut calibration = synthetic_dual_fisheye_calibration(64, 64).unwrap();
         calibration.camera_model = Some(crate::CameraModel::X5);
@@ -909,7 +1001,7 @@ mod tests {
         let cache = MaskCache::default();
         for enabled in [[false, false], [false, true], [true, false], [true, true]] {
             for (lens, enabled) in calibration.lenses.iter_mut().zip(enabled) {
-                lens.lens_type = if enabled { 117 } else { 113 };
+                lens.lens_type = if enabled { 117 } else { 114 };
             }
             let actual = cache.prepare(dimensions, &calibration).unwrap();
             let geometry = resolved_render_geometry(&calibration).unwrap();
@@ -920,6 +1012,7 @@ mod tests {
                     index,
                     mask_recipe(&calibration, index),
                     geometry[index],
+                    Some(DIVE_CAP),
                 )
                 .unwrap();
                 match (&actual[index], expected) {
@@ -960,6 +1053,7 @@ mod tests {
             0,
             mask_recipe(&invalid, 0),
             geometry[0],
+            Some(DIVE_CAP),
         )
         .unwrap_err()
         .to_string();
@@ -969,6 +1063,7 @@ mod tests {
             1,
             mask_recipe(&invalid, 1),
             geometry[1],
+            Some(DIVE_CAP),
         )
         .unwrap_err()
         .to_string();
@@ -1020,7 +1115,7 @@ mod tests {
         assert!(mask_len(0, 100).is_err());
         assert!(mask_len(usize::MAX, usize::MAX).is_err());
         assert!(mask_len(8193, 8192).is_err());
-        assert!(raster_mask(16, 16, [f64::NAN, 0.0], 25.0, &[(0.0, 25.0)]).is_err());
-        assert!(raster_mask(16, 16, [0.0; 2], f64::INFINITY, &[(0.0, 25.0)]).is_err());
+        assert!(raster_mask(16, 16, [f64::NAN, 0.0], 1.0, 25.0, &[(0.0, 25.0)]).is_err());
+        assert!(raster_mask(16, 16, [0.0; 2], 1.0, f64::INFINITY, &[(0.0, 25.0)]).is_err());
     }
 }
