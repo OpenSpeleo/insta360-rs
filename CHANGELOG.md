@@ -8,6 +8,9 @@ details are intentionally omitted.
 
 ### Features
 
+- Restore underwater colors with AI on supported panoramas. 7f94fd8
+- Convert X6 I-Log recordings to standard viewing color. 7f94fd8
+
 - Stitch and stabilize supported Insta360 X4 footage with the recorded lens
   guards, resume preview at intact frames after video damage, and export
   playable clips from intact sections. 526b227
@@ -29,6 +32,9 @@ details are intentionally omitted.
   b4c36db
 
 ### Fixes
+
+- Improve lens guard stitching and motion alignment on trimmed clips. 7f94fd8
+- Keep time-lapse chapters together and detect HDR on either lens. 7f94fd8
 
 - Open, stabilize and stitch supported Insta360 X6 footage with rolling-shutter
   correction in the verified dual-lens mode. 526b227
