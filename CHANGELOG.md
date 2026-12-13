@@ -8,6 +8,11 @@ details are intentionally omitted.
 
 ### Features
 
+- Enhance panorama colors with ColorPlus and smooth flicker in video. d98eacd
+- Identify compatible lens guards and dive cases from the footage when recording
+  details are inconclusive. d98eacd
+- Preserve 10-bit color when exporting supported 360° recordings with a
+  compatible encoder. d98eacd
 - Restore underwater colors with AI on supported panoramas. 7f94fd8
 - Convert X6 I-Log recordings to standard viewing color. 7f94fd8
 
@@ -33,6 +38,8 @@ details are intentionally omitted.
 
 ### Fixes
 
+- Keep renamed 360° lens pairs together when both originals are selected.
+  d98eacd
 - Improve lens guard stitching and motion alignment on trimmed clips. 7f94fd8
 - Keep time-lapse chapters together and detect HDR on either lens. 7f94fd8
 
