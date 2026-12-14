@@ -40,7 +40,8 @@ details are intentionally omitted.
 
 - Protect unrelated files during exports and stop if an original recording is
   replaced while extracting its streams.
-- Check both lens files for compatible stabilization settings.
+- Check timing and stabilization settings across both lens files.
+- Keep audio within the selected trim when copying the original soundtrack.
 - Flag conflicting calibration and unreadable accessory details before
   stitching.
 - Preserve colors in 8-bit stitched videos when applying effects.
