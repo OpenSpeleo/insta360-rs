@@ -1,7 +1,7 @@
 //! Recorded lens dispatch and alignment into Studio's inertial coordinate system.
 use crate::{
     calibration::{parse_offset, CalibrationCandidate, OffsetSource},
-    container::{EmbeddedOffset, InsvMetadata, UnknownMetadataValue},
+    container::{EmbeddedOffset, InsvMetadata},
     profile::lens_profile,
     CameraModel, Error, Result,
 };
@@ -48,12 +48,11 @@ impl StudioGyro {
                 "gyro selection needs unambiguous dual-lens source metadata".into(),
             ));
         }
-        for (version, tag) in [(1, 5), (6, 111)] {
-            if metadata.unknown_fields.iter().any(|field| {
-                field.number == tag
-                    && !matches!(&field.value,
-                    UnknownMetadataValue::LengthDelimited(bytes) if bytes.is_empty())
-            }) {
+        for version in [1, 6] {
+            if metadata
+                .malformed_offsets()
+                .any(|key| key == (version, false))
+            {
                 return Err(Error::MissingCapability(
                     "unresolved current source offset".into(),
                 ));

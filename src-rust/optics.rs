@@ -195,16 +195,19 @@ impl CoolingShell {
     pub(crate) fn from_metadata(metadata: &crate::container::InsvMetadata) -> Self {
         use crate::container::UnknownMetadataValue;
         let code = |tag| {
-            let mut values = metadata
+            let mut first = None;
+            for field in metadata
                 .unknown_fields
                 .iter()
-                .filter_map(|field| match field.value {
-                    UnknownMetadataValue::Varint(value) if field.number == tag => Some(value),
-                    _ => None,
-                });
-            let first = values.next();
-            if values.any(|value| Some(value) != first) {
-                return Err(());
+                .filter(|field| field.number == tag)
+            {
+                let UnknownMetadataValue::Varint(value) = field.value else {
+                    return Err(());
+                };
+                let value = u32::try_from(value).map_err(|_| ())?;
+                if first.replace(value).is_some_and(|old| old != value) {
+                    return Err(());
+                }
             }
             Ok(first)
         };
@@ -235,7 +238,7 @@ impl CoolingShell {
             | (Explicit(false), Explicit(true))
             | (Automatic(true), Automatic(false))
             | (Automatic(false), Automatic(true)) => Err(crate::Error::MissingCalibration(
-                "conflicting cooling shell declarations".into(),
+                "invalid or conflicting cooling shell declarations".into(),
             )),
             (Explicit(value), _)
             | (_, Explicit(value))

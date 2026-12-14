@@ -251,9 +251,15 @@ absence of `parts/`: every original artifact must remain recoverable.
 
 The destination must be absent or an empty directory. Symlink destinations and
 nonempty directories are rejected. Extraction runs in an owned sibling staging
-directory; errors remove that directory, and successful completion publishes the
-complete result. `ExtractionReport` contains absolute output paths,
-input/stream/ record counts, generated files, and warnings.
+directory. The job retains open handles to the staging root and active input
+directories. It checks those identities before recursive cleanup and
+publication. If a path has been replaced, the job leaves the uncertain tree in
+place. Tests replace both the staging root and an input directory during
+extraction. The identity check and filesystem operation are separate, so a
+concurrent rename between them remains possible. Sequential processing releases
+each temporary input handle as its artifacts are bundled. `ExtractionReport`
+contains absolute output paths, input/stream/ record counts, generated files,
+and warnings.
 
 ## Single-input output structure
 

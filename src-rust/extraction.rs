@@ -104,7 +104,7 @@ impl<'a> ProgressTracker<'a> {
         self.progress.phase = phase;
         self.progress.input_index = input_index;
         self.emit(true);
-        Ok(())
+        self.check()
     }
 
     fn emit(&mut self, force: bool) {
@@ -234,7 +234,7 @@ fn extract_impl(
     }
     progress.check()?;
     let output = prepare_output(output_dir)?;
-    let staging = StagingDirectory::create(&output)?;
+    let mut staging = StagingDirectory::create(&output)?;
     let mut descriptions = Vec::with_capacity(input_count);
     let mut relative_files = Vec::new();
     let mut warnings = Vec::new();
@@ -260,10 +260,8 @@ fn extract_impl(
             } else {
                 PathBuf::from(format!("input-{index:02}"))
             };
-            let destination = staging.path.join(&directory);
-            fs::create_dir_all(&destination).map_err(|error| io_error(&destination, error))?;
-
             progress.phase(ExtractionPhase::Container, index)?;
+            let destination = staging.create_input(&directory)?;
             let mut container = container::extract_container_controlled(
                 &source,
                 &destination,
@@ -271,6 +269,7 @@ fn extract_impl(
                 &mut metadata_budget,
             )?;
             progress.phase(ExtractionPhase::Streams, index)?;
+            staging.verify()?;
             let mut media = streams::extract_streams_controlled(
                 &source,
                 &destination,
@@ -369,7 +368,7 @@ fn extract_impl(
             if let Some(references) = &references {
                 references.rewrite(&mut container.description);
                 references.rewrite(&mut media.description);
-                fs::remove_dir_all(&destination).map_err(|error| io_error(&destination, error))?;
+                staging.remove_sequence_input()?;
             }
             let mut description = json!({
                 "source": source_name,
@@ -389,6 +388,7 @@ fn extract_impl(
     }
 
     progress.phase(ExtractionPhase::Finalizing, index.saturating_sub(1))?;
+    staging.verify()?;
     let continuous_description = match continuous {
         Some(copies) => {
             let component = copies.finish(&staging.path)?;
@@ -438,7 +438,7 @@ fn extract_impl(
         },
     });
     let manifest_path = staging.path.join("manifest.json");
-    let file = File::create(&manifest_path).map_err(|error| io_error(&manifest_path, error))?;
+    let file = File::create_new(&manifest_path).map_err(|error| io_error(&manifest_path, error))?;
     let mut writer = BufWriter::new(file);
     serde_json::to_writer_pretty(&mut writer, &manifest)
         .map_err(|error| Error::Media(format!("serializing extraction manifest: {error}")))?;
@@ -521,6 +521,9 @@ fn prepare_output(path: &Path) -> Result<PathBuf> {
 
 struct StagingDirectory {
     path: PathBuf,
+    identity: same_file::Handle,
+    // At most two single-recording inputs or one reused sequence input.
+    inputs: Vec<(PathBuf, same_file::Handle)>,
     published: bool,
 }
 
@@ -538,8 +541,12 @@ impl StagingDirectory {
             ));
             match fs::create_dir(&path) {
                 Ok(()) => {
+                    let identity = same_file::Handle::from_path(&path)
+                        .map_err(|error| io_error(&path, error))?;
                     return Ok(Self {
                         path,
+                        identity,
+                        inputs: Vec::new(),
                         published: false,
                     });
                 }
@@ -552,11 +559,38 @@ impl StagingDirectory {
         ))
     }
 
+    fn verify(&self) -> Result<()> {
+        crate::staging::verify(&self.path, &self.identity)?;
+        for (path, identity) in &self.inputs {
+            crate::staging::verify(path, identity)?;
+        }
+        Ok(())
+    }
+
+    fn create_input(&mut self, directory: &Path) -> Result<PathBuf> {
+        self.verify()?;
+        let path = self.path.join(directory);
+        fs::create_dir(&path).map_err(|error| io_error(&path, error))?;
+        let identity =
+            same_file::Handle::from_path(&path).map_err(|error| io_error(&path, error))?;
+        self.inputs.push((path.clone(), identity));
+        Ok(path)
+    }
+
+    fn remove_sequence_input(&mut self) -> Result<()> {
+        self.verify()?;
+        let (path, _) = self.inputs.pop().expect("active sequence input");
+        fs::remove_dir_all(&path).map_err(|error| io_error(&path, error))
+    }
+
     fn publish(mut self, output: &Path) -> Result<()> {
+        self.verify()?;
         if validate_empty_target(output)? {
             // remove_dir succeeds only while the target is still empty.
             fs::remove_dir(output).map_err(|error| io_error(output, error))?;
         }
+        // Release child directory handles before moving their parent on Windows.
+        self.inputs.clear();
         fs::rename(&self.path, output).map_err(|error| io_error(output, error))?;
         self.published = true;
         Ok(())
@@ -565,7 +599,8 @@ impl StagingDirectory {
 
 impl Drop for StagingDirectory {
     fn drop(&mut self) {
-        if !self.published {
+        if !self.published && self.verify().is_ok() {
+            self.inputs.clear();
             let _ = fs::remove_dir_all(&self.path);
         }
     }
@@ -605,6 +640,26 @@ mod tests {
         assert!(output.is_dir());
         assert_eq!(fs::read_dir(&output).expect("output contents").count(), 0);
         assert_eq!(fs::read_dir(temp.path()).expect("no staging").count(), 2);
+    }
+
+    #[test]
+    fn extraction_preserves_replaced_staging_directories() {
+        for publish in [true, false] {
+            let temp = tempdir().unwrap();
+            let output = temp.path().join("output");
+            let staging = StagingDirectory::create(&output).unwrap();
+            fs::rename(&staging.path, temp.path().join("moved")).unwrap();
+            fs::create_dir(&staging.path).unwrap();
+            let replacement = staging.path.join("unrelated");
+            fs::write(&replacement, b"keep").unwrap();
+            if publish {
+                assert!(staging.publish(&output).is_err());
+            } else {
+                drop(staging);
+            }
+            assert!(!output.exists());
+            assert_eq!(fs::read(replacement).unwrap(), b"keep");
+        }
     }
 
     #[test]

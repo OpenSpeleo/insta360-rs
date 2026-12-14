@@ -112,6 +112,24 @@ semantic: an original offset is the factory copy, while a current offset may
 already have been converted for a lens accessory. Falling back could therefore
 silently use the wrong refraction model.
 
+The Studio metadata descriptor defines one field per source and offset
+generation. During selection, the SDK accepts identical copies and keeps
+different generations independent. It rejects conflicting strings or a valid
+value accompanied by a malformed copy of the same field. Lexical order cannot
+establish which calibration applies. Empty offset strings still mean absence.
+The motion profile and Studio gyro reader share the malformed-field check across
+both files of a lens pair.
+
+Automatic optics also checks both lenses. An undecodable offset state or lens
+accessory cannot establish bare optics. A fully specified optical correction can
+resolve these ambiguities. On supported cameras, an explicit recorded
+cooling-shell selection takes precedence over automatic detection. Automatic
+selection rejects malformed shell declarations. Neither setting can repair a
+conflicting calibration. These are SDK safeguards for ambiguous input. Raw
+metadata remains available. Generated dual-file cases in
+`tests/decoded_layouts.rs` exercise selection, malformed wire values and
+independent overrides.
+
 The resolver accepts an already-encoded matching lens profile. Housing,
 environment, lens accessories and mounting are separate typed fields in
 `OpticalSelection`. Requested components override conclusive detection; unknown

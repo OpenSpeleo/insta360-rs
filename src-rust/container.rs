@@ -817,6 +817,8 @@ pub enum FileSplitType {
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompanionMetadata {
     pub(crate) offset_state: Option<OffsetState>,
+    malformed_optical_tag: Option<u32>,
+    malformed_offsets: BTreeSet<(u8, bool)>,
     pub(crate) guard_detected_type: Option<GuardDetectedType>,
     pub(crate) lens_accessory_type: Option<LensAccessoryType>,
     pub(crate) cooling_shell: crate::optics::CoolingShell,
@@ -836,6 +838,8 @@ impl From<&InsvInspection> for CompanionMetadata {
         let metadata = &inspection.metadata;
         Self {
             offset_state: metadata.offset_state,
+            malformed_optical_tag: metadata.malformed_optical_tag(),
+            malformed_offsets: metadata.malformed_offsets().collect(),
             guard_detected_type: metadata.guard_detected_type,
             lens_accessory_type: metadata.lens_accessory_type,
             cooling_shell: crate::optics::CoolingShell::from_metadata(metadata),
@@ -1121,6 +1125,31 @@ impl InsvMetadata {
             .map(|field| field.number)
             .find(|tag| matches!(tag, 27 | 128))
             .or_else(|| self.companion.as_ref()?.malformed_geometry_tag)
+    }
+
+    pub(crate) fn malformed_optical_tag(&self) -> Option<u32> {
+        self.unknown_fields
+            .iter()
+            .map(|field| field.number)
+            .find(|tag| matches!(tag, 68 | 186))
+            .or_else(|| self.companion.as_ref()?.malformed_optical_tag)
+    }
+
+    // Empty strings mean no offset. Keep other undecodable copies separate
+    // by generation and source, including those on the simultaneous lens.
+    pub(crate) fn malformed_offsets(&self) -> impl Iterator<Item = (u8, bool)> + '_ {
+        let local = self
+            .unknown_fields
+            .iter()
+            .filter_map(|field| match &field.value {
+                UnknownMetadataValue::LengthDelimited(bytes) if bytes.is_empty() => None,
+                _ => offset_key(field.number),
+            });
+        let companion = self
+            .companion
+            .iter()
+            .flat_map(|other| &other.malformed_offsets);
+        local.chain(companion.copied())
     }
 
     pub(crate) fn malformed_clock_tag(&self) -> Option<u32> {
@@ -2543,8 +2572,6 @@ pub(crate) fn parse_metadata(data: &[u8]) -> Result<InsvMetadata> {
                 metadata.camera_name.is_some()
             }
             (3, ProtobufValue::Bytes(_)) => metadata.firmware.is_some(),
-            (5, ProtobufValue::Bytes(value)) => push_offset(&mut metadata, 1, false, value),
-            (17, ProtobufValue::Bytes(value)) => push_offset(&mut metadata, 1, true, value),
             (20, ProtobufValue::Varint(value)) => {
                 metadata.nominal_frame_rate = capture::signed32(*value);
                 metadata.nominal_frame_rate.is_some()
@@ -2579,10 +2606,6 @@ pub(crate) fn parse_metadata(data: &[u8]) -> Result<InsvMetadata> {
             (30, ProtobufValue::Varint(value)) => u32::try_from(*value)
                 .map(|interval| metadata.timelapse_interval = Some(interval))
                 .is_ok(),
-            (53, ProtobufValue::Bytes(value)) => push_offset(&mut metadata, 2, false, value),
-            (54, ProtobufValue::Bytes(value)) => push_offset(&mut metadata, 3, false, value),
-            (55, ProtobufValue::Bytes(value)) => push_offset(&mut metadata, 2, true, value),
-            (56, ProtobufValue::Bytes(value)) => push_offset(&mut metadata, 3, true, value),
             (59, ProtobufValue::Varint(value)) => {
                 metadata.timelapse_interval_is_milliseconds = Some(*value != 0);
                 true
@@ -2616,8 +2639,6 @@ pub(crate) fn parse_metadata(data: &[u8]) -> Result<InsvMetadata> {
                     metadata.guard_detected_type = Some(GuardDetectedType::from_raw(value));
                 })
                 .is_ok(),
-            (111, ProtobufValue::Bytes(value)) => push_offset(&mut metadata, 6, false, value),
-            (112, ProtobufValue::Bytes(value)) => push_offset(&mut metadata, 6, true, value),
             (127, ProtobufValue::Varint(value)) => i32::try_from(*value)
                 .map(|value| metadata.file_duration_tailor_time_ms = Some(value))
                 .is_ok(),
@@ -2665,6 +2686,11 @@ pub(crate) fn parse_metadata(data: &[u8]) -> Result<InsvMetadata> {
             (193, ProtobufValue::Varint(value)) => {
                 metadata.p3_fake_on = Some(*value != 0);
                 true
+            }
+            (tag, ProtobufValue::Bytes(value)) => {
+                offset_key(tag).is_some_and(|(version, original)| {
+                    push_offset(&mut metadata, version, original, value)
+                })
             }
             _ => false,
         };
@@ -2818,6 +2844,20 @@ fn parse_recorded_color_mode(fields: &[ProtobufField<'_>], metadata: &mut InsvMe
     }
     if !metadata.recorded_color_mode_invalid {
         metadata.recorded_color_mode = color_mode;
+    }
+}
+
+fn offset_key(tag: u32) -> Option<(u8, bool)> {
+    match tag {
+        5 => Some((1, false)),
+        17 => Some((1, true)),
+        53 => Some((2, false)),
+        54 => Some((3, false)),
+        55 => Some((2, true)),
+        56 => Some((3, true)),
+        111 => Some((6, false)),
+        112 => Some((6, true)),
+        _ => None,
     }
 }
 

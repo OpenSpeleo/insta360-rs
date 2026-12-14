@@ -506,6 +506,37 @@ fn unpack_rejects_a_non_utf8_manifest_source_without_publishing() {
 }
 
 #[test]
+fn cancelling_extraction_preserves_replaced_input_directories() {
+    let temp = tempdir().unwrap();
+    let source = temp.path().join("recording.insv");
+    if fixture(&source).is_none() {
+        return;
+    }
+    let inputs = InputSet::new(vec![source]).unwrap();
+    let output = temp.path().join("output");
+    let cancelled = AtomicBool::new(false);
+    let mut replacement = None;
+    let result = extract_controlled(&inputs, &output, &cancelled, |progress| {
+        if progress.phase == ExtractionPhase::Streams && replacement.is_none() {
+            let input = fs::read_dir(temp.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path().join("input-00"))
+                .find(|path| path.is_dir())
+                .unwrap();
+            fs::rename(&input, temp.path().join("moved")).unwrap();
+            fs::create_dir(&input).unwrap();
+            let unrelated = input.join("unrelated");
+            fs::write(&unrelated, b"keep").unwrap();
+            replacement = Some(unrelated);
+            cancelled.store(true, Ordering::Relaxed);
+        }
+    });
+    assert!(matches!(result, Err(insta360_rs::Error::Cancelled)));
+    assert!(!output.exists());
+    assert_eq!(fs::read(replacement.unwrap()).unwrap(), b"keep");
+}
+
+#[test]
 fn controlled_unpack_reports_bytes_and_cancel_keeps_the_empty_target() {
     let temp = tempdir().expect("tempdir");
     let source = temp.path().join("recording.insv");

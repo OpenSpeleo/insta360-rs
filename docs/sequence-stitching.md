@@ -198,11 +198,15 @@ publication flushes the encoder, writes the MP4 trailer, checks I/O errors, and
 atomically publishes without overwriting an existing destination.
 
 The MP4 muxer writes to the exclusively reserved seekable file handle. This
-keeps relative names such as `file:clip.mp4` literal. Image export records file
-identity, modification time and length at publication. On cancellation, error or
-a processor retry, cleanup leaves a file in place when its identity changed or
-can no longer be verified. This comparison happens before removal and cannot
-exclude a simultaneous external rename between the two operations.
+keeps relative names such as `file:clip.mp4` literal. Both movie and image
+writers retain an open handle for each staged file. Before publication or
+cleanup they reject a replacement, including a symlink back to the original.
+Regression tests exercise replacement on cancellation and completion. Image
+export records file identity, modification time and length at publication. On
+cancellation, error or a processor retry, cleanup leaves a file in place when
+its identity changed or can no longer be verified. This comparison happens
+before removal and cannot exclude a simultaneous external rename between the two
+operations.
 
 `tests/sequence_export.rs` generates unsplit and split dual-track recordings and
 compares every decoded output pixel, checks global clipping and one encoder

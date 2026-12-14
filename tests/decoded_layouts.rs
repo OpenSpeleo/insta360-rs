@@ -1064,12 +1064,15 @@ fn paired_cooling_selection_uses_both_lenses_and_only_supported_cameras() {
     let off: &[u8] = &[0xc8, 6, 3];
     let automatic_on: &[u8] = &[0xc8, 6, 1, 0xd0, 6, 1];
     let automatic_off: &[u8] = &[0xc8, 6, 1, 0xd0, 6, 2];
+    let malformed_selection: &[u8] = &[0xca, 6, 1, 2];
+    let malformed_auto: &[u8] = &[0xc8, 6, 1, 0xd2, 6, 1, 1];
     for (camera, lens) in [("Insta360 X4", 71), ("Insta360 X5", 113)] {
         for fields in [
             [on, &[]],
             [&[], on],
             [on, on],
             [on, automatic_off],
+            [&[0xc8, 6, 2, 0xd2, 6, 1, 1], &[]],
             [&[], automatic_on],
         ] {
             assert!(
@@ -1078,6 +1081,12 @@ fn paired_cooling_selection_uses_both_lenses_and_only_supported_cameras() {
             );
         }
         assert!(!resolve(camera, lens, [automatic_on, off]).unwrap());
+        for fields in [[malformed_selection, &[]], [&[], malformed_auto]] {
+            assert!(resolve(camera, lens, fields)
+                .unwrap_err()
+                .to_string()
+                .contains("cooling shell"));
+        }
         for fields in [[on, off], [off, on], [automatic_off, automatic_on]] {
             assert!(resolve(camera, lens, fields)
                 .unwrap_err()
@@ -1087,6 +1096,56 @@ fn paired_cooling_selection_uses_both_lenses_and_only_supported_cameras() {
     }
     for (camera, lens) in [("Insta360 X4 Air", 131), ("Insta360 X6", 193)] {
         assert!(!resolve(camera, lens, [on, on]).unwrap());
+    }
+}
+
+#[test]
+fn duplicate_factory_offsets_cannot_select_a_calibration_by_sort_order() {
+    use insta360_rs::calibration::OffsetSource::{Current, Original};
+    use insta360_rs::container::decode_metadata_record;
+    use insta360_rs::{CalibrationResolver, OpticalSelection};
+
+    let resolver = CalibrationResolver::default();
+    let first = offset(113, 6);
+    let second = first.replacen("_26_", "_27_", 1);
+    for (tag, source, other_tag, independent) in
+        [(111, Current, 112, Original), (112, Original, 111, Current)]
+    {
+        for (a, b) in [(&first, &first), (&first, &second), (&second, &first)] {
+            let mut wire = Vec::new();
+            bytes(&mut wire, 2, b"Insta360 X5");
+            // Other usable generations must neither conflict with V6 nor mask a V6 conflict.
+            for v3_tag in [54, 56] {
+                bytes(&mut wire, v3_tag, offset(113, 3).as_bytes());
+            }
+            bytes(&mut wire, tag, a.as_bytes());
+            bytes(&mut wire, tag, b.as_bytes());
+            bytes(&mut wire, other_tag, first.as_bytes());
+            let metadata = decode_metadata_record(&wire).unwrap();
+            let resolve =
+                |source| resolver.resolve_metadata(&metadata, &OpticalSelection::default(), source);
+            assert_eq!(resolve(independent).unwrap().raw_offset, first);
+            if a == b {
+                assert_eq!(resolve(source).unwrap().raw_offset, first);
+                // A repeated wire value of the wrong type is still evidence of a conflict.
+                integer(&mut wire, tag, 0);
+                let malformed = decode_metadata_record(&wire).unwrap();
+                assert!(resolver
+                    .resolve_metadata(&malformed, &OpticalSelection::default(), source)
+                    .is_err());
+                assert!(resolver
+                    .resolve_metadata(&malformed, &OpticalSelection::default(), independent)
+                    .is_ok());
+            } else {
+                assert!(resolve(source)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("conflicting"));
+                let report = resolver.inspect_metadata_optics(&metadata, source);
+                assert!(report.ambiguity.is_some());
+                assert!(report.encoded_lens_id.is_none());
+            }
+        }
     }
 }
 
@@ -1125,6 +1184,12 @@ fn split_lens_processing_honors_evidence_on_either_input_without_changing_the_ar
     );
     let mut invalid_blend = Vec::new();
     integer(&mut invalid_blend, 128, (1 << 32) + 183);
+    let mut invalid_state = Vec::new();
+    integer(&mut invalid_state, 68, (1 << 32) + 10);
+    let mut invalid_accessory = Vec::new();
+    bytes(&mut invalid_accessory, 186, &[17]);
+    let mut invalid_offset = Vec::new();
+    integer(&mut invalid_offset, 111, 0);
     let mut negative = Vec::new();
     integer(&mut negative, 128, u64::MAX);
     let mut hard_seam = Vec::new();
@@ -1164,6 +1229,10 @@ fn split_lens_processing_honors_evidence_on_either_input_without_changing_the_ar
     .contains("blend angle"));
     for (extra, normal, reason) in [
         (&invalid_crop[..], &[][..], "sensor crop"),
+        (&invalid_accessory, &[], "lens accessory"),
+        (&invalid_offset, &[], "calibration offset"),
+        (&invalid_state, &[], "offset state"),
+        (&[0xa0, 4, 6, 0xc2, 6, 1, 1], &[], "guard result"),
         (&invalid_blend, &[], "blend angle"),
         (&negative, &[], "blend angle"),
         (&overlap, &hard_seam, "blend angle"),
@@ -1203,7 +1272,10 @@ fn split_lens_processing_honors_evidence_on_either_input_without_changing_the_ar
                 assert!(
                     PairedPreviewReader::new(&sequence, PreviewAcceleration::Software).is_err()
                 );
-            } else if matches!(reason, "sensor crop" | "blend angle") {
+            } else if matches!(reason, "sensor crop" | "blend angle" | "calibration offset") {
+                if reason == "calibration offset" {
+                    assert!(insta360_rs::motion::studio::StudioGyro::from_metadata(meta).is_err());
+                }
                 // Missing stitch geometry does not prevent native frame access.
                 assert!(PairedReader::open(&sequence, Duration::ZERO)
                     .unwrap()
@@ -1214,6 +1286,25 @@ fn split_lens_processing_honors_evidence_on_either_input_without_changing_the_ar
                 let optics = insta360_rs::probe(&inputs).unwrap().optics;
                 assert!(optics.detected.is_none());
                 assert!(optics.ambiguity.unwrap().contains(reason));
+                if matches!(reason, "offset state" | "lens accessory" | "guard result") {
+                    use insta360_rs::{
+                        CalibrationResolver, Environment, Housing, OpticalSelection,
+                    };
+                    let explicit = OpticalSelection::new(Housing::None, Environment::Air);
+                    let calibration = CalibrationResolver::default()
+                        .resolve_metadata(
+                            meta,
+                            &explicit,
+                            insta360_rs::calibration::OffsetSource::Current,
+                        )
+                        .unwrap();
+                    assert_eq!(calibration.optical_resolution.unwrap().effective, explicit);
+                    assert!(PairedReader::open(&sequence, Duration::ZERO)
+                        .unwrap()
+                        .next_pair(&cancel)
+                        .unwrap()
+                        .is_some());
+                }
             }
             let error = RecordingFrameRenderer::preflight(
                 &sequence,

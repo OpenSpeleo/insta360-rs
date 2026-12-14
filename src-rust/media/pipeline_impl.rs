@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -1580,7 +1580,7 @@ struct HevcWriter {
     stream_index: usize,
     time_base: ffmpeg::Rational,
     frame_rate: f64,
-    temporary: TempPath,
+    temporary: StagedFile,
     final_path: PathBuf,
     rec709_output: bool,
     is_x265: bool,
@@ -1651,14 +1651,7 @@ impl HevcWriter {
 
         let parent = final_path.parent().unwrap_or_else(|| Path::new("."));
         std::fs::create_dir_all(parent).map_err(|error| crate::error::io_error(parent, error))?;
-        let temporary_path = temporary_output_path(final_path);
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&temporary_path)
-            .map_err(|error| crate::error::io_error(&temporary_path, error))?;
-        let temporary = TempPath::try_from_path(temporary_path.clone())
-            .map_err(|error| crate::error::io_error(&temporary_path, error))?;
+        let (temporary, file) = StagedFile::create(&temporary_output_path(final_path))?;
         // Keep the exclusively created file open. Reopening a relative name
         // such as "file:clip.mp4" through FFmpeg would parse it as a URL.
         let io = ffmpeg::format::context::StreamIo::from_write_seek(file)
@@ -2158,7 +2151,7 @@ impl HevcWriter {
         }
         drop(self.output.take());
         context.check_cancelled()?;
-        publish_output(self.temporary, &self.final_path)?;
+        self.temporary.publish(&self.final_path)?;
         Ok(())
     }
 }
@@ -2212,13 +2205,7 @@ fn write_image_atomically(
         )));
     }
     let temporary = temporary_output_path(output);
-    let file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temporary)
-        .map_err(|error| crate::error::io_error(&temporary, error))?;
-    let guard = TempPath::try_from_path(temporary.clone())
-        .map_err(|error| crate::error::io_error(&temporary, error))?;
+    let (guard, file) = StagedFile::create(&temporary)?;
     let mut writer = BufWriter::new(file);
     match options.format {
         ImageFormat::Png => image::codecs::png::PngEncoder::new(&mut writer)
@@ -2251,8 +2238,48 @@ fn write_image_atomically(
     context.check_cancelled()?;
     let identity = ImageIdentity::read(&temporary)
         .map_err(|error| crate::error::io_error(&temporary, error))?;
-    publish_output(guard, output)?;
+    guard.publish(output)?;
     Ok(identity)
+}
+
+struct StagedFile {
+    path: Option<TempPath>,
+    identity: same_file::Handle,
+}
+
+impl StagedFile {
+    fn create(path: &Path) -> Result<(Self, File)> {
+        let file = File::create_new(path).map_err(|error| crate::error::io_error(path, error))?;
+        let identity = file
+            .try_clone()
+            .and_then(same_file::Handle::from_file)
+            .map_err(|error| crate::error::io_error(path, error))?;
+        let path =
+            TempPath::try_from_path(path).map_err(|error| crate::error::io_error(path, error))?;
+        Ok((
+            Self {
+                path: Some(path),
+                identity,
+            },
+            file,
+        ))
+    }
+
+    fn publish(mut self, output: &Path) -> Result<()> {
+        let path = self.path.as_ref().expect("staged file");
+        crate::staging::verify(path, &self.identity)?;
+        publish_output(self.path.take().expect("staged file"), output)
+    }
+}
+
+impl Drop for StagedFile {
+    fn drop(&mut self) {
+        if let Some(path) = &mut self.path {
+            if crate::staging::verify(path, &self.identity).is_err() {
+                path.disable_cleanup(true);
+            }
+        }
+    }
 }
 
 fn publish_output(temporary: TempPath, output: &Path) -> Result<()> {
@@ -4372,6 +4399,63 @@ mod tests {
         verify_output(Path::new("file:clip.mp4"));
         #[cfg(target_os = "linux")]
         verify_output(Path::new(std::ffi::OsStr::from_bytes(b"clip-\xff.mp4")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn image_export_preserves_replaced_staging_symlinks_to_the_original() {
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("frame.png");
+        let staging = temporary_output_path(&output);
+        let (guard, mut file) = StagedFile::create(&staging).unwrap();
+        file.write_all(b"original").unwrap();
+        drop(file);
+        let moved = directory.path().join("moved");
+        std::fs::rename(&staging, &moved).unwrap();
+        std::os::unix::fs::symlink(&moved, &staging).unwrap();
+
+        assert!(guard.publish(&output).is_err());
+        assert!(!output.exists());
+        assert_eq!(std::fs::read_link(&staging).unwrap(), moved);
+        assert_eq!(std::fs::read(moved).unwrap(), b"original");
+    }
+
+    #[test]
+    fn hevc_writer_preserves_replaced_staging_files() {
+        ffmpeg::init().unwrap();
+        if hevc_encoder_candidates(MediaAcceleration::Software).is_empty() {
+            return;
+        }
+        for finish in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let output = directory.path().join("movie.mp4");
+            let mut writer = HevcWriter::new(
+                &output,
+                128,
+                64,
+                30.0,
+                80,
+                HevcEncodingPolicy {
+                    bit_depth: VideoBitDepth::Eight,
+                    acceleration: MediaAcceleration::Software,
+                    direct_bt709_yuv: false,
+                    converted_rec709: false,
+                },
+            )
+            .unwrap();
+            let panorama = PanoramaFrame::new(128, 64, vec![96; 128 * 64 * RGB_CHANNELS]).unwrap();
+            writer.write(&panorama, FrameTimestamp::Pts(0), 0).unwrap();
+            let staging = temporary_output_path(&output);
+            std::fs::rename(&staging, directory.path().join("moved")).unwrap();
+            std::fs::write(&staging, b"unrelated").unwrap();
+            if finish {
+                assert!(writer.finish(&test_context()).is_err());
+            } else {
+                drop(writer);
+            }
+            assert!(!output.exists());
+            assert_eq!(std::fs::read(&staging).unwrap(), b"unrelated");
+        }
     }
 
     #[test]

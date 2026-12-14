@@ -70,7 +70,7 @@ required-features = ["media"]
 
 [features]
 default = []
-media = ["dep:crossbeam-channel", "dep:ffmpeg-next", "dep:image", "dep:tempfile"]
+media = ["dep:crossbeam-channel", "dep:ffmpeg-next", "dep:image", "dep:same-file", "dep:tempfile"]
 gpu = ["dep:bytemuck", "dep:pollster", "dep:wgpu"]
 cli = ["media", "dep:clap"]
 underwater-ai = ["dep:aes", "dep:base64", "dep:cc", "dep:mnn-src"]
@@ -93,6 +93,7 @@ insta360-rs-data-underwater-resources.workspace = true
 mnn-src = { version = "=3.6.2", optional = true, default-features = false, features = ["static"] }
 pollster = { version = "1.0", optional = true }
 rayon = "1.12"
+same-file = { version = "1", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"

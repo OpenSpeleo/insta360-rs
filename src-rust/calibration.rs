@@ -425,13 +425,7 @@ impl CalibrationResolver {
         source: OffsetSource,
     ) -> crate::optics::OpticalInspection {
         use crate::optics::OpticalInspection;
-        let candidates: Vec<_> = metadata
-            .offsets
-            .iter()
-            .filter(|offset| source.matches(offset))
-            .map(|offset| CalibrationCandidate::new(offset.version, None, &offset.value))
-            .collect();
-        let parsed = self.resolve_unprofiled(&candidates, source);
+        let parsed = self.resolve_unprofiled(metadata, source);
         let encoded_lens_id = parsed.as_ref().ok().and_then(|calibration| {
             (calibration.lenses[0].lens_type == calibration.lenses[1].lens_type)
                 .then_some(calibration.lenses[0].lens_type)
@@ -522,20 +516,7 @@ impl CalibrationResolver {
             })
             .transpose()?;
 
-        let candidates: Vec<CalibrationCandidate> = metadata
-            .offsets
-            .iter()
-            .filter(|offset| source.matches(offset))
-            .map(|offset| CalibrationCandidate::new(offset.version, None, &offset.value))
-            .collect();
-        if candidates.is_empty() {
-            return Err(Error::MissingCalibration(format!(
-                "no {} offset records were found",
-                source.label()
-            )));
-        }
-
-        let mut calibration = self.resolve_unprofiled(&candidates, source)?;
+        let mut calibration = self.resolve_unprofiled(metadata, source)?;
         let camera = declared_camera.or_else(|| infer_camera_profile(&calibration));
         validate_camera_generation(camera, calibration.offset_version)?;
         let crop_applied = normalize_sensor_crop(&mut calibration, metadata.crop_window.as_ref())?;
@@ -684,28 +665,42 @@ impl CalibrationResolver {
 
     fn resolve_unprofiled(
         &self,
-        candidates: &[CalibrationCandidate],
+        metadata: &InsvMetadata,
         source: OffsetSource,
     ) -> Result<ResolvedCalibration> {
-        let mut matching: Vec<&CalibrationCandidate> = candidates.iter().collect();
-        match self.policy {
-            CalibrationPolicy::PreferNewest => matching
-                .sort_by_key(|candidate| Reverse(version_priority(candidate.version).unwrap_or(0))),
-        }
-
+        let versions = match self.policy {
+            CalibrationPolicy::PreferNewest => SUPPORTED_VERSIONS,
+        };
         let mut errors = Vec::new();
-        for candidate in matching {
-            if version_priority(candidate.version).is_none() {
+        for version in versions {
+            // Each source and generation owns one singular ExtraMetadata field.
+            // The parser's lexical deduplication order conveys no preference.
+            let mut matching = metadata
+                .offsets
+                .iter()
+                .filter(|offset| offset.version == version && source.matches(offset));
+            let Some(first) = matching.next() else {
                 continue;
+            };
+            if matching.any(|other| other.value != first.value)
+                || metadata
+                    .malformed_offsets()
+                    .any(|key| key == (version, first.original))
+            {
+                return Err(Error::MissingCalibration(format!(
+                    "conflicting {} V{version} calibration offsets",
+                    source.label()
+                )));
             }
-            match parse_offset(candidate, source) {
+            let candidate = CalibrationCandidate::new(version, None, &first.value);
+            match parse_offset(&candidate, source) {
                 Ok(calibration) => return Ok(calibration),
-                Err(error) => errors.push(format!("V{}: {error}", candidate.version)),
+                Err(error) => errors.push(format!("V{version}: {error}")),
             }
         }
 
         let detail = if errors.is_empty() {
-            format!("no supported {} offset version was found", source.label())
+            format!("no {} offset records were found", source.label())
         } else {
             errors.join("; ")
         };
@@ -848,6 +843,16 @@ fn recorded_optics(
     metadata: &InsvMetadata,
     encoded: Option<OpticalProfile>,
 ) -> Option<Result<OpticalProfile>> {
+    if let Some(tag) = metadata.malformed_optical_tag() {
+        let field = if tag == 68 {
+            "offset state"
+        } else {
+            "lens accessory"
+        };
+        return Some(Err(Error::MissingCalibration(format!(
+            "invalid recorded {field} declaration (tag {tag})"
+        ))));
+    }
     let primary = declared_optics(
         metadata.offset_state,
         metadata.guard_detected_type,

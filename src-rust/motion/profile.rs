@@ -151,11 +151,14 @@ impl CameraMotionProfile {
         if matches!(
             metadata.capture_offset_version,
             Some(CaptureOffsetVersion::V8 | CaptureOffsetVersion::Other(_))
-        ) || metadata.unknown_fields.iter().any(|field| {
-            matches!(field.number, 5 | 17 | 111 | 112 | 136)
-                && !matches!(&field.value, UnknownMetadataValue::LengthDelimited(bytes)
-                        if field.number != 136 && bytes.is_empty())
-        }) {
+        ) || metadata
+            .unknown_fields
+            .iter()
+            .any(|field| field.number == 136)
+            || metadata
+                .malformed_offsets()
+                .any(|(version, _)| matches!(version, 1 | 6))
+        {
             return Err(unavailable());
         }
         if StudioGyro::primary_offset(metadata)?.is_none() {
