@@ -40,7 +40,10 @@ details are intentionally omitted.
 
 - Protect unrelated files during exports and stop if an original recording is
   replaced while extracting its streams.
-- Check timing and stabilization settings across both lens files.
+- Keep stabilization available when both lens files use matching exposure
+  timing.
+- Allow trimmed video exports to finish when damaged frames beyond the cut can
+  be skipped.
 - Keep audio within the selected trim when copying the original soundtrack.
 - Flag conflicting calibration and unreadable accessory details before
   stitching.
