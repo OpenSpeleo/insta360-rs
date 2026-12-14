@@ -42,6 +42,8 @@ details are intentionally omitted.
   d98eacd
 - Improve lens guard stitching and keep stabilization aligned with the selected
   frames on trimmed clips.
+- Keep rapid preview seeks accurate and flag empty video trims before export on
+  supported recordings.
 - Keep time-lapse chapters together and detect HDR on either lens. 7f94fd8
 
 - Open, stabilize and stitch supported Insta360 X6 footage with rolling-shutter
