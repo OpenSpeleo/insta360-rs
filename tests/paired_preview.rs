@@ -828,6 +828,63 @@ fn missing_partner_is_rejected_and_both_worker_replies_are_drained() {
     );
 }
 
+#[test]
+fn final_seek_does_not_require_an_unrelated_earlier_pair() {
+    let dir = tempfile::tempdir().unwrap();
+    for (duration, last) in [("0.22", 200_000), ("1", 966_667)] {
+        let path = original_with_pattern(dir.path(), duration, true, true, "0", false, duration);
+        let sequence = RecordingSequence::single(InputSet::new(vec![path]).unwrap()).unwrap();
+        let mut preview =
+            PairedPreviewReader::new(&sequence, PreviewAcceleration::Software).unwrap();
+        let expected = preview
+            .frame_at(Duration::from_micros(last - 1), cancel())
+            .unwrap();
+        assert_eq!(expected.timestamp_micros, last as i64);
+        let missing = Duration::from_micros(166_666);
+        let error = preview
+            .seek_pair_or_last(missing, cancel())
+            .err()
+            .expect("missing partner");
+        assert!(error.to_string().contains("not simultaneous"), "{error}");
+        for time in [Duration::from_micros(last + 1), sequence.duration] {
+            let actual = preview.seek_pair_or_last(time, cancel()).unwrap();
+            assert_eq!(actual.identity(), expected.identity());
+            assert!(preview.next_pair(cancel()).unwrap().is_none());
+        }
+    }
+}
+
+#[test]
+fn final_seek_does_not_reopen_an_unrelated_earlier_chapter() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = original(dir.path(), "first", true, false);
+    let mut sequence =
+        RecordingSequence::single(InputSet::new(vec![first.clone()]).unwrap()).unwrap();
+    let second = original_with_pattern(dir.path(), "short", false, false, "0", false, "0.3");
+    let mut next = RecordingSequence::single(InputSet::new(vec![second]).unwrap())
+        .unwrap()
+        .chapters
+        .remove(0);
+    next.timeline_start = sequence.duration;
+    sequence.duration += next.duration;
+    sequence.chapters.push(next);
+    let mut preview = PairedPreviewReader::new(&sequence, PreviewAcceleration::Software).unwrap();
+    let expected = PairedReader::open(&sequence, Duration::from_millis(1265))
+        .unwrap()
+        .next_pair(&cancel())
+        .unwrap()
+        .unwrap();
+    std::fs::remove_file(first).unwrap();
+    for time in [sequence.duration, Duration::MAX] {
+        let actual = preview.seek_pair_or_last(time, cancel()).unwrap();
+        assert_eq!(actual.identity(), expected.identity());
+        assert_eq!(actual.a.data(0), expected.a.data(0));
+        assert_eq!(actual.b.data(0), expected.b.data(0));
+        assert!(preview.next_pair(cancel()).unwrap().is_none());
+    }
+    assert!(preview.seek_pair_or_last(Duration::ZERO, cancel()).is_err());
+}
+
 fn repeated_next_selection(
     reader: &mut PairedPreviewReader,
     selection: PreviewSelection,

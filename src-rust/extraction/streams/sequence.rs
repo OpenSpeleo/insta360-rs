@@ -1,7 +1,6 @@
 //! One continuous packet-copy destination per original camera/audio stream.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
 use std::time::Duration;
 
 use ffmpeg::util::mathematics::rescale::Rescale;
@@ -15,7 +14,7 @@ pub(in crate::extraction) struct SequenceInput<'a> {
     pub input_index: usize,
     pub timeline_start: Duration,
     pub duration: Duration,
-    pub output_dir: &'a Path,
+    pub staging: &'a mut StagingDirectory,
     pub camera_order: Option<bool>,
     pub expected_videos_per_file: usize,
 }
@@ -56,7 +55,7 @@ impl SequenceCopies {
 
     pub(in crate::extraction) fn finish(
         mut self,
-        output_dir: &Path,
+        staging: &mut StagingDirectory,
     ) -> Result<ComponentExtraction> {
         let mut files = Vec::new();
         let mut descriptions = Vec::new();
@@ -64,7 +63,7 @@ impl SequenceCopies {
             if track.chapters.len() != self.chapter_count {
                 disable(
                     &mut track,
-                    output_dir,
+                    staging,
                     &mut self.warnings,
                     "stream is absent from one or more chapters",
                 )?;
@@ -82,7 +81,7 @@ impl SequenceCopies {
                     }
                     Err(error) => {
                         self.warnings.push(format!("Continuous stream {input_index}:{stream_index} could not finalize: {error}; original packets are preserved in the metadata archive."));
-                        muxer.discard(output_dir)?;
+                        muxer.discard(MuxDestination::Continuous(staging))?;
                     }
                 }
             }
@@ -159,9 +158,8 @@ impl SequenceInput<'_> {
                 let muxer = Muxer::try_new(
                     source,
                     &stream,
-                    self.output_dir,
+                    MuxDestination::Continuous(self.staging),
                     &stem,
-                    true,
                     &mut self.copies.warnings,
                 )?;
                 self.copies.tracks.insert(
@@ -196,7 +194,7 @@ impl SequenceInput<'_> {
             if track.signature != signature {
                 disable(
                     track,
-                    self.output_dir,
+                    self.staging,
                     &mut self.copies.warnings,
                     "codec configuration changes between chapters",
                 )?;
@@ -208,7 +206,7 @@ impl SequenceInput<'_> {
             {
                 disable(
                     track,
-                    self.output_dir,
+                    self.staging,
                     &mut self.copies.warnings,
                     "audio track language or disposition changes between chapters",
                 )?;
@@ -217,7 +215,7 @@ impl SequenceInput<'_> {
             let Some(origin) = origin else {
                 disable(
                     track,
-                    self.output_dir,
+                    self.staging,
                     &mut self.copies.warnings,
                     "source has no video/audio time origin",
                 )?;
@@ -262,7 +260,7 @@ impl SequenceInput<'_> {
         let (Some(pts), Some(dts)) = (packet.pts(), packet.dts()) else {
             disable(
                 track,
-                self.output_dir,
+                self.staging,
                 &mut self.copies.warnings,
                 "packet timestamps are missing",
             )?;
@@ -288,7 +286,7 @@ impl SequenceInput<'_> {
         if track.last_dts.is_some_and(|previous| dts <= previous) {
             disable(
                 track,
-                self.output_dir,
+                self.staging,
                 &mut self.copies.warnings,
                 "chapter packets do not have increasing decode timestamps",
             )?;
@@ -301,7 +299,7 @@ impl SequenceInput<'_> {
         if let Err(error) = packet.write_interleaved(&mut muxer.context) {
             disable(
                 track,
-                self.output_dir,
+                self.staging,
                 &mut self.copies.warnings,
                 &format!("muxing failed: {error}"),
             )?;
@@ -315,13 +313,13 @@ impl SequenceInput<'_> {
 
 fn disable(
     track: &mut TrackCopy,
-    output: &Path,
+    staging: &mut StagingDirectory,
     warnings: &mut Vec<String>,
     reason: &str,
 ) -> Result<()> {
     if let Some(muxer) = track.muxer.take() {
         warnings.push(format!("Continuous {} unavailable: {reason}; every original packet is preserved in the metadata archive.", muxer.relative.display()));
-        muxer.discard(output)?;
+        muxer.discard(MuxDestination::Continuous(staging))?;
     }
     Ok(())
 }

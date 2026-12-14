@@ -351,6 +351,7 @@ impl InputSet {
     // refer to different bytes after the picker first established ownership.
     pub(crate) fn inspect(&mut self) -> Result<Vec<InsvInspection>> {
         let mut inspections = Vec::with_capacity(self.paths.len());
+        let mut companion_unrotated = false;
         for (index, path) in self.paths.iter().enumerate() {
             let file = self.open_file(index)?;
             #[cfg(feature = "media")]
@@ -358,14 +359,18 @@ impl InputSet {
                 self.sources
                     .push(crate::stream::SourceIdentity::read(&file, path)?);
             }
-            let (inspection, count) = inspect_file(file, path)?;
+            let (inspection, count, unrotated) = inspect_file(file, path, index == 1)?;
             if index == 0 {
                 self.primary_samples = count;
+            } else {
+                companion_unrotated = unrotated;
             }
             inspections.push(inspection);
         }
         if let [primary, secondary] = inspections.as_mut_slice() {
-            primary.metadata.companion = Some(self.validate_pair(primary, secondary)?);
+            let mut companion = self.validate_pair(primary, secondary)?;
+            companion.identity_display = companion_unrotated;
+            primary.metadata.companion = Some(companion);
         }
         Ok(inspections)
     }
@@ -909,11 +914,13 @@ pub enum FileSplitType {
 /// The original files retain independent metadata and record inventories.
 #[derive(Clone, Debug, PartialEq)]
 pub struct CompanionMetadata {
+    malformed_camera_name: bool,
     pub(crate) offset_state: Option<OffsetState>,
     malformed_optical_tag: Option<u32>,
     malformed_offsets: BTreeSet<(u8, bool)>,
     unsupported_capture_offset: bool,
     readout_ms: std::result::Result<Option<f64>, ()>,
+    pub(crate) identity_display: bool,
     pub(crate) guard_detected_type: Option<GuardDetectedType>,
     pub(crate) lens_accessory_type: Option<LensAccessoryType>,
     pub(crate) cooling_shell: crate::optics::CoolingShell,
@@ -934,11 +941,13 @@ impl From<&InsvInspection> for CompanionMetadata {
     fn from(inspection: &InsvInspection) -> Self {
         let metadata = &inspection.metadata;
         Self {
+            malformed_camera_name: metadata.malformed_camera_name(),
             offset_state: metadata.offset_state,
             malformed_optical_tag: metadata.malformed_optical_tag(),
             malformed_offsets: metadata.malformed_offsets().collect(),
             unsupported_capture_offset: metadata.unsupported_capture_offset(),
             readout_ms: metadata.recorded_readout_ms(),
+            identity_display: false,
             guard_detected_type: metadata.guard_detected_type,
             lens_accessory_type: metadata.lens_accessory_type,
             cooling_shell: crate::optics::CoolingShell::from_metadata(metadata),
@@ -1219,6 +1228,15 @@ impl InsvMetadata {
             })
     }
 
+    // An empty protobuf camera string is equivalent to an omitted name.
+    // Other retained declarations cannot authorize lens-based inference.
+    pub(crate) fn malformed_camera_name(&self) -> bool {
+        self.unknown_fields.iter().any(|field| {
+            field.number == 2
+                && !matches!(&field.value, UnknownMetadataValue::LengthDelimited(bytes) if bytes.is_empty())
+        }) || self.companion.as_ref().is_some_and(|other| other.malformed_camera_name)
+    }
+
     // A retained, undecodable crop or blend angle is not an omitted setting.
     pub(crate) fn malformed_geometry_tag(&self) -> Option<u32> {
         self.unknown_fields
@@ -1382,10 +1400,14 @@ impl<R: Read + Seek> InsvReader<R> {
 
     /// Parses the container, trailer index, metadata, and video-track headers.
     pub fn inspect(&mut self) -> Result<InsvInspection> {
-        self.inspect_with_count().map(|(inspection, _)| inspection)
+        self.inspect_tracks(false)
+            .map(|(inspection, ..)| inspection)
     }
 
-    fn inspect_with_count(&mut self) -> Result<(InsvInspection, Option<u64>)> {
+    fn inspect_tracks(
+        &mut self,
+        check_display: bool,
+    ) -> Result<(InsvInspection, Option<u64>, bool)> {
         let (boxes, layout) = self.container_layout()?;
         if boxes.first().map(|item| item.kind) != Some(*b"ftyp") {
             return Err(Error::InvalidMedia(
@@ -1399,7 +1421,7 @@ impl<R: Read + Seek> InsvReader<R> {
 
         let mut metadata = self.read_metadata(layout, &records)?;
         populate_sample_counts(&mut metadata, &records);
-        let movie = self.read_movie_info(&boxes)?;
+        let movie = self.read_movie_info(&boxes, check_display)?;
         if !movie.video_tracks.is_empty() {
             metadata.video_track_count = u32::try_from(movie.video_tracks.len()).ok();
         }
@@ -1418,7 +1440,7 @@ impl<R: Read + Seek> InsvReader<R> {
             duration: movie.duration,
             fps,
         };
-        Ok((inspection, movie.primary_samples))
+        Ok((inspection, movie.primary_samples, movie.identity_display))
     }
 
     /// Returns the proprietary trailer descriptor.
@@ -1494,11 +1516,12 @@ impl<R: Read + Seek> InsvReader<R> {
         let mut unrotated = check_display;
         let mut remaining = MAX_TIMING_SAMPLES;
         for track in children.iter().filter(|item| item.kind == *b"trak") {
+            let track_boxes = self.child_boxes(track.payload_offset(), track.end())?;
             if let Some((timestamps, sample_count)) =
-                self.read_track_presentation_timestamps(track, movie_timescale, remaining)?
+                self.read_track_presentation_timestamps(&track_boxes, movie_timescale, remaining)?
             {
                 if unrotated {
-                    unrotated = self.identity_track_matrix(track)?;
+                    unrotated = self.identity_track_matrix(&track_boxes)?;
                 }
                 remaining -= sample_count;
                 result.push(timestamps);
@@ -1512,8 +1535,7 @@ impl<R: Read + Seek> InsvReader<R> {
         Ok((result, unrotated))
     }
 
-    fn identity_track_matrix(&mut self, track: &BoxHeader) -> Result<bool> {
-        let children = self.child_boxes(track.payload_offset(), track.end())?;
+    fn identity_track_matrix(&mut self, children: &[BoxHeader]) -> Result<bool> {
         let mut headers = children.iter().filter(|child| child.kind == *b"tkhd");
         let Some(header) = headers.next() else {
             return Ok(false);
@@ -1539,12 +1561,11 @@ impl<R: Read + Seek> InsvReader<R> {
 
     fn read_track_presentation_timestamps(
         &mut self,
-        track: &BoxHeader,
+        children: &[BoxHeader],
         movie_timescale: Option<u32>,
         maximum_samples: usize,
     ) -> Result<Option<(PresentationTrack, usize)>> {
-        let children = self.child_boxes(track.payload_offset(), track.end())?;
-        let mdia = unique_timing_box(&children, b"mdia")?;
+        let mdia = unique_timing_box(children, b"mdia")?;
         let media_children = self.child_boxes(mdia.payload_offset(), mdia.end())?;
         if self.read_handler(unique_timing_box(&media_children, b"hdlr")?)? != *b"vide" {
             return Ok(None);
@@ -1619,7 +1640,7 @@ impl<R: Read + Seek> InsvReader<R> {
                 ));
             }
         }
-        let edit = self.read_timing_edit(&children, movie_timescale)?;
+        let edit = self.read_timing_edit(children, movie_timescale)?;
         let mut result = Vec::with_capacity(sample_count);
         timestamps.sort_unstable();
         for &timestamp in &timestamps {
@@ -2229,7 +2250,7 @@ impl<R: Read + Seek> InsvReader<R> {
         }
     }
 
-    fn read_movie_info(&mut self, boxes: &[BoxInfo]) -> Result<MovieInfo> {
+    fn read_movie_info(&mut self, boxes: &[BoxInfo], check_display: bool) -> Result<MovieInfo> {
         let Some(moov) = boxes.iter().find(|item| item.kind == *b"moov") else {
             return Ok(MovieInfo::default());
         };
@@ -2241,8 +2262,13 @@ impl<R: Read + Seek> InsvReader<R> {
         let mut duration = None;
         let mut fps = None;
         let mut primary_samples = None;
+        // Split-file motion preparation opens the primary sample table only.
+        // Capture the other lens's display transform during its header scan.
+        let mut identity_display =
+            check_display && boxes.iter().filter(|item| item.kind == *b"moov").count() == 1;
         for child in children.into_iter().filter(|item| item.kind == *b"trak") {
-            let track = match self.read_track(&child)? {
+            let track_boxes = self.child_boxes(child.payload_offset(), child.end())?;
+            let track = match self.read_track(&track_boxes)? {
                 Some(MovieTrack::Video(track)) => track,
                 Some(MovieTrack::Audio) => {
                     audio_track_count += 1;
@@ -2253,6 +2279,9 @@ impl<R: Read + Seek> InsvReader<R> {
             let index = video_tracks.len();
             if index == 0 {
                 primary_samples = track.samples;
+            }
+            if identity_display {
+                identity_display = self.identity_track_matrix(&track_boxes)?;
             }
             video_tracks.push(VideoTrackInfo {
                 index,
@@ -2266,6 +2295,7 @@ impl<R: Read + Seek> InsvReader<R> {
             }
         }
         Ok(MovieInfo {
+            identity_display: identity_display && video_tracks.len() == 1,
             video_tracks,
             audio_track_count,
             primary_samples,
@@ -2274,8 +2304,7 @@ impl<R: Read + Seek> InsvReader<R> {
         })
     }
 
-    fn read_track(&mut self, track: &BoxHeader) -> Result<Option<MovieTrack>> {
-        let children = self.child_boxes(track.payload_offset(), track.end())?;
+    fn read_track(&mut self, children: &[BoxHeader]) -> Result<Option<MovieTrack>> {
         let Some(mdia) = children.iter().find(|item| item.kind == *b"mdia") else {
             return Ok(None);
         };
@@ -2514,12 +2543,16 @@ impl<R: Read + Seek> InsvReader<R> {
 
 fn inspect_path(path: &Path) -> Result<InsvInspection> {
     let file = File::open(path).map_err(|error| io_error(path, error))?;
-    inspect_file(file, path).map(|(inspection, _)| inspection)
+    inspect_file(file, path, false).map(|(inspection, ..)| inspection)
 }
 
-fn inspect_file(file: File, path: &Path) -> Result<(InsvInspection, Option<u64>)> {
+fn inspect_file(
+    file: File,
+    path: &Path,
+    check_display: bool,
+) -> Result<(InsvInspection, Option<u64>, bool)> {
     InsvReader::new(file)?
-        .inspect_with_count()
+        .inspect_tracks(check_display)
         .map_err(|error| contextualize(path, error))
 }
 
@@ -2626,6 +2659,7 @@ impl BoxHeader {
 #[derive(Default)]
 struct MovieInfo {
     video_tracks: Vec<VideoTrackInfo>,
+    identity_display: bool,
     audio_track_count: usize,
     primary_samples: Option<u64>,
     duration: Option<Duration>,

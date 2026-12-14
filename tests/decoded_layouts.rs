@@ -87,7 +87,9 @@ fn trailer_with_records(
 ) -> Vec<u8> {
     let mut data = Vec::new();
     bytes(&mut data, 1, b"INDEPENDENT-LAYOUT-FIXTURE");
-    bytes(&mut data, 2, camera.as_bytes());
+    if !camera.is_empty() {
+        bytes(&mut data, 2, camera.as_bytes());
+    }
     bytes(
         &mut data,
         match version {
@@ -398,15 +400,11 @@ fn decoder_provenance_uses_actual_stream_indexes_with_audio_first() {
         }
         let mut sequence = RecordingSequence::single(inputs).unwrap();
         for reverse in [false, true] {
-            if reverse && !matches!(layout, Layout::Tracks) {
-                continue;
-            }
-            if matches!(layout, Layout::Tracks) {
-                sequence.chapters[0]
-                    .inspection
-                    .metadata
-                    .reverse_video_track_order = Some(reverse);
-            }
+            // Only two physical video tracks can exchange stream ownership.
+            sequence.chapters[0]
+                .inspection
+                .metadata
+                .reverse_video_track_order = Some(reverse);
             let mut reader = PairedReader::open(&sequence, Duration::ZERO).unwrap();
             let mut pair = reader.next_pair(&AtomicBool::new(false)).unwrap().unwrap();
             let actual = reader.frame_sources(&pair).unwrap();
@@ -1194,6 +1192,72 @@ fn paired_cooling_selection_uses_both_lenses_and_only_supported_cameras() {
 }
 
 #[test]
+fn malformed_camera_cannot_inherit_a_unique_lens_profile() {
+    use insta360_rs::calibration::OffsetSource::Current;
+    use insta360_rs::container::decode_metadata_record;
+    use insta360_rs::{CalibrationResolver, CameraModel, Environment, Housing, OpticalSelection};
+
+    let resolver = CalibrationResolver::default();
+    let explicit = OpticalSelection::new(Housing::None, Environment::Air);
+    for (field, supported) in [
+        (&[][..], true),
+        (&[18, 0], true),
+        (b"\x12\x02A3", true),
+        (b"\x12\x03XYZ", false),
+        (b"\x12\x03A3\xff", false),
+        (&[16, 1], false),
+    ] {
+        let mut wire = field.to_vec();
+        bytes(&mut wire, 111, offset(113, 6).as_bytes());
+        let metadata = decode_metadata_record(&wire).unwrap();
+        let report = resolver.inspect_metadata_optics(&metadata, Current);
+        assert_eq!(report.encoded_lens_id, Some(113));
+        for selection in [OpticalSelection::default(), explicit] {
+            let value = resolver.resolve_metadata(&metadata, &selection, Current);
+            if supported {
+                assert_eq!(value.unwrap().camera_model, Some(CameraModel::X5));
+            } else {
+                assert!(
+                    matches!(value, Err(insta360_rs::Error::UnsupportedCamera(_))),
+                    "{field:?}"
+                );
+            }
+        }
+        assert_eq!(report.ambiguity.is_none(), supported, "{field:?}");
+    }
+
+    // A split recording can have a malformed camera field in just one
+    // original. Keep both physical streams and the undecoded bytes available.
+    let dir = tempfile::tempdir().unwrap();
+    let replace = split_lens_fixture(dir.path());
+    for index in 0..2 {
+        let mut fields: [&[u8]; 2] = [&[], &[]];
+        fields[index] = b"\x12\x03A3\xff";
+        let sequence = replace("", 113, fields);
+        let chapter = &sequence.chapters[0];
+        let mut reader =
+            insta360_rs::InsvReader::new(chapter.inputs.open_file(index).unwrap()).unwrap();
+        let raw = reader.metadata().unwrap();
+        assert!(raw.unknown_fields.iter().any(|f| f.number == 2));
+        let media = insta360_rs::MediaSource::open(chapter.inputs.clone()).unwrap();
+        let streams = media.video_streams().collect::<Vec<_>>();
+        assert_eq!(streams.len(), 2);
+        for stream in streams {
+            assert!(stream
+                .open_packets()
+                .unwrap()
+                .read_packet()
+                .unwrap()
+                .is_some());
+        }
+        assert!(matches!(
+            resolver.resolve_metadata(&chapter.inspection.metadata, &explicit, Current),
+            Err(insta360_rs::Error::UnsupportedCamera(_))
+        ));
+    }
+}
+
+#[test]
 fn duplicate_factory_offsets_cannot_select_a_calibration_by_sort_order() {
     use insta360_rs::calibration::OffsetSource::{Current, Original};
     use insta360_rs::container::decode_metadata_record;
@@ -1362,6 +1426,79 @@ fn automatic_readout_distinguishes_missing_and_malformed_companion_durations() {
 }
 
 #[test]
+fn split_readout_requires_identity_transforms_on_both_lenses() {
+    use insta360_rs::media::{
+        inspect_motion_support, ChapterMotionMetadata, RecordingFrameRenderer,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let (gyro, exposures) = split_motion_records();
+    let records = [(3, gyro.as_slice()), (4, exposures.as_slice())];
+    let replace = split_lens_fixture_with_records(dir.path(), &records);
+    let mut fields = motion_fields(4, Some(10.0));
+    integer(&mut fields, 24, 1_100_000);
+    let original = replace("Insta360 X5", 113, [&fields, &fields]);
+    let paths = original.chapters[0].inputs.paths();
+    let cancel = AtomicBool::new(false);
+    let support = inspect_motion_support(&original, &cancel).unwrap();
+    assert_eq!(support.rolling_shutter_error, None);
+    for (index, path) in paths.iter().enumerate() {
+        let data = fs::read(path).unwrap();
+        let mut transformed = data.clone();
+        // The generated file contains just one video track with a v0 tkhd.
+        let payload = data.windows(4).position(|b| b == b"tkhd").unwrap() + 4;
+        assert_eq!(data[payload], 0);
+        let matrix = &mut transformed[payload + 40..payload + 44];
+        assert_eq!(matrix, 65_536i32.to_be_bytes());
+        matrix.copy_from_slice(&(-65_536i32).to_be_bytes());
+        fs::write(path, transformed).unwrap();
+        let sequence = RecordingSequence::single(InputSet::new(paths.to_vec()).unwrap()).unwrap();
+        let support = inspect_motion_support(&sequence, &cancel).unwrap();
+        assert_eq!(support.stabilization_error, None);
+        assert_eq!(support.automatic_readout_error, None);
+        assert!(
+            support
+                .rolling_shutter_error
+                .as_deref()
+                .is_some_and(|e| e.contains("identity track transforms")),
+            "transformed lens {index}: {support:?}"
+        );
+        let motion = ChapterMotionMetadata::open(&sequence.chapters[0], None).unwrap();
+        assert_eq!(motion.readout_for_lens(0).is_some(), index == 1);
+        assert!(motion.readout_for_lens(1).is_none());
+        for policy in [
+            RollingShutterCorrection::Required,
+            RollingShutterCorrection::Auto,
+            RollingShutterCorrection::Off,
+        ] {
+            let settings = StitchConfig {
+                stabilization: Stabilization::DirectionLock,
+                rolling_shutter: policy,
+                ..config()
+            };
+            let result = RecordingFrameRenderer::preflight(&sequence, &settings, None, &cancel);
+            if policy == RollingShutterCorrection::Required {
+                assert!(result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("identity track transforms"));
+            } else {
+                assert_eq!(
+                    result.unwrap()[0]
+                        .warnings
+                        .iter()
+                        .any(|w| w.contains("identity track transforms")),
+                    policy == RollingShutterCorrection::Auto
+                );
+            }
+        }
+        let mut reader = PairedReader::open(&sequence, Duration::ZERO).unwrap();
+        assert_lens_colors(&reader.next_pair(&cancel).unwrap().unwrap());
+        fs::write(path, data).unwrap();
+    }
+}
+
+#[test]
 fn split_lens_motion_keeps_matching_exposure_clocks_through_gyro_decode() {
     use insta360_rs::media::{
         inspect_motion_support, ChapterMotionMetadata, RecordingFrameRenderer,
@@ -1376,6 +1513,8 @@ fn split_lens_motion_keeps_matching_exposure_clocks_through_gyro_decode() {
         varint(&mut fields, 28 * 8 + 1);
         fields.extend(2.0_f64.to_le_bytes());
         integer(&mut fields, 29, 1);
+        // A multi-track order hint cannot exchange two physical files.
+        integer(&mut fields, 80, 1);
         if let Some(value) = mapping {
             integer(&mut fields, 64, value);
         }
@@ -1400,6 +1539,10 @@ fn split_lens_motion_keeps_matching_exposure_clocks_through_gyro_decode() {
         let motion = motion.unwrap();
         // The second frame is at 1/12 s, but the second exposure is at 100 ms.
         // Preserve the recorded mapper through the camera-relative IMU decode.
+        assert_eq!(
+            motion.capture_timing(0, 83_333).unwrap().exposure_record_id,
+            4
+        );
         let observation = motion.observation(0, 83_333).unwrap();
         assert_eq!(
             observation.exposure_timestamp_us,
@@ -1412,6 +1555,7 @@ fn split_lens_motion_keeps_matching_exposure_clocks_through_gyro_decode() {
         assert!(motion.observation(1, 0).is_err());
         let mut reader = PairedReader::open(&sequence, Duration::from_millis(80)).unwrap();
         let pair = reader.next_pair(&cancel).unwrap().unwrap();
+        assert_lens_colors(&pair);
         let mut settings = config();
         settings.stabilization = Stabilization::DirectionLock;
         let projection = settings.projection.unwrap();

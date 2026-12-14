@@ -1,5 +1,6 @@
 //! Lossless encoded-stream and metadata extraction without decoding or stitching.
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{BufWriter, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -278,18 +279,11 @@ fn extract_impl(
     let mut metadata_budget = container::MetadataBudget::default();
 
     let mut archive = sequence
-        .map(|_| archive::SequenceArchive::new(&staging.path))
+        .map(|_| archive::SequenceArchive::new(&mut staging))
         .transpose()?;
-    if archive.is_some() {
-        let metadata_root = staging.path.join("metadata");
-        staging.track_directory(metadata_root.clone())?;
-        for category in archive::CATEGORIES {
-            staging.track_directory(metadata_root.join(category))?;
-        }
-    }
     let mut continuous = sequence.map(|_| streams::SequenceCopies::new());
     let mut metadata = sequence
-        .map(|_| metadata::SequenceMetadata::new(&staging.path))
+        .map(|_| metadata::SequenceMetadata::new(&mut staging))
         .transpose()?;
     let mut index = 0;
     for (chapter_index, (inputs, timeline_start)) in chapters.iter().enumerate() {
@@ -305,7 +299,7 @@ fn extract_impl(
                 PathBuf::from(format!("input-{index:02}"))
             };
             progress.phase(ExtractionPhase::Container, index)?;
-            let destination = staging.create_input(&directory)?;
+            let destination = staging.create_directory(&directory)?;
             let mut container = container::extract_container_controlled(
                 &input,
                 &destination,
@@ -326,7 +320,7 @@ fn extract_impl(
                     duration: sequence
                         .map(|s| s.chapters[chapter_index].duration)
                         .unwrap_or_default(),
-                    output_dir: &staging.path,
+                    staging: &mut staging,
                     expected_videos_per_file: if inputs.paths().len() == 2 { 1 } else { 2 },
                     camera_order: if inputs.paths().len() == 2 {
                         Some(false)
@@ -415,7 +409,7 @@ fn extract_impl(
             if let Some(references) = &references {
                 references.rewrite(&mut container.description);
                 references.rewrite(&mut media.description);
-                staging.remove_sequence_input()?;
+                staging.remove_sequence_input(&destination)?;
             }
             let mut description = json!({
                 "source": source_name,
@@ -438,7 +432,7 @@ fn extract_impl(
     staging.verify()?;
     let continuous_description = match continuous {
         Some(copies) => {
-            let component = copies.finish(&staging.path)?;
+            let component = copies.finish(&mut staging)?;
             relative_files.extend(component.files);
             warnings.extend(component.warnings);
             component.description
@@ -448,7 +442,7 @@ fn extract_impl(
 
     let metadata_description = match (metadata, sequence) {
         (Some(metadata), Some(sequence)) => {
-            let component = metadata.finish(sequence, &continuous_description)?;
+            let component = metadata.finish(&mut staging, sequence, &continuous_description)?;
             relative_files.extend(component.files);
             warnings.extend(component.warnings);
             component.description
@@ -485,7 +479,7 @@ fn extract_impl(
         },
     });
     let manifest_path = staging.path.join("manifest.json");
-    let file = File::create_new(&manifest_path).map_err(|error| io_error(&manifest_path, error))?;
+    let file = staging.create_file(&manifest_path)?;
     let mut writer = BufWriter::new(file);
     serde_json::to_writer_pretty(&mut writer, &manifest)
         .map_err(|error| Error::Media(format!("serializing extraction manifest: {error}")))?;
@@ -569,10 +563,10 @@ fn prepare_output(path: &Path) -> Result<PathBuf> {
 struct StagingDirectory {
     path: PathBuf,
     identity: same_file::Handle,
-    // Either two input directories, or the fixed metadata tree followed by
-    // the single temporary input used for the current sequence chapter.
-    directories: Vec<(PathBuf, same_file::Handle)>,
-    published: bool,
+    // Fixed metadata, continuous copies and active input directories. Never
+    // keep a handle per chapter, packet or extracted record.
+    entries: BTreeMap<PathBuf, same_file::Handle>,
+    cleanup_on_drop: bool,
 }
 
 impl StagingDirectory {
@@ -594,8 +588,8 @@ impl StagingDirectory {
                     return Ok(Self {
                         path,
                         identity,
-                        directories: Vec::new(),
-                        published: false,
+                        entries: BTreeMap::new(),
+                        cleanup_on_drop: true,
                     });
                 }
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -609,51 +603,100 @@ impl StagingDirectory {
 
     fn verify(&self) -> Result<()> {
         crate::staging::verify(&self.path, &self.identity)?;
-        for (path, identity) in &self.directories {
+        for (path, identity) in &self.entries {
             crate::staging::verify(path, identity)?;
         }
         Ok(())
     }
 
-    fn create_input(&mut self, directory: &Path) -> Result<PathBuf> {
+    // A cancellation can arrive before exclusive creation discovers a name
+    // collision. Check for additions as well as replacements before moving or
+    // deleting the tree. Inspect recording-wide directories only, leaving the
+    // potentially large contents of each input to the component extractors.
+    fn verify_output(&self) -> Result<()> {
         self.verify()?;
-        let path = self.path.join(directory);
-        fs::create_dir(&path).map_err(|error| io_error(&path, error))?;
-        self.track_directory(path.clone())?;
-        Ok(path)
-    }
-
-    fn track_directory(&mut self, path: PathBuf) -> Result<()> {
-        let identity =
-            same_file::Handle::from_path(&path).map_err(|error| io_error(&path, error))?;
-        self.directories.push((path, identity));
+        let directories = std::iter::once(self.path.as_path())
+            .chain(self.entries.keys().filter_map(|path| path.parent()))
+            .collect::<BTreeSet<_>>();
+        for directory in directories {
+            for entry in fs::read_dir(directory).map_err(|error| io_error(directory, error))? {
+                let path = entry.map_err(|error| io_error(directory, error))?.path();
+                if !self.entries.contains_key(&path) {
+                    return Err(Error::Media(format!(
+                        "unexpected entry in extraction staging directory: {}",
+                        path.display()
+                    )));
+                }
+            }
+        }
         Ok(())
     }
 
-    fn remove_sequence_input(&mut self) -> Result<()> {
+    fn create_directory(&mut self, directory: &Path) -> Result<PathBuf> {
         self.verify()?;
-        let (path, _) = self.directories.pop().expect("active sequence input");
-        fs::remove_dir_all(&path).map_err(|error| io_error(&path, error))
+        let path = self.path.join(directory);
+        fs::create_dir(&path).map_err(|error| self.creation_error(&path, error))?;
+        let identity =
+            same_file::Handle::from_path(&path).map_err(|error| io_error(&path, error))?;
+        self.entries.insert(path.clone(), identity);
+        Ok(path)
+    }
+
+    fn create_file(&mut self, path: &Path) -> Result<File> {
+        let file = File::create_new(path).map_err(|error| self.creation_error(path, error))?;
+        let identity = file
+            .try_clone()
+            .and_then(same_file::Handle::from_file)
+            .map_err(|error| io_error(path, error))?;
+        self.entries.insert(path.to_owned(), identity);
+        Ok(file)
+    }
+
+    fn creation_error(&mut self, path: &Path, error: std::io::Error) -> Error {
+        // A new entry inside our staging tree may be someone else's only copy.
+        if error.kind() == std::io::ErrorKind::AlreadyExists {
+            self.cleanup_on_drop = false;
+        }
+        io_error(path, error)
+    }
+
+    fn discard_file(&mut self, path: &Path) -> Result<()> {
+        let original = self
+            .entries
+            .get(path)
+            .ok_or_else(|| Error::Media("cannot discard an untracked continuous stream".into()))?;
+        crate::staging::verify(&self.path, &self.identity)?;
+        crate::staging::verify(path, original)?;
+        fs::remove_file(path).map_err(|error| io_error(path, error))?;
+        self.entries.remove(path);
+        Ok(())
+    }
+
+    fn remove_sequence_input(&mut self, path: &Path) -> Result<()> {
+        self.verify()?;
+        self.entries.remove(path).expect("active sequence input");
+        fs::remove_dir_all(path).map_err(|error| io_error(path, error))
     }
 
     fn publish(mut self, output: &Path) -> Result<()> {
-        self.verify()?;
+        self.verify_output()?;
         if validate_empty_target(output)? {
             // remove_dir succeeds only while the target is still empty.
             fs::remove_dir(output).map_err(|error| io_error(output, error))?;
         }
-        // Release child directory handles before moving their parent on Windows.
-        self.directories.clear();
+        // Release child handles before moving their parent on Windows.
+        #[cfg(windows)]
+        self.entries.clear();
         fs::rename(&self.path, output).map_err(|error| io_error(output, error))?;
-        self.published = true;
+        self.cleanup_on_drop = false;
         Ok(())
     }
 }
 
 impl Drop for StagingDirectory {
     fn drop(&mut self) {
-        if !self.published && self.verify().is_ok() {
-            self.directories.clear();
+        if self.cleanup_on_drop && self.verify_output().is_ok() {
+            self.entries.clear();
             let _ = fs::remove_dir_all(&self.path);
         }
     }
@@ -696,6 +739,24 @@ mod tests {
     }
 
     #[test]
+    fn discarding_a_continuous_copy_checks_ownership_and_releases_the_name() {
+        let temp = tempdir().unwrap();
+        let mut staging = StagingDirectory::create(&temp.path().join("out")).unwrap();
+        let path = staging.path.join("camera_A.mp4");
+        drop(staging.create_file(&path).unwrap());
+        staging.discard_file(&path).unwrap();
+        assert!(!path.exists());
+        staging.verify().unwrap();
+
+        drop(staging.create_file(&path).unwrap());
+        fs::rename(&path, temp.path().join("moved")).unwrap();
+        fs::write(&path, b"keep").unwrap();
+        assert!(staging.discard_file(&path).is_err());
+        drop(staging);
+        assert_eq!(fs::read(&path).unwrap(), b"keep");
+    }
+
+    #[test]
     fn extraction_preserves_replaced_staging_directories() {
         for publish in [true, false] {
             let temp = tempdir().unwrap();
@@ -719,8 +780,12 @@ mod tests {
     fn publishes_only_complete_staging_and_preserves_new_target_contents() {
         let temp = tempdir().expect("tempdir");
         let output = temp.path().join("output");
-        let staging = StagingDirectory::create(&output).expect("staging");
-        fs::write(staging.path.join("done"), b"complete").expect("artifact");
+        let mut staging = StagingDirectory::create(&output).expect("staging");
+        staging
+            .create_file(&staging.path.join("done"))
+            .unwrap()
+            .write_all(b"complete")
+            .expect("artifact");
         assert!(!output.exists());
         staging.publish(&output).expect("publish");
         assert_eq!(

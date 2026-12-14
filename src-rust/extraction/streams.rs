@@ -9,7 +9,7 @@ use ffmpeg::codec::packet::Ref;
 use ffmpeg_next as ffmpeg;
 use serde_json::{json, Value};
 
-use super::{ComponentExtraction, ProgressTracker};
+use super::{ComponentExtraction, ProgressTracker, StagingDirectory};
 use crate::{Error, Result};
 
 mod sequence;
@@ -253,9 +253,8 @@ impl StreamOutput {
             Muxer::try_new(
                 source,
                 stream,
-                output_dir,
+                MuxDestination::Input(output_dir),
                 &format!("{directory}/media"),
-                false,
                 warnings,
             )?
         } else {
@@ -322,7 +321,7 @@ impl StreamOutput {
                     self.index
                 ));
                 if let Some(muxer) = self.muxer.take() {
-                    muxer.discard(output_dir)?;
+                    muxer.discard(MuxDestination::Input(output_dir))?;
                 }
             }
         }
@@ -355,7 +354,7 @@ impl StreamOutput {
                 }
                 Err(error) => {
                     warnings.push(format!("Stream {} could not finish remuxing: {error}; original packets are preserved.", self.index));
-                    muxer.discard(output_dir)?;
+                    muxer.discard(MuxDestination::Input(output_dir))?;
                 }
             }
         }
@@ -372,6 +371,30 @@ impl StreamOutput {
     }
 }
 
+enum MuxDestination<'a> {
+    Input(&'a Path),
+    Continuous(&'a mut StagingDirectory),
+}
+
+impl MuxDestination<'_> {
+    fn create(&mut self, relative: &Path) -> Result<File> {
+        match self {
+            Self::Input(directory) => create_file(&directory.join(relative)),
+            Self::Continuous(staging) => staging.create_file(&staging.path.join(relative)),
+        }
+    }
+
+    fn discard(&mut self, relative: &Path) -> Result<()> {
+        match self {
+            Self::Input(directory) => {
+                let path = directory.join(relative);
+                std::fs::remove_file(&path).map_err(|error| crate::error::io_error(&path, error))
+            }
+            Self::Continuous(staging) => staging.discard_file(&staging.path.join(relative)),
+        }
+    }
+}
+
 struct Muxer {
     context: ffmpeg::format::context::Output,
     time_base: ffmpeg::Rational,
@@ -382,9 +405,8 @@ impl Muxer {
     fn try_new(
         source: &ffmpeg::format::context::Input,
         stream: &ffmpeg::Stream<'_>,
-        output_dir: &Path,
+        mut destination: MuxDestination<'_>,
         relative_stem: &str,
-        preserve_timestamps: bool,
         warnings: &mut Vec<String>,
     ) -> Result<Option<Self>> {
         let parameters = stream.parameters();
@@ -404,10 +426,10 @@ impl Muxer {
             _ => return Ok(None),
         };
         let mut failures = Vec::new();
+        let preserve_timestamps = matches!(destination, MuxDestination::Continuous(_));
         for &(format, extension) in candidates {
             let relative = PathBuf::from(format!("{relative_stem}.{extension}"));
-            let absolute = output_dir.join(&relative);
-            let file = create_file(&absolute)?;
+            let file = destination.create(&relative)?;
             let attempt = (|| {
                 let io = ffmpeg::format::context::StreamIo::from_write_seek(file)?;
                 let mut context = ffmpeg::format::output_to_stream(io, None, Some(format))?;
@@ -453,6 +475,28 @@ impl Muxer {
                 }
                 let mut options = ffmpeg::Dictionary::new();
                 if format == "mp4" {
+                    if preserve_timestamps {
+                        // The shared origin may fall between source ticks. Express
+                        // the initial edit in the same ticks as the remuxed packets.
+                        let video = parameters.medium() == ffmpeg::media::Type::Video;
+                        let mut scale = if video {
+                            stream.time_base().denominator()
+                        } else {
+                            // SAFETY: the live input owns the audio codec parameters.
+                            unsafe { (*parameters.as_ptr()).sample_rate }
+                        };
+                        if scale <= 0 {
+                            return Err(ffmpeg::Error::InvalidData);
+                        }
+                        if video {
+                            // Preserve movenc's default video track precision.
+                            while scale < 10_000 {
+                                scale *= 2;
+                            }
+                            options.set("video_track_timescale", &scale.to_string());
+                        }
+                        options.set("movie_timescale", &scale.to_string());
+                    }
                     // Fragmenting bounds sample-table memory for long recordings.
                     options.set(
                         "movflags",
@@ -488,8 +532,7 @@ impl Muxer {
             match attempt {
                 Ok(muxer) => return Ok(Some(muxer)),
                 Err(error) => {
-                    std::fs::remove_file(&absolute)
-                        .map_err(|error| crate::error::io_error(&absolute, error))?;
+                    destination.discard(&relative)?;
                     failures.push(format!("{format}: {error}"));
                 }
             }
@@ -517,10 +560,9 @@ impl Muxer {
         }
     }
 
-    fn discard(self, output_dir: &Path) -> Result<()> {
-        let absolute = output_dir.join(&self.relative);
-        drop(self);
-        std::fs::remove_file(&absolute).map_err(|error| crate::error::io_error(&absolute, error))
+    fn discard(self, mut destination: MuxDestination<'_>) -> Result<()> {
+        drop(self.context);
+        destination.discard(&self.relative)
     }
 }
 

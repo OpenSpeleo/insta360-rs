@@ -267,18 +267,24 @@ The regression in `tests/extraction.rs` swaps the path during the container pass
 and restores it before packet extraction. The raw bytes and decoded rows must
 come from the same original throughout.
 
-The job retains open handles to the staging root, active input directories and
-the recording-wide metadata tree, including all five categories. It verifies
-their identities before finalizing metadata, publishing or recursively removing
-the staging tree. New metadata files require vacant names. Regression tests
-substitute a different source with matching attributes, place a hard link at a
-metadata filename and redirect a category directory during finalization. If a
-path has been replaced, the job leaves the uncertain tree in place. Tests
-replace both the staging root and an input directory during extraction. The
-identity check and filesystem operation are separate, so a concurrent rename
-between them remains possible. Sequential processing releases each temporary
-input handle as its artifacts are bundled. `ExtractionReport` contains absolute
-output paths, input/stream/ record counts, generated files, and warnings.
+The job retains handles for the staging root, active input directories,
+continuous copies, manifest, category directories and their recording-wide
+payload, index and timeline files. The number of handles for recording-wide
+outputs depends on the stream count and stays constant across chapters. The job
+checks identities before finalizing metadata, publishing or recursively removing
+the staging tree. At publication and cleanup it also lists the root and
+recording-wide metadata directories. An unexpected entry there prevents the move
+or deletion, even on cancellation before the job first tries to use that name.
+This inventory excludes temporary per-input contents. New metadata files require
+vacant names. Regression tests substitute a different source with matching
+attributes, place a hard link at a metadata filename and redirect a category
+directory during finalization. If a path has been replaced, the job leaves the
+uncertain tree in place. Tests replace both the staging root and an input
+directory during extraction. The identity check and filesystem operation are
+separate, so a concurrent rename between them remains possible. Sequential
+processing releases each temporary input handle as its artifacts are bundled.
+`ExtractionReport` contains absolute output paths, input/stream/ record counts,
+generated files, and warnings.
 
 ## Single-input output structure
 
@@ -368,8 +374,14 @@ to qualify encoded stream copying.
 
 ### Continuous stream timestamp preservation
 
-Continuous MP4 copies delay their initial movie header until the first fragment
-so the muxer can represent edit lists for AAC priming and reordered video.
+Continuous MP4 and M4A copies delay their initial movie header until the first
+fragment so the muxer can represent edit lists for AAC priming and reordered
+video. Each copy carries one stream. The movie and output track use the same
+timescale, so edit lists preserve the initial delay to the precision of the
+remuxed packets. Audio uses its sample rate. Video follows the muxer's doubling
+of the source denominator until the scale reaches at least 10,000 ticks per
+second. Regression cases compare delayed audio and video tracks with different
+time bases, including a shared origin between two ticks of the source video.
 Automatic negative timestamp rebasing is disabled: independent camera and audio
 files retain the same source origin instead of receiving different shifts.
 Fragmentation still bounds sample-table memory. Regression tests compare native

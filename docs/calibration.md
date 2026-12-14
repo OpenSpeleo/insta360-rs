@@ -46,7 +46,11 @@ X5/A3, and X6/C9 aliases and maps their evidence-backed lens IDs to optical
 setups, full FOV, blend angle, accepted projection generations, and optional
 source-mask recipes. Every value retains header or static-binary provenance.
 Shared lens identifiers remain camera-scoped; when a camera name is absent, a
-value is accepted only when all matching registry records agree.
+value is accepted only when all matching registry records agree. An omitted or
+empty camera name permits this lookup. A nonempty undecodable camera name or an
+invalid wire type for field 2 on either original blocks calibration, including a
+manual accessory selection. The original declaration, reported accessory
+settings and encoded packets remain available for inspection.
 
 Studio 6.1.2 takes precedence when its projection or conversion code differs
 from older SDKs. Addresses in the Studio sections refer to the arm64 slice of

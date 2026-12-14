@@ -1,18 +1,18 @@
 //! Recording-wide indexed bundles of original artifacts, without per-part folders.
 
 use std::collections::BTreeMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
-use super::{ComponentExtraction, ProgressTracker};
+use super::{ComponentExtraction, ProgressTracker, StagingDirectory};
 use crate::error::io_error;
 use crate::{Error, Result};
 
-pub(super) const CATEGORIES: [&str; 5] = [
+const CATEGORIES: [&str; 5] = [
     "calibration",
     "container",
     "extra-info",
@@ -79,18 +79,18 @@ pub(super) struct SequenceArchive {
 
 impl SequenceArchive {
     /// Creates the complete category layout, including categories without artifacts.
-    pub(super) fn new(root: &Path) -> Result<Self> {
+    pub(super) fn new(staging: &mut StagingDirectory) -> Result<Self> {
         let mut bundles = BTreeMap::new();
+        staging.create_directory(Path::new("metadata"))?;
         for category in CATEGORIES {
             let directory = PathBuf::from("metadata").join(category);
-            let absolute = root.join(&directory);
-            fs::create_dir_all(&absolute).map_err(|error| io_error(&absolute, error))?;
+            staging.create_directory(&directory)?;
             // Forward slashes keep exported references portable when the bundle
             // moves between Windows and POSIX hosts.
             let payload_path = format!("metadata/{category}/payload.bin");
             let index_path = format!("metadata/{category}/artifacts.jsonl");
-            let payload = create_file(&root.join(&payload_path))?;
-            let index = create_file(&root.join(&index_path))?;
+            let payload = staging.create_file(&staging.path.join(&payload_path))?;
+            let index = staging.create_file(&staging.path.join(&index_path))?;
             bundles.insert(
                 category,
                 Bundle {
@@ -104,7 +104,7 @@ impl SequenceArchive {
             );
         }
         Ok(Self {
-            root: root.to_owned(),
+            root: staging.path.clone(),
             bundles,
         })
     }
@@ -248,16 +248,9 @@ impl SequenceArchive {
     }
 }
 
-fn create_file(path: &Path) -> Result<File> {
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .map_err(|error| io_error(path, error))
-}
-
 #[cfg(test)]
 mod tests {
+    use std::fs;
     use std::sync::atomic::AtomicBool;
 
     use super::*;
@@ -281,7 +274,8 @@ mod tests {
     #[test]
     fn combines_categories_and_inputs_without_losing_original_bytes_or_timing() {
         let temp = tempdir().expect("tempdir");
-        let root = temp.path().join("output");
+        let mut staging = StagingDirectory::create(&temp.path().join("output")).unwrap();
+        let root = staging.path.clone();
         let first = temp.path().join("first");
         let second = temp.path().join("second");
         let first_packet = vec![0x5a; COPY_BUFFER_SIZE * 2 + 7];
@@ -299,7 +293,7 @@ mod tests {
         let cancelled = AtomicBool::new(false);
         let mut callback = |_| {};
         let mut progress = ProgressTracker::new(&cancelled, &mut callback, 2, 0);
-        let mut archive = SequenceArchive::new(&root).expect("archive");
+        let mut archive = SequenceArchive::new(&mut staging).expect("archive");
         let first_refs = archive
             .append(
                 &first,
@@ -384,9 +378,10 @@ mod tests {
     #[test]
     fn creates_empty_categories_refuses_overwrites_and_honors_cancellation() {
         let temp = tempdir().expect("tempdir");
-        let root = temp.path().join("output");
-        let mut archive = SequenceArchive::new(&root).expect("archive");
-        assert!(SequenceArchive::new(&root).is_err());
+        let mut staging = StagingDirectory::create(&temp.path().join("output")).unwrap();
+        let root = staging.path.clone();
+        let mut archive = SequenceArchive::new(&mut staging).expect("archive");
+        assert!(SequenceArchive::new(&mut staging).is_err());
         let cancelled = AtomicBool::new(true);
         let mut callback = |_| {};
         let mut progress = ProgressTracker::new(&cancelled, &mut callback, 1, 0);

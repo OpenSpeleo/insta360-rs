@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 
 use super::archive::ArtifactReferences;
-use super::{ComponentExtraction, ExtractionInput, ProgressTracker};
+use super::{ComponentExtraction, ExtractionInput, ProgressTracker, StagingDirectory};
 use crate::container::{InsvMetadata, VideoPtsMapType};
 use crate::error::io_error;
 use crate::timing::exposure::ExposureTracks;
@@ -21,12 +21,10 @@ struct Artifact {
 }
 
 impl Artifact {
-    fn new(root: &Path, relative: &str) -> Result<Self> {
-        let path = root.join(relative);
+    fn new(staging: &mut StagingDirectory, relative: &str) -> Result<Self> {
+        let path = staging.path.join(relative);
         Ok(Self {
-            writer: BufWriter::new(
-                File::create_new(&path).map_err(|error| io_error(&path, error))?,
-            ),
+            writer: BufWriter::new(staging.create_file(&path)?),
             path,
         })
     }
@@ -47,7 +45,6 @@ impl Artifact {
 }
 
 pub(super) struct SequenceMetadata {
-    root: PathBuf,
     records: Artifact,
     motion: Artifact,
     exposure: Artifact,
@@ -60,14 +57,11 @@ pub(super) struct SequenceMetadata {
 }
 
 impl SequenceMetadata {
-    pub(super) fn new(output_dir: &Path) -> Result<Self> {
-        let directory = output_dir.join("metadata/metadata");
-        fs::create_dir_all(&directory).map_err(|error| io_error(&directory, error))?;
+    pub(super) fn new(staging: &mut StagingDirectory) -> Result<Self> {
         Ok(Self {
-            root: output_dir.to_owned(),
-            records: Artifact::new(output_dir, "metadata/extra-info/records.jsonl")?,
-            motion: Artifact::new(output_dir, "metadata/metadata/motion.jsonl")?,
-            exposure: Artifact::new(output_dir, "metadata/metadata/exposure.jsonl")?,
+            records: Artifact::new(staging, "metadata/extra-info/records.jsonl")?,
+            motion: Artifact::new(staging, "metadata/metadata/motion.jsonl")?,
+            exposure: Artifact::new(staging, "metadata/metadata/exposure.jsonl")?,
             record_count: 0,
             motion_count: 0,
             exposure_count: 0,
@@ -370,6 +364,7 @@ impl SequenceMetadata {
 
     pub(super) fn finish(
         mut self,
+        staging: &mut StagingDirectory,
         sequence: &RecordingSequence,
         continuous: &Value,
     ) -> Result<ComponentExtraction> {
@@ -405,7 +400,7 @@ impl SequenceMetadata {
             },
             "continuous_streams": continuous, "warnings": self.warnings,
         });
-        let mut output = Artifact::new(&self.root, "metadata/metadata/recording.json")?;
+        let mut output = Artifact::new(staging, "metadata/metadata/recording.json")?;
         output.line(&description)?;
         output.flush()?;
         Ok(ComponentExtraction {

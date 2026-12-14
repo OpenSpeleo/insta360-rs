@@ -785,6 +785,30 @@ fn assert_audio_matches(actual: &[(i64, Vec<u8>)], expected: &[(i64, Vec<u8>)]) 
 }
 
 #[test]
+fn unpack_preserves_submillisecond_audio_offset_in_the_playable_copy() {
+    let directory = tempfile::tempdir().unwrap();
+    let input = source(directory.path(), 0, 1, true);
+    let sequence = RecordingSequence::single(InputSet::discover(&input).unwrap()).unwrap();
+    let output = directory.path().join("archive");
+    insta360_rs::extract_sequence(
+        &sequence,
+        &output,
+        &std::sync::atomic::AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap();
+    let packets = |path: &Path| {
+        audio_packets(path)
+            .into_iter()
+            .map(|(pts, _, payload)| (pts, payload))
+            .collect::<Vec<_>>()
+    };
+    let expected = packets(&input);
+    assert_ne!(expected[0].0 % 1_000, 0);
+    assert_audio_matches(&packets(&output.join("audio_001.m4a")), &expected);
+}
+
+#[test]
 fn audio_copy_tests_complete_packets_before_rounding_to_microseconds() {
     let directory = tempfile::tempdir().unwrap();
     let input = source(directory.path(), 0, 1, true);

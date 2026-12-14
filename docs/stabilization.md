@@ -258,11 +258,16 @@ telemetry coverage.
 
 Renderer and metadata preparation share mapped per-lens capture bounds and the
 two-second limit on first-capture pre-roll used for gravity initialization. Both
-reorder exposure clocks together with presentation timestamps when lens tracks
-are reversed, and require each chapter's first capture center to follow the
-preceding chapter's last center for both lenses. This check does not depend on
-complete IMU coverage. Capture bounds retain their integer camera origin even
-when an adjacent telemetry sample is prepended on an earlier sample origin.
+reorder exposure clocks together with presentation timestamps when two physical
+video tracks are reversed. Field 80 describes multi-track order. A packed
+picture or the primary file of a split pair supplies just one presentation
+table. Sharing that table between the two lenses preserves the assignment of
+exposure records 4 and 12. A regression staggers the records by two milliseconds
+and checks full and scoped preparation. Both paths require each chapter's first
+capture center to follow the preceding chapter's last center for both lenses.
+This check does not depend on complete IMU coverage. Capture bounds retain their
+integer camera origin even when an adjacent telemetry sample is prepended on an
+earlier sample origin.
 
 A scoped X4 renderer checks shutter coverage at the selected video frames and
 uses the original chapter clock for gravity pre-roll. If the first shutter is
@@ -356,8 +361,12 @@ selected pictures.
 
 Native X4 and X6 readout checks examine both tracks' actual cadence and sample
 alignment. Unverified transformed X5 tracks cannot supply a recorded scan
-direction. Auto may omit an unavailable readout with a warning. Corrupt timing
-can disqualify Auto independently of global motion with readout Off.
+direction. For separate files the renderer requires an identity display matrix
+on both lenses to apply a shared readout. The companion check uses the track
+header already visited at inspection. It leaves primary-only observations and
+raw decoding independent. Auto may omit an unavailable readout with a warning.
+Corrupt timing can disqualify Auto independently of global motion with readout
+Off.
 
 ### Aligning exposure-indexed recordings
 

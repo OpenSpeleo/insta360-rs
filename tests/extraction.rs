@@ -531,6 +531,158 @@ fn reject_metadata_redirect(redirect: impl Fn(&Path)) {
 }
 
 #[test]
+fn unpack_preserves_delayed_video_at_the_original_track_clock() {
+    let temp = tempdir().unwrap();
+    let source = temp.path().join("recording.insv");
+    // Start the second track one 30 Hz tick after the first. A millisecond
+    // movie clock cannot represent this edit after the muxer raises the track rate.
+    let result = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-nostdin",
+            "-f",
+            "lavfi",
+            "-itsoffset",
+            "0.033333",
+            "-i",
+            "testsrc2=size=64x64:rate=30:duration=1",
+            "-f",
+            "lavfi",
+            "-itsoffset",
+            "0.066667",
+            "-i",
+            "color=blue:s=64x64:r=30:d=1",
+            "-map",
+            "0:v",
+            "-map",
+            "1:v",
+            "-c:v",
+            "mpeg4",
+            "-g",
+            "1",
+            "-fps_mode",
+            "passthrough",
+            "-video_track_timescale",
+            "30",
+            "-movie_timescale",
+            "60",
+            "-f",
+            "mp4",
+        ])
+        .arg(&source)
+        .output();
+    if matches!(&result, Err(error) if error.kind() == std::io::ErrorKind::NotFound) {
+        eprintln!("skipping generated-media test: ffmpeg executable unavailable");
+        return;
+    }
+    let generated = result.unwrap();
+    assert!(
+        generated.status.success(),
+        "{}",
+        String::from_utf8_lossy(&generated.stderr)
+    );
+    append_records(&source, &[(1, 1, b"\x12\x0eUnknown Camera".to_vec())]);
+    let start = |path: &Path, index| {
+        let input = ffmpeg::format::input(path).unwrap();
+        let stream = input.stream(index).unwrap();
+        stream
+            .start_time()
+            .rescale(stream.time_base(), (1, 1_000_000))
+    };
+    let check = |expected| {
+        let sequence =
+            RecordingSequence::single(InputSet::new(vec![source.clone()]).unwrap()).unwrap();
+        let output = temp.path().join(format!("archive-{expected}"));
+        extract_sequence(&sequence, &output, &AtomicBool::new(false), |_| {}).unwrap();
+        assert_eq!(start(&output.join("video_002.mp4"), 0), expected);
+    };
+    assert_eq!((start(&source, 0), start(&source, 1)), (33_333, 66_667));
+    check(33_333);
+
+    // Double only track 0's media clock and halve its leading empty edit.
+    // Track 1's relative delay is now 1/20 s, between two of its source ticks.
+    let mut bytes = fs::read(&source).unwrap();
+    for (atom, offset, old, new) in [
+        (b"elst", 12, 2_u32, 1_u32),
+        (b"mdhd", 16, 30, 60),
+        (b"mdhd", 20, 30, 60),
+        (b"stts", 16, 1, 2),
+    ] {
+        let start = bytes.windows(4).position(|name| name == atom).unwrap() + offset;
+        assert_eq!(bytes[start..start + 4], old.to_be_bytes());
+        bytes[start..start + 4].copy_from_slice(&new.to_be_bytes());
+    }
+    fs::write(&source, bytes).unwrap();
+    assert_eq!((start(&source, 0), start(&source, 1)), (16_667, 66_667));
+    check(50_000);
+}
+
+#[test]
+fn unpack_rejects_replaced_archive_files_before_publication() {
+    check_archive_collision("metadata/streams/payload.bin", false);
+    check_archive_collision("metadata/container/artifacts.jsonl", false);
+}
+
+#[test]
+fn unpack_preserves_replaced_metadata_files_on_cancellation() {
+    check_archive_collision("metadata/metadata/motion.jsonl", true);
+}
+
+#[test]
+fn unpack_preserves_late_additions_on_completion_or_cancellation() {
+    check_archive_collision("metadata/metadata/recording.json", false);
+    check_archive_collision("metadata/metadata/recording.json", true);
+    check_archive_collision("unrelated", false);
+}
+
+#[test]
+fn unpack_preserves_replaced_continuous_media_on_cancellation_or_completion() {
+    check_archive_collision("audio_001.m4a", true);
+    check_archive_collision("video_001.mp4", false);
+}
+
+fn check_archive_collision(relative: &str, cancel: bool) {
+    let temp = tempdir().unwrap();
+    let source = temp.path().join("recording.insv");
+    if fixture(&source).is_none() {
+        return;
+    }
+    let sequence = RecordingSequence::single(InputSet::new(vec![source]).unwrap()).unwrap();
+    let output = temp.path().join("output");
+    let cancelled = AtomicBool::new(false);
+    let mut replacement = None;
+    let result = extract_sequence(&sequence, &output, &cancelled, |progress| {
+        if progress.phase == ExtractionPhase::Finalizing && replacement.is_none() {
+            let staging = fs::read_dir(temp.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .find(|path| path.is_dir())
+                .unwrap();
+            let file = staging.join(relative);
+            if relative.ends_with("recording.json") || relative == "unrelated" {
+                assert!(!file.exists());
+            } else {
+                fs::rename(&file, temp.path().join("moved")).unwrap();
+            }
+            fs::File::create_new(&file)
+                .unwrap()
+                .write_all(b"keep")
+                .unwrap();
+            replacement = Some(file);
+            cancelled.store(cancel, Ordering::Relaxed);
+        }
+    });
+    if cancel {
+        assert!(matches!(result, Err(insta360_rs::Error::Cancelled)));
+    } else {
+        assert!(result.is_err());
+    }
+    assert!(!output.exists());
+    assert_eq!(fs::read(replacement.unwrap()).unwrap(), b"keep");
+}
+
+#[test]
 fn extraction_rejects_a_linked_recording_metadata_destination() {
     let outside = tempdir().unwrap();
     let unrelated = outside.path().join("unrelated");

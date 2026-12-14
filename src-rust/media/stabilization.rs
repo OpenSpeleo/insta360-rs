@@ -549,6 +549,13 @@ impl FileStabilizer {
             inspection.records.iter().any(|record| record.id == 12),
             config.rolling_shutter != RollingShutterCorrection::Off,
         )?;
+        // Only the renderer shares one readout across both physical files.
+        // Primary-only motion observations retain their own display check.
+        profile.transformed_tracks |= inspection
+            .metadata
+            .companion
+            .as_ref()
+            .is_some_and(|other| !other.identity_display);
         // Every requested interval must contain a sample even when motion
         // recovery is disabled. Heading continuity still uses full telemetry.
         let range = if single_chapter {
@@ -706,6 +713,7 @@ impl FileStabilizer {
             }
         };
         let gyro_adjust_micros = gyro_adjustment_micros(metadata)?;
+        let reverse_tracks = reverse_exposure_tracks(metadata, presentation.len());
         if presentation.len() == 1 {
             presentation.push(presentation[0].clone());
         }
@@ -725,7 +733,7 @@ impl FileStabilizer {
             exposures,
             &mut presentation,
             exposure_mapping,
-            metadata.reverse_video_track_order == Some(true),
+            reverse_tracks,
         )?;
         let mut options = FusionOptions {
             max_angular_speed_rad_s: metadata
@@ -762,7 +770,7 @@ impl FileStabilizer {
         )?;
         let mut bounded_camera_interval = None;
         if !selected.is_empty() && previous.is_none() && profile.rules.recover_damaged_runs {
-            if metadata.reverse_video_track_order == Some(true) {
+            if reverse_tracks {
                 selected.reverse();
             }
             let mut first = f64::INFINITY;
@@ -1344,8 +1352,7 @@ impl ChapterMotionMetadata {
                 "invalid exposure/video timeline".into(),
             ));
         }
-        let reverse_tracks =
-            presentation.len() == 2 && metadata.reverse_video_track_order == Some(true);
+        let reverse_tracks = reverse_exposure_tracks(metadata, presentation.len());
         if presentation.len() == 1 && !split_lenses {
             // Packed A/B pictures share the same physical stream PTS.
             presentation.push(presentation[0].clone());
@@ -1836,6 +1843,12 @@ impl ChapterMotionMetadata {
                 .contains(&norm),
         })
     }
+}
+
+// Field 80 orders two physical video tracks. Decide before expanding a
+// single presentation table for packed views or a simultaneous lens pair.
+fn reverse_exposure_tracks(metadata: &InsvMetadata, physical_tracks: usize) -> bool {
+    physical_tracks == 2 && metadata.reverse_video_track_order == Some(true)
 }
 
 fn build_frame_clocks(
@@ -3606,6 +3619,49 @@ mod tests {
             }
         }
         assert_yaw(motion.correction(), yaw_rate() * 0.097);
+    }
+
+    #[test]
+    fn multi_track_order_cannot_exchange_single_stream_exposure_clocks() {
+        let config = StitchConfig {
+            rolling_shutter: RollingShutterCorrection::Off,
+            ..StitchConfig::default()
+        };
+        // One PTS table can drive both split-file or packed lens views.
+        // Record 12 trails record 4 by 2 ms. Lens A still owns record 4.
+        for (camera, range) in [
+            ("Insta360 X5", None),
+            ("Insta360 X4", Some((Duration::ZERO, Duration::ZERO))),
+        ] {
+            let metadata = InsvMetadata {
+                camera_name: Some(camera.into()),
+                reverse_video_track_order: Some(true),
+                ..metadata()
+            };
+            let stabilizer = FileStabilizer::from_payloads_scoped(
+                CameraMotionProfile::from_metadata(&metadata).unwrap(),
+                &metadata,
+                &config,
+                &gyro(),
+                ExposureTracks {
+                    primary: exposures(0),
+                    secondary: Some(exposures(2_000)),
+                    ..ExposureTracks::default()
+                },
+                vec![vec![0, 33_333, 100_000]],
+                None,
+                range,
+            )
+            .unwrap();
+            assert_eq!(stabilizer.clocks[0].record_id(), Some(4));
+            assert_eq!(stabilizer.clocks[1].record_id(), Some(12));
+            let motion = stabilizer.frame_motion(0).unwrap();
+            assert_yaw(motion.correction(), yaw_rate() * 0.097);
+            assert_yaw(
+                motion.readout()[1].as_ref().unwrap().poses()[0],
+                yaw_rate() * -0.002,
+            );
+        }
     }
 
     #[test]

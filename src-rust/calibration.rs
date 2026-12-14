@@ -433,13 +433,8 @@ impl CalibrationResolver {
         let encoded = parsed.and_then(|calibration| {
             // Never identify an unregistered camera from a shared
             // lens ID, e.g. Sphere guard 59 also occurs on ONE R/RS.
-            let camera = match metadata.camera_name.as_deref() {
-                Some(name) => Some(
-                    camera_profile_for_name(name)
-                        .ok_or_else(|| Error::UnsupportedCamera(name.to_owned()))?,
-                ),
-                None => infer_camera_profile(&calibration),
-            };
+            let camera =
+                declared_camera_profile(metadata)?.or_else(|| infer_camera_profile(&calibration));
             encoded_lens_id
                 .and_then(|id| resolved_optical_profile(camera, id))
                 .filter(|selection| *selection != OpticalProfile::UnspecifiedAccessory)
@@ -507,14 +502,7 @@ impl CalibrationResolver {
                 "simultaneous lens files declare conflicting calibration offsets".into(),
             ));
         }
-        let declared_camera = metadata
-            .camera_name
-            .as_deref()
-            .map(|camera_name| {
-                camera_profile_for_name(camera_name)
-                    .ok_or_else(|| Error::UnsupportedCamera(camera_name.into()))
-            })
-            .transpose()?;
+        let declared_camera = declared_camera_profile(metadata)?;
 
         let mut calibration = self.resolve_unprofiled(metadata, source)?;
         let camera = declared_camera.or_else(|| infer_camera_profile(&calibration));
@@ -1339,6 +1327,21 @@ fn apply_dual_lens_back_rotation(lens: &mut ParsedLens) -> Result<()> {
     let back = Orientation::from_axis_angle([0.0, 1.0, 0.0], PI)?;
     lens.orientation = back * lens.orientation;
     Ok(())
+}
+
+fn declared_camera_profile(metadata: &InsvMetadata) -> Result<Option<&'static CameraProfile>> {
+    if metadata.malformed_camera_name() {
+        return Err(Error::UnsupportedCamera(
+            "malformed camera name (tag 2)".into(),
+        ));
+    }
+    metadata
+        .camera_name
+        .as_deref()
+        .map(|name| {
+            camera_profile_for_name(name).ok_or_else(|| Error::UnsupportedCamera(name.to_owned()))
+        })
+        .transpose()
 }
 
 fn infer_camera_profile(calibration: &ResolvedCalibration) -> Option<&'static CameraProfile> {

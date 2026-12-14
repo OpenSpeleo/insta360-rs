@@ -497,26 +497,36 @@ impl PairedPreviewReader {
         if let Some(pair) = self.seek_pair(time, cancel.clone())? {
             return Ok(pair);
         }
-        // The movie can extend beyond its last sample, especially with gaps.
-        // Expand the search only on clean EOF and transfer just the final pair.
-        let end = self
-            .chapters
-            .last()
-            .map_or(Duration::ZERO, |chapter| chapter.start + chapter.duration);
-        let mut distance = Duration::from_secs(1);
-        loop {
-            let start = time.min(end).saturating_sub(distance);
-            if let Some(mut last) = self.read_native_pair(Some(start), cancel.clone(), false)? {
-                while let Some(next) = self.read_native_pair(None, cancel.clone(), false)? {
-                    last = next;
+        // Exhaust the current chapter before opening an earlier original. The
+        // mean sample interval is only a seek hint. Drain by native timestamps
+        // and expand the search only on clean EOF, including for sparse video.
+        for chapter in self.chapters.clone().iter().rev() {
+            let end = time.saturating_sub(chapter.start).min(chapter.duration);
+            if end.is_zero() {
+                continue;
+            }
+            let mut distance = chapter
+                .inputs
+                .primary_samples
+                .and_then(|count| u32::try_from(count).ok())
+                .and_then(|count| chapter.duration.checked_div(count))
+                .unwrap_or_default()
+                .saturating_add(Duration::from_micros(1));
+            loop {
+                let start = chapter.start + end.saturating_sub(distance);
+                if let Some(mut last) = self.read_native_pair(Some(start), cancel.clone(), false)? {
+                    while let Some(next) = self.read_native_pair(None, cancel.clone(), false)? {
+                        last = next;
+                    }
+                    return self.materialize_pair(last, &cancel);
                 }
-                return self.materialize_pair(last, &cancel);
+                if start == chapter.start {
+                    break;
+                }
+                distance = distance.saturating_mul(2);
             }
-            if start.is_zero() {
-                return Err(invalid("the recording contains no paired frames"));
-            }
-            distance = distance.saturating_mul(2);
         }
+        Err(invalid("the recording contains no paired frames"))
     }
 
     /// Reposition at a previously displayed pair, leaving its immediate successor

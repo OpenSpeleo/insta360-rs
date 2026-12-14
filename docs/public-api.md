@@ -160,8 +160,11 @@ See [recording sequences](recording-sequences.md).
 
 For a preview that holds the last image, use
 `PairedPreviewReader::seek_pair_or_last`. It follows the same native timestamp
-rule as `seek_pair` until a clean end of stream. It then seeks backward over the
-gap and drains to the final pair. Only the selected pair needs a host transfer.
+rule as `seek_pair` until a clean end of stream. It then searches backward one
+chapter at a time, using the primary sample count to estimate an initial seek
+distance. The search widens on clean EOF and drains actual pairs to the end.
+This avoids decoding a fixed interval or reopening an earlier original when the
+closing chapter supplies a pair. Only the selected pair needs a host transfer.
 Cancellation and decoding errors propagate. A following `next_pair` returns the
 successor or end of stream.
 
