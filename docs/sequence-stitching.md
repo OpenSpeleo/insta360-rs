@@ -136,6 +136,17 @@ Chapter-local presentation times are normalized by the shared video stream
 origin and added to the chapter's recording start. It does not stitch separate
 chapter files and concatenate them afterward.
 
+With an explicit video duration, the exporter uses `PairedReader::open_range`.
+It still checks the whole recording during preflight. The decoder skips chapters
+starting at or after the cut and drains each lens once its packet decode and
+presentation timestamps both reach the boundary. It checks the decoded
+presentation time separately. A later picture required as a reference for an
+earlier B-frame must still decode successfully. The final demuxers remain open
+to drain any interleaved audio. This bounds work without scanning ahead or
+caching extra pictures. Regression tests compare both lens images on reordered
+streams and the compressed audio packets across cuts just before a damaged
+picture.
+
 At each chapter boundary, calibration and color settings are refreshed. Motion
 continues on the recorded camera clock from the preceding pose, unwrapped
 heading, and residual bias. Repeated telemetry must match the preceding sensor

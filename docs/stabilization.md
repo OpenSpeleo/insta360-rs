@@ -333,6 +333,13 @@ shared clock. This check uses the existing companion summary and needs no extra
 decoding. Generated split X5 tests exercise both lens orders, equivalent rates,
 conflicts and ordinary pair decoding when motion is unavailable.
 
+After qualification, rendering and photogrammetry decode the raw IMU record
+against a common camera origin. The private decoder input contains the gyro
+format, range and origin. The original recording keeps both presentation
+mappings. The frame clocks apply the recorded exposure timing and gyro
+adjustment once. A split X5 regression exercises Direction Lock and checks the
+observation time when the exposure and video cadences differ.
+
 ### Selecting pictures
 
 The reader retains native presentation ticks and the edit transform alongside

@@ -74,6 +74,17 @@ fn trailer_with_fields(
     layout: Layout,
     extra: &[u8],
 ) -> Vec<u8> {
+    trailer_with_records(camera, lens_type, version, layout, extra, &[])
+}
+
+fn trailer_with_records(
+    camera: &str,
+    lens_type: u32,
+    version: u8,
+    layout: Layout,
+    extra: &[u8],
+    telemetry: &[(u8, &[u8])],
+) -> Vec<u8> {
     let mut data = Vec::new();
     bytes(&mut data, 1, b"INDEPENDENT-LAYOUT-FIXTURE");
     bytes(&mut data, 2, camera.as_bytes());
@@ -112,6 +123,14 @@ fn trailer_with_fields(
     index[10] = 1;
     index[11] = 1;
     index[12..16].copy_from_slice(&(data.len() as u32).to_le_bytes());
+    for &(id, record) in telemetry {
+        index.extend([id, 0]);
+        index.extend((record.len() as u32).to_le_bytes());
+        index.extend((payload.len() as u32).to_le_bytes());
+        payload.extend(record);
+        payload.extend([0, id]);
+        payload.extend((record.len() as u32).to_le_bytes());
+    }
     payload.extend(&index);
     payload.extend([0, 0]);
     payload.extend((index.len() as u32).to_le_bytes());
@@ -1030,6 +1049,13 @@ fn ten_bit_video_preflight_rejects_upconversion_and_reports_downconversion() {
 }
 
 fn split_lens_fixture(directory: &Path) -> impl Fn(&str, u32, [&[u8]; 2]) -> RecordingSequence {
+    split_lens_fixture_with_records(directory, &[])
+}
+
+fn split_lens_fixture_with_records<'a>(
+    directory: &Path,
+    telemetry: &'a [(u8, &'a [u8])],
+) -> impl Fn(&str, u32, [&[u8]; 2]) -> RecordingSequence + 'a {
     let inputs = fixture(
         directory,
         "Insta360 X5",
@@ -1050,8 +1076,15 @@ fn split_lens_fixture(directory: &Path) -> impl Fn(&str, u32, [&[u8]; 2]) -> Rec
         for ((path, size), extra) in inputs.paths().iter().zip(&sizes).zip(fields) {
             let mut file = OpenOptions::new().append(true).open(path).unwrap();
             file.set_len(*size).unwrap();
-            file.write_all(&trailer_with_fields(camera, lens, 6, Layout::Legacy, extra))
-                .unwrap();
+            file.write_all(&trailer_with_records(
+                camera,
+                lens,
+                6,
+                Layout::Legacy,
+                extra,
+                telemetry,
+            ))
+            .unwrap();
         }
         RecordingSequence::single(inputs.clone()).unwrap()
     }
@@ -1226,6 +1259,77 @@ fn motion_fields(offset_version: u64, readout_ms: Option<f64>) -> Vec<u8> {
         data.extend(readout.to_le_bytes());
     }
     data
+}
+
+#[test]
+fn split_lens_motion_keeps_matching_exposure_clocks_through_gyro_decode() {
+    use insta360_rs::media::{
+        inspect_motion_support, ChapterMotionMetadata, RecordingFrameRenderer,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut gyro = Vec::new();
+    for timestamp in (1_000_000_i64..=1_900_000).step_by(1000) {
+        gyro.extend(timestamp.to_le_bytes());
+        for value in [1024, 0, 0, 0, 0, 0] {
+            gyro.extend(((32768 + value) as u16).to_le_bytes());
+        }
+    }
+    let mut exposures = Vec::new();
+    for timestamp in (1_100_000_i64..=1_700_000).step_by(100_000) {
+        exposures.extend(timestamp.to_le_bytes());
+        exposures.extend(0.01_f64.to_le_bytes());
+    }
+    let records = [(3, gyro.as_slice()), (4, exposures.as_slice())];
+    let replace = split_lens_fixture_with_records(dir.path(), &records);
+    let fields = |mapping| {
+        let mut fields = motion_fields(4, Some(10.0));
+        integer(&mut fields, 24, 1_100_000);
+        varint(&mut fields, 28 * 8 + 1);
+        fields.extend(2.0_f64.to_le_bytes());
+        integer(&mut fields, 29, 1);
+        if let Some(value) = mapping {
+            integer(&mut fields, 64, value);
+        }
+        fields
+    };
+    for (a, b) in [(2, None), (1, Some(0)), (2, Some(2)), (2, Some(1))] {
+        let sequence = replace("Insta360 X5", 113, [&fields(Some(a)), &fields(b)]);
+        let chapter = &sequence.chapters[0];
+        let cancel = AtomicBool::new(false);
+        let support = inspect_motion_support(&sequence, &cancel).unwrap();
+        let motion = ChapterMotionMetadata::open(chapter, None);
+        if a == 2 && b == Some(1) {
+            assert!(support.stabilization_error.is_some());
+            assert!(motion.is_err());
+            continue;
+        }
+        assert!(
+            support.stabilization_error.is_none(),
+            "clocks {a} {b:?}: {:?}",
+            support.stabilization_error
+        );
+        let motion = motion.unwrap();
+        // The second frame is at 1/12 s, but the second exposure is at 100 ms.
+        // Preserve the recorded mapper through the camera-relative IMU decode.
+        let observation = motion.observation(0, 83_333).unwrap();
+        assert_eq!(
+            observation.exposure_timestamp_us,
+            if a == 2 { "1200000" } else { "1183333" }
+        );
+        assert_eq!(
+            observation.imu_query_time_us,
+            if a == 2 { "1197000" } else { "1180333" }
+        );
+        assert!(motion.observation(1, 0).is_err());
+        let mut reader = PairedReader::open(&sequence, Duration::from_millis(80)).unwrap();
+        let pair = reader.next_pair(&cancel).unwrap().unwrap();
+        let mut settings = config();
+        settings.stabilization = Stabilization::DirectionLock;
+        let projection = settings.projection.unwrap();
+        let mut renderer = RecordingFrameRenderer::new(sequence, settings).unwrap();
+        let frame = renderer.render_strict(&pair, projection, &cancel).unwrap();
+        assert_eq!(frame.frame.as_rgb8().len(), 128 * 64 * 3);
+    }
 }
 
 #[test]

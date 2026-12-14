@@ -98,6 +98,7 @@ pub struct PairedReader {
     chapter_index: usize,
     current: Option<ChapterReader>,
     start: Duration,
+    end: Option<Duration>,
     audio_enabled: bool,
     audio_packets: Vec<(usize, ffmpeg::Packet)>,
     audio_bytes: usize,
@@ -131,6 +132,27 @@ impl PairedReader {
     /// A/B identity comes from declared track order, validated `_00_`/`_10_`
     /// filenames, or the calibrated left/right halves of a proven packed layout.
     pub fn open(sequence: &RecordingSequence, start: Duration) -> Result<Self> {
+        Self::open_interval(sequence, start, None)
+    }
+
+    /// Opens a half-open recording interval. The exclusive end is capped at EOF.
+    /// Reordered frames can still need a reference picture presented after the cut.
+    pub fn open_range(
+        sequence: &RecordingSequence,
+        start: Duration,
+        end: Duration,
+    ) -> Result<Self> {
+        if start >= end {
+            return Err(invalid("pair interval must have positive duration"));
+        }
+        Self::open_interval(sequence, start, Some(end.min(sequence.duration)))
+    }
+
+    fn open_interval(
+        sequence: &RecordingSequence,
+        start: Duration,
+        end: Option<Duration>,
+    ) -> Result<Self> {
         ffmpeg::init().map_err(media)?;
         if start > sequence.duration {
             return Err(invalid("seek lies beyond the recording"));
@@ -143,6 +165,7 @@ impl PairedReader {
             chapter_index,
             current: None,
             start,
+            end,
             audio_enabled: false,
             audio_packets: Vec::new(),
             audio_bytes: 0,
@@ -265,6 +288,7 @@ impl PairedReader {
         for decoder in &mut current.decoders {
             decoder.decoder.flush();
             decoder.last_pts = None;
+            decoder.ended = false;
         }
         current.queues.iter_mut().for_each(VecDeque::clear);
         current.input_eof.fill(false);
@@ -398,7 +422,7 @@ impl PairedReader {
                     b_time_base,
                 }));
             }
-            if current.input_eof.iter().all(|eof| *eof) {
+            if current.decoders.iter().all(|decoder| decoder.ended) {
                 if current.queues.iter().any(|queue| !queue.is_empty()) {
                     return Err(invalid("chapter ended with an unmatched camera frame"));
                 }
@@ -406,6 +430,16 @@ impl PairedReader {
                     return Err(invalid(
                         "the displayed pair is beyond the available chapter frames",
                     ));
+                }
+                // Keep the last demuxers positioned for finish_audio. A video
+                // decoder can reach the trim before all its audio is interleaved.
+                if self.end.is_some_and(|end| {
+                    self.sequence
+                        .chapters
+                        .get(self.chapter_index + 1)
+                        .is_none_or(|next| next.timeline_start >= end)
+                }) {
+                    return Ok(None);
                 }
                 self.chapter_index += 1;
                 self.open_chapter()?;
@@ -419,9 +453,7 @@ impl PairedReader {
             else {
                 for index in 0..current.decoders.len() {
                     if current.decoders[index].input == input_index {
-                        check_cancel(cancel)?;
-                        current.decoders[index].decoder.send_eof().map_err(media)?;
-                        current.receive(index, cancel)?;
+                        current.drain_decoder(index, cancel)?;
                     }
                 }
                 current.input_eof[input_index] = true;
@@ -430,9 +462,6 @@ impl PairedReader {
             if let Some(index) = current.decoders.iter().position(|decoder| {
                 decoder.input == input_index && decoder.index == packet.stream()
             }) {
-                if packet.is_corrupt() {
-                    return Err(invalid("video packet is marked corrupt"));
-                }
                 current.decode(index, &packet, cancel)?;
             } else if self.audio_enabled
                 && current.audio_streams[input_index].contains(&packet.stream())
@@ -453,10 +482,12 @@ impl PairedReader {
         let Some(chapter) = self.sequence.chapters.get(self.chapter_index) else {
             return Ok(());
         };
-        self.current = Some(ChapterReader::open(
-            chapter,
-            self.start.saturating_sub(chapter.timeline_start),
-        )?);
+        let mut current =
+            ChapterReader::open(chapter, self.start.saturating_sub(chapter.timeline_start))?;
+        current.end = self
+            .end
+            .map(|end| end.saturating_sub(chapter.timeline_start));
+        self.current = Some(current);
         Ok(())
     }
 
@@ -481,6 +512,7 @@ struct Decoder {
     decoder: ffmpeg::codec::decoder::Video,
     last_pts: Option<i64>,
     start_pts: i64,
+    ended: bool,
 }
 
 impl Decoder {
@@ -512,6 +544,7 @@ impl Decoder {
                 .map_err(media)?,
             last_pts: None,
             start_pts: stream.start_time(),
+            ended: false,
         })
     }
 }
@@ -590,6 +623,7 @@ struct ChapterReader {
     input_eof: Vec<bool>,
     origin_micros: i64,
     discard_before: Duration,
+    end: Option<Duration>,
     audio_streams: Vec<Vec<usize>>,
     stream_offsets: Vec<usize>,
 }
@@ -676,6 +710,7 @@ impl ChapterReader {
             input_eof,
             origin_micros,
             discard_before: local,
+            end: None,
             audio_streams,
             stream_offsets,
         };
@@ -720,22 +755,51 @@ impl ChapterReader {
 
     fn next_input(&self) -> usize {
         for (camera, decoder) in self.decoders.iter().enumerate() {
-            if self.queues[camera].is_empty() && !self.input_eof[decoder.input] {
+            if self.queues[camera].is_empty() && !decoder.ended {
                 return decoder.input;
             }
         }
-        self.input_eof
+        self.decoders
             .iter()
-            .position(|eof| !eof)
-            .expect("a chapter still has an open input")
+            .find(|decoder| !decoder.ended)
+            .expect("a chapter still has an active decoder")
+            .input
+    }
+
+    fn drain_decoder(&mut self, index: usize, cancel: &AtomicBool) -> Result<()> {
+        let decoder = &mut self.decoders[index];
+        if decoder.ended {
+            return Ok(());
+        }
+        check_cancel(cancel)?;
+        decoder.decoder.send_eof().map_err(media)?;
+        decoder.ended = true;
+        self.receive(index, cancel)
     }
 
     fn decode(&mut self, index: usize, packet: &ffmpeg::Packet, cancel: &AtomicBool) -> Result<()> {
         check_cancel(cancel)?;
+        let decoder = &self.decoders[index];
+        if decoder.ended {
+            return Ok(());
+        }
+        // PTS alone is unsafe. A forward reference can still be required by a
+        // B-frame before the cut. Drain only once both native clocks are past it.
+        if let (Some(end), Some(dts), Some(pts)) = (self.end, packet.dts(), packet.pts()) {
+            if !pts_before_time(dts.min(pts), decoder.start_pts, decoder.time_base, end) {
+                return self.drain_decoder(index, cancel);
+            }
+        }
+        if packet.is_corrupt() {
+            return Err(invalid("video packet is marked corrupt"));
+        }
         match self.decoders[index].decoder.send_packet(packet) {
             Ok(()) => {}
             Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::ffi::EAGAIN => {
                 self.receive(index, cancel)?;
+                if self.decoders[index].ended {
+                    return Ok(());
+                }
                 self.decoders[index]
                     .decoder
                     .send_packet(packet)
@@ -773,6 +837,13 @@ impl ChapterReader {
                 ));
             }
             decoder.last_pts = Some(pts);
+            if self
+                .end
+                .is_some_and(|end| !pts_before_time(pts, decoder.start_pts, decoder.time_base, end))
+            {
+                decoder.ended = true;
+                return Ok(());
+            }
             if pts_before_time(
                 pts,
                 decoder.start_pts,

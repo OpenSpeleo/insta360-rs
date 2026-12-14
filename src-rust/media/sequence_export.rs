@@ -326,13 +326,16 @@ fn export_attempt(
         context.emit(ExportEvent::Warning(warning.clone()));
     }
     let mut range = VideoRange::new(options.start, options.duration, Some(sequence.duration))?;
-    let end = options
-        .start
-        .unwrap_or_default()
+    let start = options.start.unwrap_or_default();
+    let end = start
         .checked_add(report.duration)
         .ok_or_else(|| Error::InvalidMedia("video interval overflow".into()))?;
     let total = Some((report.duration.as_secs_f64() * report.frame_rate).ceil() as u64);
-    let mut reader = PairedReader::open(sequence, options.start.unwrap_or_default())?;
+    let mut reader = if options.duration.is_some() {
+        PairedReader::open_range(sequence, start, end)?
+    } else {
+        PairedReader::open(sequence, start)?
+    };
     let mut audio_layout = if options.audio == AudioPolicy::Copy {
         Some(audio::AudioLayout::inspect(sequence)?)
     } else {
@@ -349,8 +352,6 @@ fn export_attempt(
     if config.stabilization != Stabilization::Off
         && (options.start.is_some() || options.duration.is_some())
     {
-        let start = options.start.unwrap_or_default();
-        let end = start + report.duration;
         preparation.set_motion_selection(MotionSelection::Trim { start, end });
     }
     let mut prepared_index = None;

@@ -805,14 +805,7 @@ impl FileStabilizer {
         let camera_origin_micros =
             previous_end_micros.map_or(first_gyro_micros, |end| first_gyro_micros.min(end));
 
-        // Decode onto one nonnegative camera clock, retaining pre-roll. The
-        // public media-relative decoder keeps its mode-2 guard; only this path
-        // supplies the verified exposure mapping and applies the offset once.
-        let mut normalized_metadata = metadata.clone();
-        normalized_metadata.first_frame_timestamp = Some(camera_origin_micros);
-        normalized_metadata.gyro_timestamp_adjust_ms = Some(0.0);
-        normalized_metadata.video_pts_map_type =
-            Some(VideoPtsMapType::DecoderWithFirstFrameTimestamp);
+        let normalized_metadata = gyro_decode_metadata(metadata, camera_origin_micros);
         let mut samples = decode_motion_record(selected_gyro, &normalized_metadata)?;
         profile.normalize_samples(&mut samples)?;
         if let Some(previous) = previous {
@@ -1401,10 +1394,7 @@ impl ChapterMotionMetadata {
             .map_or(metadata.first_frame_timestamp.unwrap_or(0), |run| {
                 raw_time(run)
             });
-        let mut normalized = metadata.clone();
-        normalized.first_frame_timestamp = Some(origin);
-        normalized.gyro_timestamp_adjust_ms = Some(0.0);
-        normalized.video_pts_map_type = Some(VideoPtsMapType::DecoderWithFirstFrameTimestamp);
+        let normalized = gyro_decode_metadata(metadata, origin);
         let mut runs = runs.into_iter();
         let mut samples = runs
             .next()
@@ -1908,6 +1898,19 @@ fn build_frame_clocks(
         presentation.swap(0, 1);
     }
     Ok(clocks)
+}
+
+// Both callers already validated the original lens clocks. Decode raw IMU
+// samples relative to the chosen camera origin, retaining pre-roll. Exposure
+// mapping and the gyro adjustment apply only when querying these samples.
+fn gyro_decode_metadata(metadata: &InsvMetadata, origin: i64) -> InsvMetadata {
+    InsvMetadata {
+        first_frame_timestamp: Some(origin),
+        is_raw_gyro: metadata.is_raw_gyro,
+        imu_range: metadata.imu_range,
+        video_pts_map_type: Some(VideoPtsMapType::DecoderWithFirstFrameTimestamp),
+        ..InsvMetadata::default()
+    }
 }
 
 fn validate_timing_metadata(metadata: &InsvMetadata) -> Result<()> {

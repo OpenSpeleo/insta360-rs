@@ -158,6 +158,13 @@ decoder. Export may use the single-demux `paired::PairedReader`; interactive
 continuous playback can keep the same `PairedPreviewReader` used for seeking.
 See [recording sequences](recording-sequences.md).
 
+`PairedReader::open_range(&sequence, start, end)` selects pairs on the recording
+timeline from the inclusive start to the exclusive end. Supply a positive
+interval with the start at or before the recording duration. The reader caps the
+end at the duration and keeps the original chapter indices. `next_pair` returns
+`None` for an empty selection and continues returning `None` after the last
+selected pair. Use `open` to read through physical EOF.
+
 For interactive playback of separate lens tracks,
 `PairedPreviewReader::for_playback` can cross an invalid compressed picture.
 Each affected decoder restarts at its next keyframe and the reader resumes at

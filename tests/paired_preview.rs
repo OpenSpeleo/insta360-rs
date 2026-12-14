@@ -180,6 +180,75 @@ fn random_access_preserves_every_native_pair_and_pixel_with_and_without_b_frames
 }
 
 #[test]
+fn ranged_decoding_preserves_exact_pairs_and_reordered_references() {
+    for reordered in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = original_with_offset(dir.path(), "range", reordered, false, "0.2");
+        let sequence = RecordingSequence::single(InputSet::new(vec![path]).unwrap()).unwrap();
+        let mut whole = PairedReader::open(&sequence, Duration::ZERO).unwrap();
+        let mut pairs = Vec::new();
+        while let Some(pair) = whole.next_pair(&cancel()).unwrap() {
+            pairs.push(pair);
+        }
+        assert_eq!(pairs.len(), 30);
+        for (start, end) in [
+            (0, 33_333_333),
+            (0, 33_333_334),
+            (33_333_334, 66_666_666),
+            (33_333_334, 66_666_667),
+            (100_000_000, 200_000_000),
+            (533_333_333, 700_000_001),
+            (966_666_666, 2_000_000_000),
+        ] {
+            let mut reader = PairedReader::open_range(
+                &sequence,
+                Duration::from_nanos(start),
+                Duration::from_nanos(end),
+            )
+            .unwrap();
+            for (index, expected) in pairs.iter().enumerate() {
+                let tick = index as u64 * 1_000_000_000;
+                if !(start * 30..end * 30).contains(&tick) {
+                    continue;
+                }
+                let actual = reader.next_pair(&cancel()).unwrap().unwrap();
+                assert_same_selected_pair(&actual, expected);
+            }
+            assert!(reader.next_pair(&cancel()).unwrap().is_none());
+            assert!(reader.next_pair(&cancel()).unwrap().is_none());
+        }
+    }
+}
+
+#[test]
+fn ranged_decoding_enforces_the_selected_end_even_at_the_chapter_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = original(dir.path(), "chapter", true, false);
+    let mut sequence = RecordingSequence::single(InputSet::new(vec![path]).unwrap()).unwrap();
+    // A recording can declare a shorter chapter than the available packets.
+    let end = Duration::from_millis(500);
+    sequence.chapters[0].duration = end;
+    sequence.duration = end;
+    let mut limited = PairedReader::open_range(&sequence, Duration::ZERO, end).unwrap();
+    let mut whole = PairedReader::open(&sequence, Duration::ZERO).unwrap();
+    for _ in 0..15 {
+        let expected = whole.next_pair(&cancel()).unwrap().unwrap();
+        let actual = limited.next_pair(&cancel()).unwrap().unwrap();
+        assert_same_selected_pair(&actual, &expected);
+    }
+    assert!(limited.next_pair(&cancel()).unwrap().is_none());
+    assert_eq!(
+        whole
+            .next_pair(&cancel())
+            .unwrap()
+            .unwrap()
+            .timestamp_micros,
+        500_000
+    );
+    assert!(PairedReader::open_range(&sequence, end, end).is_err());
+}
+
+#[test]
 fn fractional_chapter_seek_preserves_exact_eligibility() {
     let dir = tempfile::tempdir().unwrap();
     let first = original_with_pattern(dir.path(), "first", false, false, "0", false, "0.96");

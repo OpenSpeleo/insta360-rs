@@ -580,6 +580,74 @@ fn enhancements_reach_encoded_video_without_delaying_or_dropping_frames() {
     assert!(original != enhanced);
 }
 
+fn damage_video_packet(path: &Path, frame: usize) {
+    use std::io::{Seek, SeekFrom};
+
+    ffmpeg::init().unwrap();
+    let packet = ffmpeg::format::input(path)
+        .unwrap()
+        .packets()
+        .filter(|(stream, _)| stream.index() == 0)
+        .nth(frame)
+        .unwrap()
+        .1;
+    let mut file = fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.seek(SeekFrom::Start(packet.position().try_into().unwrap()))
+        .unwrap();
+    file.write_all(&vec![0; packet.size()]).unwrap();
+}
+
+fn verify_trim_before_damage(sequence: RecordingSequence, directory: &Path, audio: &Path) {
+    let exporter = exporter(sequence);
+    let full = directory.join("damaged.mp4");
+    assert!(exporter
+        .export_video(&full, options(AudioPolicy::Copy))
+        .wait()
+        .is_err());
+    assert!(!full.exists());
+    let clipped = directory.join("clean.mp4");
+    let trim = VideoExportOptions {
+        duration: Some(Duration::from_millis(500)),
+        ..options(AudioPolicy::Copy)
+    };
+    exporter.preflight_video(&trim).unwrap();
+    assert_eq!(run(&exporter, &clipped, trim).0, 5);
+    let expected = audio_packets(audio)
+        .into_iter()
+        .filter(|(_, end, _)| *end <= 500_000)
+        .map(|(pts, _, bytes)| (pts, bytes))
+        .collect::<Vec<_>>();
+    let actual = audio_packets(&clipped)
+        .into_iter()
+        .map(|(pts, _, bytes)| (pts, bytes))
+        .collect::<Vec<_>>();
+    assert!(!expected.is_empty());
+    assert_audio_matches(&actual, &expected);
+}
+
+#[test]
+fn trim_does_not_decode_damaged_video_in_an_excluded_chapter() {
+    let directory = tempfile::tempdir().unwrap();
+    let a = source(directory.path(), 0, 2, true);
+    let b = source(directory.path(), 1, 2, true);
+    damage_video_packet(&b, 0);
+    let sequence = RecordingSequence::new(vec![
+        InputSet::discover(&a).unwrap(),
+        InputSet::discover(&b).unwrap(),
+    ])
+    .unwrap();
+    verify_trim_before_damage(sequence, directory.path(), &a);
+}
+
+#[test]
+fn trim_does_not_decode_damaged_video_in_the_first_excluded_pair() {
+    let directory = tempfile::tempdir().unwrap();
+    let a = source(directory.path(), 0, 1, true);
+    damage_video_packet(&a, 5);
+    let sequence = RecordingSequence::single(InputSet::discover(&a).unwrap()).unwrap();
+    verify_trim_before_damage(sequence, directory.path(), &a);
+}
+
 #[test]
 fn chapter_boundary_matches_unsplit_frames_with_one_encoder_and_global_clipping() {
     let directory = tempfile::tempdir().unwrap();
