@@ -833,6 +833,8 @@ pub struct CompanionMetadata {
     hdr: bool,
     unsupported_projection: bool,
     realtime_clock: bool,
+    realtime_rate: std::result::Result<Option<FrameRate>, ()>,
+    video_pts_map_type: Option<VideoPtsMapType>,
 }
 
 impl From<&InsvInspection> for CompanionMetadata {
@@ -856,6 +858,8 @@ impl From<&InsvInspection> for CompanionMetadata {
             hdr: metadata.has_hdr_declaration(),
             unsupported_projection: metadata.has_unsupported_projection(),
             realtime_clock: inspection.supports_realtime_clock(),
+            realtime_rate: metadata.realtime_rate(),
+            video_pts_map_type: metadata.video_pts_map_type,
         }
     }
 }
@@ -1200,10 +1204,17 @@ impl InsvMetadata {
             && !self.has_timelapse()
             && !self.requires_rate_mapping()
             && self.malformed_clock_tag().is_none()
-            && self
-                .companion
-                .as_ref()
-                .is_none_or(|other| other.realtime_clock)
+            && !matches!(self.video_pts_map_type, Some(VideoPtsMapType::Other(_)))
+            && self.companion.as_ref().is_none_or(|other| {
+                // Both frame clocks use the primary mapper. An absent
+                // companion declaration imposes no additional constraint.
+                other.realtime_clock
+                    && other.video_pts_map_type.is_none_or(|mapping| {
+                        (mapping == VideoPtsMapType::ReadingInExposureFile)
+                            == (self.video_pts_map_type
+                                == Some(VideoPtsMapType::ReadingInExposureFile))
+                    })
+            })
     }
 }
 

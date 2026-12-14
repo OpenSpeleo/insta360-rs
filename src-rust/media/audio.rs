@@ -3,6 +3,7 @@
 use crate::{Error, RecordingSequence, Result};
 use ffmpeg::util::mathematics::rescale::Rescale;
 use ffmpeg_next as ffmpeg;
+use std::time::Duration;
 
 pub(super) struct AudioTrack {
     pub source_index: usize,
@@ -14,9 +15,10 @@ pub(super) struct AudioTrack {
 
 pub(super) struct AudioChapter {
     pub tracks: Vec<AudioTrack>,
-    pub video_origin_micros: i64,
-    pub start_micros: i64,
-    pub end_micros: i64,
+    video_origin: (i64, ffmpeg::Rational),
+    first_frame: (i64, ffmpeg::Rational),
+    start: Duration,
+    duration: Duration,
 }
 
 pub(super) struct AudioLayout {
@@ -39,14 +41,18 @@ impl AudioLayout {
                 .ok_or_else(|| {
                     Error::InvalidMedia("recording chapter has no video stream".into())
                 })?;
-            let video_origin_micros = if video.start_time() == ffmpeg::ffi::AV_NOPTS_VALUE {
-                0
-            } else {
-                video.start_time().rescale(
-                    video.time_base(),
-                    ffmpeg::util::mathematics::rescale::TIME_BASE,
-                )
-            };
+            let base = video.time_base();
+            if base.numerator() <= 0 || base.denominator() <= 0 {
+                return Err(Error::InvalidMedia("invalid video time base".into()));
+            }
+            let video_origin = (
+                if video.start_time() == ffmpeg::ffi::AV_NOPTS_VALUE {
+                    0
+                } else {
+                    video.start_time()
+                },
+                base,
+            );
             let mut tracks = Vec::new();
             let mut stream_offset = 0;
             for input in &inputs {
@@ -93,21 +99,25 @@ impl AudioLayout {
                     return Err(Error::MissingCapability("audio track configuration changes between recording chapters; disable original audio".into()));
                 }
             }
-            let start_micros = i64::try_from(chapter.timeline_start.as_micros())
-                .map_err(|_| Error::InvalidMedia("chapter time overflow".into()))?;
-            let end_micros = chapter
-                .timeline_start
-                .checked_add(chapter.duration)
-                .and_then(|end| i64::try_from(end.as_micros()).ok())
-                .ok_or_else(|| Error::InvalidMedia("chapter time overflow".into()))?;
             chapters.push(AudioChapter {
                 tracks,
-                video_origin_micros,
-                start_micros,
-                end_micros,
+                video_origin,
+                first_frame: video_origin,
+                start: chapter.timeline_start,
+                duration: chapter.duration,
             });
         }
         Ok(Self { chapters })
+    }
+
+    /// The first retained video pair can fall in the following chapter.
+    /// Ignore any queued audio from the chapter the trim skipped over.
+    pub fn select_start(&mut self, pair: &crate::FramePair) {
+        let (earlier, current) = self.chapters.split_at_mut(pair.chapter_index);
+        for chapter in earlier {
+            chapter.duration = Duration::ZERO;
+        }
+        current[0].first_frame = (pair.a_pts, pair.a_time_base);
     }
 
     pub fn track_count(&self) -> usize {
@@ -179,7 +189,7 @@ pub(super) fn prepare_packet(
     output_time_base: ffmpeg::Rational,
     output_index: usize,
     origin_micros: i64,
-    end_micros: i64,
+    end: Duration,
 ) -> Result<bool> {
     let track = chapter
         .tracks
@@ -202,25 +212,22 @@ pub(super) fn prepare_packet(
             "audio copy requires positive packet durations".into(),
         ));
     }
-    let shift = chapter
-        .start_micros
-        .checked_sub(chapter.video_origin_micros)
+    let packet_end = pts
+        .checked_add(packet.duration())
         .ok_or_else(|| Error::InvalidMedia("audio timestamp overflow".into()))?;
-    let packet_start = timestamp_micros(pts, track.time_base)?
-        .checked_add(shift)
-        .ok_or_else(|| Error::InvalidMedia("audio timestamp overflow".into()))?;
-    let packet_end = timestamp_micros(
-        pts.checked_add(packet.duration())
-            .ok_or_else(|| Error::InvalidMedia("audio timestamp overflow".into()))?,
-        track.time_base,
-    )?
-    .checked_add(shift)
-    .ok_or_else(|| Error::InvalidMedia("audio timestamp overflow".into()))?;
-    if packet_start < origin_micros.max(chapter.start_micros)
-        || packet_end > end_micros.min(chapter.end_micros)
+    let elapsed = end.saturating_sub(chapter.start).min(chapter.duration);
+    if elapsed.is_zero()
+        || after(chapter.first_frame, (pts, track.time_base), Duration::ZERO)
+        || after((packet_end, track.time_base), chapter.video_origin, elapsed)
     {
         return Ok(false);
     }
+    // Only the MP4 rebasing offset uses the output video clock.
+    let (video_pts, video_base) = chapter.video_origin;
+    let shift = i64::try_from(chapter.start.as_micros())
+        .ok()
+        .and_then(|start| start.checked_sub(video_pts.rescale(video_base, (1, 1_000_000))))
+        .ok_or_else(|| Error::InvalidMedia("audio timestamp overflow".into()))?;
     let shift = shift
         .checked_sub(origin_micros)
         .ok_or_else(|| Error::InvalidMedia("audio timestamp overflow".into()))?
@@ -242,10 +249,20 @@ pub(super) fn prepare_packet(
     Ok(true)
 }
 
-fn timestamp_micros(value: i64, base: ffmpeg::Rational) -> Result<i64> {
-    let ticks = i128::from(value) * i128::from(base.numerator()) * 1_000_000;
-    i64::try_from(ticks / i128::from(base.denominator()))
-        .map_err(|_| Error::InvalidMedia("audio timestamp overflow".into()))
+/// Compare two native clocks without rounding either endpoint. Split whole
+/// seconds from the fraction so even two i32 denominators fit in i128.
+fn after(
+    (pts, base): (i64, ffmpeg::Rational),
+    (origin, clock): (i64, ffmpeg::Rational),
+    elapsed: Duration,
+) -> bool {
+    let a = i128::from(base.denominator());
+    let b = i128::from(clock.denominator());
+    let delta = i128::from(pts) * i128::from(base.numerator()) * b
+        - i128::from(origin) * i128::from(clock.numerator()) * a;
+    let limit = i128::from(elapsed.as_secs()) * a * b
+        + i128::from(elapsed.subsec_nanos()) * a * b / 1_000_000_000;
+    delta > limit
 }
 
 #[cfg(test)]
@@ -261,9 +278,10 @@ mod tests {
                 metadata: ffmpeg::Dictionary::new(),
                 disposition: 0,
             }],
-            video_origin_micros: 2_000_000,
-            start_micros: 5_000_000,
-            end_micros: 6_000_000,
+            video_origin: (2_000, (1, 1_000).into()),
+            first_frame: (2_000, (1, 1_000).into()),
+            start: Duration::from_secs(5),
+            duration: Duration::from_secs(1),
         }
     }
 
@@ -285,7 +303,7 @@ mod tests {
             (1, 96_000).into(),
             1,
             5_000_000,
-            6_000_000
+            Duration::from_secs(6)
         )
         .unwrap());
         assert_eq!(packet.data().unwrap(), b"unchanged compressed audio bytes");
@@ -297,7 +315,8 @@ mod tests {
 
     #[test]
     fn cuts_only_keep_complete_packets_and_do_not_shift_audio_independently() {
-        let chapter = chapter();
+        let mut chapter = chapter();
+        chapter.first_frame.0 = 2_110;
         let mut leading = packet(100_800);
         assert!(!prepare_packet(
             &chapter,
@@ -305,9 +324,10 @@ mod tests {
             (1, 48_000).into(),
             1,
             5_110_000,
-            6_000_000
+            Duration::from_secs(6)
         )
         .unwrap());
+        chapter.first_frame.0 = 2_000;
         let mut trailing = packet(100_800);
         assert!(!prepare_packet(
             &chapter,
@@ -315,9 +335,10 @@ mod tests {
             (1, 48_000).into(),
             1,
             5_000_000,
-            5_110_000
+            Duration::from_millis(5_110)
         )
         .unwrap());
+        chapter.first_frame.0 = 2_110;
         let mut included = packet(101_824);
         assert!(prepare_packet(
             &chapter,
@@ -325,10 +346,34 @@ mod tests {
             (1, 48_000).into(),
             1,
             5_110_000,
-            6_000_000
+            Duration::from_secs(6)
         )
         .unwrap());
         assert_eq!(included.pts(), Some(544));
+    }
+
+    #[test]
+    fn fractional_starts_and_chapter_ends_use_native_audio_ticks() {
+        let mut chapter = chapter();
+        let clock = (1, 48_000).into();
+        let end = Duration::from_secs(6);
+        // The packet and video frame coincide at 2.142666… seconds.
+        chapter.first_frame = (6_428, (1, 3_000).into());
+        let mut aligned = packet(102_848);
+        assert!(prepare_packet(&chapter, &mut aligned, clock, 1, 5_142_667, end).unwrap());
+        assert_eq!(aligned.pts(), Some(0));
+        // The same packet now starts a fraction of a microsecond too soon.
+        chapter.first_frame = (2_142_667, (1, 1_000_000).into());
+        assert!(!prepare_packet(&chapter, &mut packet(102_848), clock, 1, 5_142_667, end).unwrap());
+
+        chapter.first_frame = chapter.video_origin;
+        for (nanos, keep) in [(121_333_333, false), (121_333_334, true)] {
+            chapter.duration = Duration::from_nanos(nanos);
+            assert_eq!(
+                prepare_packet(&chapter, &mut packet(100_800), clock, 1, 5_000_000, end).unwrap(),
+                keep
+            );
+        }
     }
 
     #[test]
@@ -349,7 +394,7 @@ mod tests {
                 (1, 48_000).into(),
                 1,
                 5_000_000,
-                6_000_000
+                Duration::from_secs(6)
             )
             .is_err());
         }

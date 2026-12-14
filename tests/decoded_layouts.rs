@@ -1156,6 +1156,65 @@ fn duplicate_factory_offsets_cannot_select_a_calibration_by_sort_order() {
     }
 }
 
+#[test]
+fn split_lens_clock_requires_one_presentation_mapping() {
+    let dir = tempfile::tempdir().unwrap();
+    let replace = split_lens_fixture(dir.path());
+    for (primary, secondary, supported) in [
+        (1, 2, false),
+        (2, 1, false),
+        (1, 3, false),
+        (3, 1, false),
+        (1, 0, true),
+        (0, 1, true),
+        (2, 2, true),
+    ] {
+        let mut a = Vec::new();
+        let mut b = Vec::new();
+        integer(&mut a, 64, primary);
+        integer(&mut b, 64, secondary);
+        let sequence = replace("Insta360 X5", 113, [&a, &b]);
+        assert_eq!(
+            sequence.chapters[0].inspection.supports_realtime_clock(),
+            supported,
+            "primary {primary}, companion {secondary}"
+        );
+        assert!(PairedReader::open(&sequence, Duration::ZERO)
+            .unwrap()
+            .next_pair(&AtomicBool::new(false))
+            .unwrap()
+            .is_some());
+        if primary <= 2 {
+            let omitted = replace("Insta360 X5", 113, [&a, &[]]);
+            assert!(omitted.chapters[0].inspection.supports_realtime_clock());
+        }
+    }
+}
+
+#[test]
+fn split_lens_clock_compares_original_and_final_rates_across_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let replace = split_lens_fixture(dir.path());
+    let mut original = Vec::new();
+    bytes(&mut original, 195, &[8, 60, 16, 1]);
+    for (denominator, supported) in [(4, false), (2, true)] {
+        let mut final_rate = Vec::new();
+        bytes(&mut final_rate, 196, &[8, 120, 16, denominator]);
+        for fields in [
+            [&original[..], &final_rate[..]],
+            [&final_rate, &original],
+            [&[], &original],
+            [&final_rate, &[]],
+        ] {
+            let sequence = replace("Insta360 X5", 113, fields);
+            let inspection = &sequence.chapters[0].inspection;
+            let allowed = supported || fields.iter().any(|field| field.is_empty());
+            assert_eq!(inspection.supports_realtime_clock(), allowed);
+            assert_eq!(inspection.metadata.requires_rate_mapping(), !allowed);
+        }
+    }
+}
+
 fn motion_fields(offset_version: u64, readout_ms: Option<f64>) -> Vec<u8> {
     let mut data = Vec::new();
     integer(&mut data, 62, 1);

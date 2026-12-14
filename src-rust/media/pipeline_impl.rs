@@ -1906,7 +1906,7 @@ impl HevcWriter {
         chapter_index: usize,
         mut packet: ffmpeg::Packet,
         origin_micros: i64,
-        end_micros: i64,
+        end: Duration,
     ) -> Result<()> {
         let Some(layout) = &self.audio_layout else {
             return Ok(());
@@ -1934,7 +1934,7 @@ impl HevcWriter {
             time_base,
             output_index,
             origin_micros,
-            end_micros,
+            end,
         )? {
             return Ok(());
         }

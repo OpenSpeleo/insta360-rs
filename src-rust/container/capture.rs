@@ -129,35 +129,42 @@ impl InsvMetadata {
     /// Compare rationals exactly, including duplicate declarations. No ratio
     /// is used to synthesize timestamps for slow motion or variable-rate media.
     pub fn requires_rate_mapping(&self) -> bool {
+        self.realtime_rate().is_err()
+    }
+
+    // The two files can each carry just one of the original and final rates.
+    // Seed the same exact comparison with the other lens's declaration.
+    pub(super) fn realtime_rate(&self) -> Result<Option<FrameRate>, ()> {
         if self
             .recording_group
             .as_ref()
             .is_some_and(|group| group.capture_type == 17)
         {
-            return true;
+            return Err(());
         }
-        let mut rate: Option<FrameRate> = None;
+        let mut rate = self
+            .companion
+            .as_ref()
+            .map_or(Ok(None), |other| other.realtime_rate)?;
         for field in &self.unknown_fields {
             use UnknownMetadataValue as V;
             match (field.number, &field.value) {
                 (73 | 215, V::Varint(0)) => {}
                 (195 | 196, V::LengthDelimited(bytes)) => {
-                    let Some(current) = frame_rate(bytes) else {
-                        return true;
-                    };
+                    let current = frame_rate(bytes).ok_or(())?;
                     if rate.is_some_and(|previous| {
                         u64::from(previous.num) * u64::from(current.den)
                             != u64::from(current.num) * u64::from(previous.den)
                     }) {
-                        return true;
+                        return Err(());
                     }
                     rate = Some(current);
                 }
-                (73 | 195 | 196 | 215, _) => return true,
+                (73 | 195 | 196 | 215, _) => return Err(()),
                 _ => {}
             }
         }
-        false
+        Ok(rate)
     }
 
     /// Interprets supplemental wire fields on demand for inspection and archival.

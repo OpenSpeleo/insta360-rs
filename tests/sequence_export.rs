@@ -717,6 +717,26 @@ fn assert_audio_matches(actual: &[(i64, Vec<u8>)], expected: &[(i64, Vec<u8>)]) 
 }
 
 #[test]
+fn audio_copy_tests_complete_packets_before_rounding_to_microseconds() {
+    let directory = tempfile::tempdir().unwrap();
+    let input = source(directory.path(), 0, 1, true);
+    let packets = audio_packets(&input);
+    let exporter = exporter(RecordingSequence::single(InputSet::discover(input).unwrap()).unwrap());
+    // The second AAC packet ends at 50 ms + 1024 / 48000 s.
+    assert_eq!(packets[1].0, 50_000);
+    for (end_ns, count) in [(71_333_333, 1), (71_333_334, 2)] {
+        let path = directory.path().join(format!("cut-{end_ns}.mp4"));
+        let trim = VideoExportOptions {
+            duration: Some(Duration::from_nanos(end_ns)),
+            ..options(AudioPolicy::Copy)
+        };
+        assert_eq!(run(&exporter, &path, trim).0, 1);
+        let actual = audio_packets(&path);
+        assert_eq!(actual, packets[..count], "trim ends at {end_ns} ns");
+    }
+}
+
+#[test]
 fn audio_copy_preserves_packet_payload_order_and_video_offset_across_chapters() {
     let directory = tempfile::tempdir().unwrap();
     let a = source(directory.path(), 0, 2, true);

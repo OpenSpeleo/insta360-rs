@@ -184,12 +184,16 @@ rounded recording microseconds are for display and selection. Saving a preview
 with `open_at_pair` uses its exact native identity.
 
 Only complete compressed packets inside the selected recording/chapter interval
-are copied. A cut can omit a partial compressed packet on each side of a chapter
-boundary, so the combined gap can span two packet durations. Packet
-timestamps/durations must be present and valid, and output DTS must increase.
-The reader drains the final audio tail without further video decoding when a
-clip ends. Missing timing, corrupt packets and overlapping output timestamps
-fail rather than being guessed.
+are copied. Compare the packet start with the first retained video pair and the
+packet end with the earlier of the trim and chapter ends in native ticks. Only
+remuxing uses the rounded video offset. The comparison needs constant space per
+packet and no additional reads. A 48 kHz AAC regression places the cut one
+nanosecond apart on either side of the same packet boundary. A cut can omit a
+partial compressed packet on each side of a chapter boundary, so the combined
+gap can span two packet durations. Packet timestamps/durations must be present
+and valid, and output DTS must increase. The reader drains the final audio tail
+without further video decoding when a clip ends. Missing timing, corrupt packets
+and overlapping output timestamps fail rather than being guessed.
 
 ## Publication and verification
 

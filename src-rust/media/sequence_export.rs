@@ -330,7 +330,6 @@ fn export_attempt(
         .start
         .unwrap_or_default()
         .checked_add(report.duration)
-        .and_then(|duration| i64::try_from(duration.as_micros()).ok())
         .ok_or_else(|| Error::InvalidMedia("video interval overflow".into()))?;
     let total = Some((report.duration.as_secs_f64() * report.frame_rate).ceil() as u64);
     let mut reader = PairedReader::open(sequence, options.start.unwrap_or_default())?;
@@ -452,6 +451,9 @@ fn export_attempt(
         let writer = match &mut writer {
             Some(writer) => writer,
             slot @ None => {
+                if let Some(layout) = &mut audio_layout {
+                    layout.select_start(&pair);
+                }
                 let opened = HevcWriter::new_with_audio(
                     output,
                     panorama.width(),
@@ -498,7 +500,7 @@ fn export_attempt(
     let mut writer = writer.ok_or_else(|| {
         Error::InvalidMedia("requested video interval contains no decodable frames".into())
     })?;
-    reader.finish_audio(Duration::from_micros(end as u64), &context.cancel)?;
+    reader.finish_audio(end, &context.cancel)?;
     for (chapter, packet) in reader.take_audio_packets() {
         writer.write_audio(
             chapter,

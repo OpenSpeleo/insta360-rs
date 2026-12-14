@@ -322,6 +322,17 @@ reader policy. They do not infer a retiming curve from frame counts, nominal FPS
 or the capture preset. Original packet timing and camera measurements remain
 available for extraction.
 
+For split recordings the SDK builds both lens clocks with one presentation
+mapping. Studio's metadata descriptor identifies field 64 as `pts_type` and
+fields 195 and 196 as the original and final frame rates. The SDK compares all
+declared rates across both files, even if each file supplies only one rate.
+Missing companion fields add no constraint. An explicit companion mapping must
+agree with the primary path. Unknown (0) and MP4 (1) use decoder timing, while
+exposure file (2) uses recorded exposures. Other values cannot establish the
+shared clock. This check uses the existing companion summary and needs no extra
+decoding. Generated split X5 tests exercise both lens orders, equivalent rates,
+conflicts and ordinary pair decoding when motion is unavailable.
+
 ### Selecting pictures
 
 The reader retains native presentation ticks and the edit transform alongside
