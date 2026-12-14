@@ -38,14 +38,15 @@ details are intentionally omitted.
 
 ### Fixes
 
-- Protect unrelated files during exports and stop when reopening a recording
-  that has been replaced.
+- Protect unrelated files throughout extraction and stop when a recording or
+  export file has been replaced.
+- Prevent unfamiliar camera names from selecting another model's stabilization.
 - Keep stabilization aligned with each lens on compatible split and packed
   recordings.
 - Allow trimmed video exports to finish when damaged frames beyond the cut can
   be skipped.
-- Preserve starting delays on extracted audio and video tracks, retain trimmed
-  audio when soundtrack lengths differ and flag changes between recording parts.
+- Keep extracted audio in sync through recording boundaries, omit empty tracks
+  and flag soundtrack changes between parts.
 - Flag conflicting lens assignments and invalid sensor crops, and prevent
   automatic accessory detection from overriding damaged lens information.
 - Find the final preview frame across gaps or earlier missing frames and number
