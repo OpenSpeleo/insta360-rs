@@ -97,7 +97,11 @@ conversion in floating point before packing X2RGB10LE. The GPU reconstructs each
 word before interpolation. Its readback uses four bytes per pixel. FFmpeg
 converts this buffer to limited-range BT.709 YUV420P10LE or P010LE for the
 encoder. This adds a CPU conversion pass compared with direct GPU YUV8 output.
-An unchanged curve retains the existing transfer and gamut tagging policy.
+All stitched HEVC paths use a limited-range BT.709 matrix, including the 8-bit
+RGB path used by effects. The encoder and its input frames carry the same
+matrix. Transfer and gamut tags remain conditional on the color conversion. The
+round-trip test checks decoded color from limited-range BT.601 and BT.709
+sources and a full-range BT.2020 non-constant luminance source.
 
 `VideoPreflight::bit_depth` records the planned depth. The successful
 `EncoderSelected` event carries the actual `EncoderReport::bit_depth`. The

@@ -1032,6 +1032,72 @@ fn sensor_metadata_cannot_select_native_firmware_by_duplicate_order() {
 }
 
 #[test]
+fn sample_inventory_counts_only_known_layouts_independent_of_record_order() {
+    let mut metadata = Vec::new();
+    protobuf_varint(&mut metadata, 62, 1);
+    let mut records = [
+        (1, 1, metadata),
+        (3, 0, vec![0; 20]),
+        (3, 0, vec![0; 40]),
+        (3, 1, vec![0; 80]),
+        (4, 0, vec![0; 16]),
+        (12, 0, vec![0; 32]),
+        (12, 1, vec![0; 64]),
+    ];
+    for _ in 0..2 {
+        let mut payload = Vec::new();
+        for (id, format, bytes) in &records {
+            payload.extend_from_slice(bytes);
+            payload.extend([*format, *id]);
+            payload.extend((bytes.len() as u32).to_le_bytes());
+        }
+        let mut reader = InsvReader::new(Cursor::new(fixture_with_record_region(payload))).unwrap();
+        let inspection = reader.inspect().unwrap();
+        assert_eq!(inspection.records.len(), records.len());
+        assert_eq!(inspection.metadata.gyro_sample_count, 3);
+        assert_eq!(inspection.metadata.exposure_sample_count, 3);
+        assert_eq!(reader.metadata().unwrap(), inspection.metadata);
+        records.reverse();
+    }
+}
+
+#[test]
+fn malformed_projection_and_layout_declarations_cannot_inherit_two_track_defaults() {
+    for tag in [32, 79, 80, 129, 130, 131] {
+        let mut source = Vec::new();
+        protobuf_bytes(&mut source, 2, b"Insta360 X5");
+        if tag != 131 {
+            protobuf_varint(&mut source, 131, 3);
+        }
+        if tag != 80 {
+            protobuf_varint(&mut source, 80, 2);
+        }
+        assert!(parse_fixture_metadata(source.clone()).supports_ai_stitching());
+        for wrong_wire in [true, false] {
+            let mut wire = source.clone();
+            if wrong_wire {
+                protobuf_bytes(&mut wire, tag, &[1]);
+            } else {
+                protobuf_varint(&mut wire, tag, 1 << 32);
+            }
+            let metadata = parse_fixture_metadata(wire);
+            assert!(metadata.has_unsupported_projection(), "tag {tag}");
+            assert_eq!(metadata.reverse_video_track_order, None);
+            assert!(!metadata.supports_ai_stitching());
+            assert!(metadata
+                .unknown_fields
+                .iter()
+                .any(|f| u64::from(f.number) == tag));
+        }
+    }
+    for tag in [32, 80] {
+        let mut wire = Vec::new();
+        protobuf_varint(&mut wire, tag, 99);
+        assert!(parse_fixture_metadata(wire).has_unsupported_projection());
+    }
+}
+
+#[test]
 fn conflicting_singular_layout_and_clock_fields_are_never_last_value_wins() {
     for tag in [24, 62, 64, 79, 80, 129, 130, 131, 132] {
         for values in [[1, 2], [2, 1], [1, 1]] {
@@ -1200,6 +1266,35 @@ fn video_pts_apply_simple_edit_origins_and_leading_empty_edits() {
             read_timing(reordered_origin).unwrap(),
             [vec![0, 33_367, 66_733]]
         );
+    }
+}
+
+#[test]
+fn video_pts_reject_duplicate_movie_clocks_for_leading_edits() {
+    let movie = timing_movie(
+        &[(3, 30)],
+        1_000,
+        None,
+        Some((0, &[(100, -1, 1), (300, 0, 1)])),
+        3,
+    );
+    assert_eq!(
+        read_timing(movie.clone()).unwrap(),
+        [vec![100_000, 130_000, 160_000]]
+    );
+    let mut other = movie[8..40].to_vec();
+    other[20..24].copy_from_slice(&2_000u32.to_be_bytes());
+    let shifted = bmff_box(*b"moov", &[&other[..], &movie[40..]].concat());
+    assert_eq!(
+        read_timing(shifted).unwrap(),
+        [vec![50_000, 80_000, 110_000]]
+    );
+    for headers in [[&other[..], &movie[8..40]], [&movie[8..40], &other[..]]] {
+        let conflicting = bmff_box(*b"moov", &[headers[0], headers[1], &movie[40..]].concat());
+        assert!(matches!(
+            read_timing(conflicting),
+            Err(insta360_rs::Error::InvalidMedia(reason)) if reason.contains("mvhd")
+        ));
     }
 }
 

@@ -1215,15 +1215,10 @@ impl RgbFrameConverter {
     }
 }
 
-fn rgb_to_yuv_scaler(
-    width: u32,
-    height: u32,
-    rec709: bool,
-) -> Result<ffmpeg::software::scaling::Context> {
+fn rgb_to_yuv_scaler(width: u32, height: u32) -> Result<ffmpeg::software::scaling::Context> {
     rgb_scaler(
         width,
         height,
-        rec709,
         ffmpeg::format::Pixel::RGB24,
         ffmpeg::format::Pixel::YUV420P,
     )
@@ -1232,7 +1227,6 @@ fn rgb_to_yuv_scaler(
 fn rgb_scaler(
     width: u32,
     height: u32,
-    rec709: bool,
     input: ffmpeg::format::Pixel,
     output: ffmpeg::format::Pixel,
 ) -> Result<ffmpeg::software::scaling::Context> {
@@ -1246,9 +1240,8 @@ fn rgb_scaler(
         ffmpeg::software::scaling::Flags::BILINEAR,
     )
     .map_err(|error| media_error("creating the HEVC color converter", error))?;
-    if rec709 {
-        set_scaler_color(&mut scaler, ffmpeg::ffi::SWS_CS_ITU709, true, false)?;
-    }
+    // Match the GPU's direct YUV output, even when preserving the source curve.
+    set_scaler_color(&mut scaler, ffmpeg::ffi::SWS_CS_ITU709, true, false)?;
     Ok(scaler)
 }
 
@@ -1758,12 +1751,11 @@ impl HevcWriter {
             Some(rgb_scaler(
                 width,
                 height,
-                true,
                 ffmpeg::format::Pixel::X2RGB10LE,
                 encoder.format(),
             )?)
         } else {
-            Some(rgb_to_yuv_scaler(width, height, policy.converted_rec709)?)
+            Some(rgb_to_yuv_scaler(width, height)?)
         };
         Ok(Self {
             output: Some(output),
@@ -1818,12 +1810,7 @@ impl HevcWriter {
         encoder.set_time_base(time_base);
         encoder.set_frame_rate(Some(rate));
         encoder.set_gop((frame_rate * 2.0).round().clamp(1.0, u32::MAX as f64) as u32);
-        if policy.direct_bt709_yuv
-            || policy.converted_rec709
-            || policy.bit_depth != VideoBitDepth::Eight
-        {
-            encoder.set_colorspace(ffmpeg::util::color::Space::BT709);
-        }
+        encoder.set_colorspace(ffmpeg::util::color::Space::BT709);
         // The YUV matrix does not establish the RGB transfer curve or gamut.
         // In particular, preserved I-Log must not be tagged as converted Rec.709.
         if policy.converted_rec709 {
@@ -2003,9 +1990,7 @@ impl HevcWriter {
         let mut yuv = allocate_video_frame(self.encoder.format(), width, height)?;
         scale_video_frame(scaler, &rgb, &mut yuv)?;
         yuv.set_color_range(ffmpeg::util::color::Range::MPEG);
-        if self.rec709_output || format == ffmpeg::format::Pixel::X2RGB10LE {
-            yuv.set_color_space(ffmpeg::util::color::Space::BT709);
-        }
+        yuv.set_color_space(ffmpeg::util::color::Space::BT709);
         if self.rec709_output {
             yuv.set_color_primaries(ffmpeg::util::color::Primaries::BT709);
             yuv.set_color_transfer_characteristic(
@@ -2956,23 +2941,21 @@ mod tests {
     }
 
     #[test]
-    fn rgb_conversion_produces_limited_range_with_or_without_rec709_conversion() {
+    fn rgb_conversion_produces_limited_range_luma_and_neutral_chroma() {
         ffmpeg::init().unwrap();
-        for rec709 in [false, true] {
-            for (rgb_level, expected_y) in [(0, 16_u8), (255, 235_u8)] {
-                let mut rgb = allocate_video_frame(ffmpeg::format::Pixel::RGB24, 32, 16).unwrap();
-                rgb.data_mut(0).fill(rgb_level);
-                let mut yuv = allocate_video_frame(ffmpeg::format::Pixel::YUV420P, 32, 16).unwrap();
-                let mut scaler = rgb_to_yuv_scaler(32, 16, rec709).unwrap();
-                scale_video_frame(&mut scaler, &rgb, &mut yuv).unwrap();
-                for (plane, expected) in [expected_y, 128, 128].into_iter().enumerate() {
-                    let width = yuv.plane_width(plane) as usize;
-                    for row in 0..yuv.plane_height(plane) as usize {
-                        let offset = row * yuv.stride(plane);
-                        assert!(yuv.data(plane)[offset..offset + width]
-                            .iter()
-                            .all(|value| value.abs_diff(expected) <= 1));
-                    }
+        for (rgb_level, expected_y) in [(0, 16_u8), (255, 235_u8)] {
+            let mut rgb = allocate_video_frame(ffmpeg::format::Pixel::RGB24, 32, 16).unwrap();
+            rgb.data_mut(0).fill(rgb_level);
+            let mut yuv = allocate_video_frame(ffmpeg::format::Pixel::YUV420P, 32, 16).unwrap();
+            let mut scaler = rgb_to_yuv_scaler(32, 16).unwrap();
+            scale_video_frame(&mut scaler, &rgb, &mut yuv).unwrap();
+            for (plane, expected) in [expected_y, 128, 128].into_iter().enumerate() {
+                let width = yuv.plane_width(plane) as usize;
+                for row in 0..yuv.plane_height(plane) as usize {
+                    let offset = row * yuv.stride(plane);
+                    assert!(yuv.data(plane)[offset..offset + width]
+                        .iter()
+                        .all(|value| value.abs_diff(expected) <= 1));
                 }
             }
         }
@@ -2989,7 +2972,7 @@ mod tests {
             }
         }
         let mut yuv = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::YUV420P, 32, 16);
-        rgb_to_yuv_scaler(32, 16, true)
+        rgb_to_yuv_scaler(32, 16)
             .unwrap()
             .run(&rgb, &mut yuv)
             .unwrap();
@@ -3072,8 +3055,7 @@ mod tests {
                         let mut rgb = allocate_video_frame(Pixel::X2RGB10LE, 64, 32).unwrap();
                         copy_rgb_into_frame(&pixels, &mut rgb).unwrap();
                         let mut yuv = allocate_video_frame(output, 64, 32).unwrap();
-                        let mut scaler =
-                            rgb_scaler(64, 32, true, Pixel::X2RGB10LE, output).unwrap();
+                        let mut scaler = rgb_scaler(64, 32, Pixel::X2RGB10LE, output).unwrap();
                         scale_video_frame(&mut scaler, &rgb, &mut yuv).unwrap();
                         let start = yuv.stride(0) * 16 + 32 * 2;
                         let luma =
@@ -4268,17 +4250,30 @@ mod tests {
 
     #[test]
     fn hevc_writer_creates_an_atomic_mp4_when_an_encoder_is_available() {
+        use ffmpeg::util::color::{Range, Space};
+
         ffmpeg::init().expect("FFmpeg initialization");
         if hevc_encoder_candidates(MediaAcceleration::Software).is_empty() {
             return;
         }
         let directory = tempfile::tempdir().expect("temp directory");
-        for converted_rec709 in [false, true] {
-            let output = directory
-                .path()
-                .join(format!("stitched-{converted_rec709}.mp4"));
-            let panorama =
-                PanoramaFrame::new(64, 32, vec![64; 64 * 32 * RGB_CHANNELS]).expect("panorama");
+        // Saturated red in three input matrices. Output must be equally red after
+        // decoding, independently of the separate transfer and primaries tags.
+        let mut converter = RgbFrameConverter::default();
+        for (matrix, range, planes, converted_rec709) in [
+            (Space::SMPTE170M, Range::MPEG, [81, 90, 240], false),
+            (Space::BT2020NCL, Range::JPEG, [67, 92, 255], false),
+            (Space::BT709, Range::MPEG, [63, 102, 240], true),
+        ] {
+            let output = directory.path().join(format!("stitched-{matrix:?}.mp4"));
+            let mut source = allocate_video_frame(ffmpeg::format::Pixel::YUV420P, 64, 32).unwrap();
+            source.set_color_space(matrix);
+            source.set_color_range(range);
+            for (plane, level) in planes.into_iter().enumerate() {
+                source.data_mut(plane).fill(level);
+            }
+            let rgb = converter.convert(&DecodedVideoFrame::new(source)).unwrap();
+            let panorama = PanoramaFrame::new(64, 32, rgb.as_rgb8().to_vec()).unwrap();
             let context = test_context();
             let mut writer = HevcWriter::new(
                 &output,
@@ -4322,13 +4317,13 @@ mod tests {
 
             assert!(output.is_file());
             assert!(!temporary_output_path(&output).exists());
-            let input = ffmpeg::format::input(&output).expect("open encoded MP4");
+            let mut input = ffmpeg::format::input(&output).expect("open encoded MP4");
             let video = input
                 .streams()
                 .best(ffmpeg::media::Type::Video)
                 .expect("video stream");
             assert_eq!(video.parameters().id(), ffmpeg::codec::Id::HEVC);
-            let decoder = ffmpeg::codec::context::Context::from_parameters(video.parameters())
+            let mut decoder = ffmpeg::codec::context::Context::from_parameters(video.parameters())
                 .unwrap()
                 .decoder()
                 .video()
@@ -4336,6 +4331,19 @@ mod tests {
             assert_eq!(decoder.color_range(), ffmpeg::util::color::Range::MPEG);
             assert_eq!(decoder.color_primaries(), expected_primaries);
             assert_eq!(decoder.color_transfer_characteristic(), expected_transfer);
+            let (_, packet) = input.packets().next().unwrap();
+            decoder.send_packet(&packet).unwrap();
+            decoder.send_eof().unwrap();
+            let mut decoded = ffmpeg::frame::Video::empty();
+            decoder.receive_frame(&mut decoded).unwrap();
+            let recovered = converter.convert(&DecodedVideoFrame::new(decoded)).unwrap();
+            let red = &recovered.as_rgb8()[..3];
+            assert!(
+                red[0] >= 248 && red[1] <= 7 && red[2] <= 7,
+                "{matrix:?} {range:?} red became {red:?} under {:?}",
+                decoder.color_space()
+            );
+            assert_eq!(decoder.color_space(), Space::BT709);
         }
     }
 }

@@ -201,6 +201,10 @@ average frame rate; it does not prove constant frame timing. Presentation time
 also includes `ctts` and applicable edit-list mapping. A zero timescale cannot
 be used to convert ticks into seconds.
 
+When present, the movie header (`mvhd`) must be unique for timestamp mapping.
+The movie timescale determines the length of leading empty edits. Selecting the
+first of two headers would make the presentation origin depend on box order.
+
 A demuxer locates each sample through the chunk map and sample-size table, then
 uses that sample's selected `stsd` description to decode it. Chunk offsets are
 absolute file offsets. Rewriting box placement can therefore require updating
@@ -606,6 +610,11 @@ use two's-complement varints, not ZigZag `sint32` encoding. A negative `int32`
 can therefore occupy ten bytes on the wire. Unknown fields MUST remain skippable
 by their actual wire type. An unexpected wire type for a known field MUST NOT be
 coerced into the expected type.
+
+The SDK retains undecodable projection and layout declarations in fields `32`,
+`79`, `80` and `129` through `131`. An unexpected wire type or a value outside
+the enum's integer range blocks inferred track order and panorama processing.
+The same restriction applies to unrecognized EVO modes and track-order values.
 
 ### Field registry
 
@@ -1015,6 +1024,10 @@ unsupported result. A parsed profile is not sufficient evidence that every
 conversion is implemented.
 
 ## Telemetry payloads and time domains
+
+Probe counts sum complete rows across format-zero gyro and exposure records with
+identifiable layouts. Motion preparation still requires unique channels. The
+inventory alone cannot establish a continuous or unambiguous clock.
 
 ### Common inertial samples
 

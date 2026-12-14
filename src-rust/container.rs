@@ -1018,21 +1018,46 @@ impl InsvMetadata {
             })
     }
 
-    /// Whether the camera explicitly declared a stereo 180-degree recording.
-    pub fn is_evo_180(&self) -> bool {
-        self.unknown_fields.iter().any(|field| {
-            field.number == 32
-                && field.value
-                    == UnknownMetadataValue::Varint(u64::from(
-                        EvoStatusMode::Degrees180.raw_value(),
-                    ))
-        })
+    fn evo_status_modes(&self) -> impl Iterator<Item = Option<EvoStatusMode>> + '_ {
+        self.unknown_fields
+            .iter()
+            .filter(|field| field.number == 32)
+            .map(|field| match field.value {
+                UnknownMetadataValue::Varint(value) => {
+                    u32::try_from(value).ok().map(EvoStatusMode::from_raw)
+                }
+                _ => None,
+            })
     }
 
-    /// Whether either lens explicitly declares an incompatible projection.
+    /// Whether the camera explicitly declared a stereo 180-degree recording.
+    pub fn is_evo_180(&self) -> bool {
+        self.evo_status_modes()
+            .any(|mode| mode == Some(EvoStatusMode::Degrees180))
+    }
+
+    fn invalid_projection_layout(&self) -> bool {
+        // A declaration retained after failing to decode its enum cannot
+        // justify an inferred track order or an unrotated fisheye layout.
+        self.unknown_fields
+            .iter()
+            .any(|field| matches!(field.number, 79 | 80 | 129..=131))
+            || matches!(
+                self.pano_record_track_order,
+                Some(PanoRecordTrackOrder::Other(_))
+            )
+            || self.evo_status_modes().any(|mode| {
+                !matches!(
+                    mode,
+                    Some(EvoStatusMode::Unknown | EvoStatusMode::Degrees360)
+                )
+            })
+    }
+
+    /// Whether either lens declares an incompatible or undecodable projection.
     pub fn has_unsupported_projection(&self) -> bool {
         self.ambiguous_metadata
-            || self.is_evo_180()
+            || self.invalid_projection_layout()
             || matches!(
                 self.file_category,
                 Some(
@@ -1256,13 +1281,12 @@ impl<R: Read + Seek> InsvReader<R> {
                 "fragmented video timestamp mapping is unsupported".into(),
             ));
         }
-        let movie_timescale = children
-            .iter()
-            .find(|item| item.kind == *b"mvhd")
-            .map(|header| self.read_media_header(header))
-            .transpose()?
-            .flatten()
-            .map(|timing| timing.0);
+        let movie_timescale = if children.iter().any(|item| item.kind == *b"mvhd") {
+            self.read_media_header(unique_timing_box(&children, b"mvhd")?)?
+                .map(|timing| timing.0)
+        } else {
+            None
+        };
         let mut result = Vec::new();
         let mut unrotated = check_display;
         let mut remaining = MAX_TIMING_SAMPLES;
@@ -2635,7 +2659,7 @@ pub(crate) fn parse_metadata(data: &[u8]) -> Result<InsvMetadata> {
             metadata.unknown_fields.push(retain_unknown_field(field));
         }
     }
-    if !metadata.ambiguous_metadata {
+    if !metadata.ambiguous_metadata && !metadata.invalid_projection_layout() {
         populate_declared_track_layout(&mut metadata);
     }
     deduplicate_offsets(&mut metadata.offsets);
@@ -2880,18 +2904,20 @@ fn deduplicate_offsets(offsets: &mut Vec<EmbeddedOffset>) {
 }
 
 fn populate_sample_counts(metadata: &mut InsvMetadata, records: &[RecordInfo]) {
+    // Inventory counts describe physical rows. Motion preparation separately
+    // requires a unique record for each channel before assigning a timeline.
     metadata.gyro_sample_count = records
         .iter()
-        .find(|record| record.id == 3)
-        .and_then(|record| match metadata.is_raw_gyro {
+        .filter(|record| record.id == 3 && record.format == 0)
+        .filter_map(|record| match metadata.is_raw_gyro {
             Some(true) if record.size % 20 == 0 => Some(record.size / 20),
             Some(false) if record.size % 56 == 0 => Some(record.size / 56),
             _ => None,
         })
-        .unwrap_or(0);
+        .sum();
     metadata.exposure_sample_count = records
         .iter()
-        .filter(|record| matches!(record.id, 4 | 12) && record.size % 16 == 0)
+        .filter(|record| matches!(record.id, 4 | 12) && record.format == 0 && record.size % 16 == 0)
         .map(|record| record.size / 16)
         .sum();
 }
