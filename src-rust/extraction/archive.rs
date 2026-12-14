@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
-use super::{ComponentExtraction, InputArtifacts, ProgressTracker, StagingDirectory};
+use super::{Artifacts, ComponentExtraction, ProgressTracker};
 use crate::error::io_error;
 use crate::{Error, Result};
 
@@ -79,18 +79,15 @@ pub(super) struct SequenceArchive {
 
 impl SequenceArchive {
     /// Creates the complete category layout, including categories without artifacts.
-    pub(super) fn new(staging: &mut StagingDirectory) -> Result<Self> {
+    pub(super) fn new(staging: &mut Artifacts) -> Result<Self> {
         let mut bundles = BTreeMap::new();
-        staging.create_directory(Path::new("metadata"))?;
         for category in CATEGORIES {
-            let directory = PathBuf::from("metadata").join(category);
-            staging.create_directory(&directory)?;
             // Forward slashes keep exported references portable when the bundle
             // moves between Windows and POSIX hosts.
             let payload_path = format!("metadata/{category}/payload.bin");
             let index_path = format!("metadata/{category}/artifacts.jsonl");
-            let payload = staging.create_file(&staging.path.join(&payload_path))?;
-            let index = staging.create_file(&staging.path.join(&index_path))?;
+            let payload = staging.create(Path::new(&payload_path))?;
+            let index = staging.create(Path::new(&index_path))?;
             bundles.insert(
                 category,
                 Bundle {
@@ -104,7 +101,7 @@ impl SequenceArchive {
             );
         }
         Ok(Self {
-            root: staging.path.clone(),
+            root: staging.root.clone(),
             bundles,
         })
     }
@@ -113,7 +110,7 @@ impl SequenceArchive {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn append(
         &mut self,
-        source_root: &InputArtifacts,
+        source_root: &Artifacts,
         chapter_index: usize,
         input_index: usize,
         timeline_start: Duration,
@@ -256,11 +253,12 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
-    fn artifact(root: &mut InputArtifacts, name: &str, bytes: &[u8]) -> PathBuf {
+    fn artifact(root: &mut Artifacts, name: &str, bytes: &[u8]) -> PathBuf {
         root.create(Path::new(name))
             .unwrap()
             .write_all(bytes)
             .unwrap();
+        root.finish(Path::new(name)).unwrap();
         PathBuf::from(name)
     }
 
@@ -275,10 +273,10 @@ mod tests {
     #[test]
     fn combines_categories_and_inputs_without_losing_original_bytes_or_timing() {
         let temp = tempdir().expect("tempdir");
-        let mut staging = StagingDirectory::create(&temp.path().join("output")).unwrap();
-        let root = staging.path.clone();
-        let mut first = InputArtifacts::fixture(&temp.path().join("first"));
-        let mut second = InputArtifacts::fixture(&temp.path().join("second"));
+        let mut staging = Artifacts::fixture(&temp.path().join("output"));
+        let root = staging.root.clone();
+        let mut first = Artifacts::fixture(&temp.path().join("first"));
+        let mut second = Artifacts::fixture(&temp.path().join("second"));
         let first_packet = vec![0x5a; COPY_BUFFER_SIZE * 2 + 7];
         let first_files = vec![
             artifact(&mut first, "streams/000/packets.bin", &first_packet),
@@ -383,8 +381,8 @@ mod tests {
     #[test]
     fn creates_empty_categories_refuses_overwrites_and_honors_cancellation() {
         let temp = tempdir().expect("tempdir");
-        let mut staging = StagingDirectory::create(&temp.path().join("output")).unwrap();
-        let root = staging.path.clone();
+        let mut staging = Artifacts::fixture(&temp.path().join("output"));
+        let root = staging.root.clone();
         let mut archive = SequenceArchive::new(&mut staging).expect("archive");
         assert!(SequenceArchive::new(&mut staging).is_err());
         let cancelled = AtomicBool::new(true);
@@ -392,7 +390,7 @@ mod tests {
         let mut progress = ProgressTracker::new(&cancelled, &mut callback, 1, 0);
         assert!(matches!(
             archive.append(
-                &InputArtifacts::fixture(temp.path()),
+                &Artifacts::fixture(temp.path()),
                 0,
                 0,
                 Duration::ZERO,

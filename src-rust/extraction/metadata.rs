@@ -8,9 +8,7 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 
 use super::archive::ArtifactReferences;
-use super::{
-    ComponentExtraction, ExtractionInput, InputArtifacts, ProgressTracker, StagingDirectory,
-};
+use super::{Artifacts, ComponentExtraction, ExtractionInput, ProgressTracker};
 use crate::container::{InsvMetadata, VideoPtsMapType};
 use crate::error::io_error;
 use crate::timing::exposure::ExposureTracks;
@@ -23,10 +21,10 @@ struct Artifact {
 }
 
 impl Artifact {
-    fn new(staging: &mut StagingDirectory, relative: &str) -> Result<Self> {
-        let path = staging.path.join(relative);
+    fn new(staging: &mut Artifacts, relative: &str) -> Result<Self> {
+        let path = staging.root.join(relative);
         Ok(Self {
-            writer: BufWriter::new(staging.create_file(&path)?),
+            writer: BufWriter::new(staging.create(Path::new(relative))?),
             path,
         })
     }
@@ -59,7 +57,7 @@ pub(super) struct SequenceMetadata {
 }
 
 impl SequenceMetadata {
-    pub(super) fn new(staging: &mut StagingDirectory) -> Result<Self> {
+    pub(super) fn new(staging: &mut Artifacts) -> Result<Self> {
         Ok(Self {
             records: Artifact::new(staging, "metadata/extra-info/records.jsonl")?,
             motion: Artifact::new(staging, "metadata/metadata/motion.jsonl")?,
@@ -80,7 +78,7 @@ impl SequenceMetadata {
         input_index: usize,
         chapter: &crate::RecordingChapter,
         input: &ExtractionInput<'_>,
-        source_root: &InputArtifacts,
+        source_root: &Artifacts,
         references: &ArtifactReferences,
         container: &Value,
         media: &Value,
@@ -370,7 +368,7 @@ impl SequenceMetadata {
 
     pub(super) fn finish(
         mut self,
-        staging: &mut StagingDirectory,
+        staging: &mut Artifacts,
         sequence: &RecordingSequence,
         continuous: &Value,
     ) -> Result<ComponentExtraction> {

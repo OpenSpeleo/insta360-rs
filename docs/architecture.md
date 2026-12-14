@@ -58,6 +58,9 @@ INSV → bounded container parser → camera registry + calibration/profile reso
   does not own FFmpeg or native codec handles.
 - `media` is optional and owns FFmpeg, bounded pipeline queues, jobs, progress,
   cancellation, and atomic outputs.
+- `staging` owns filesystem identity, exclusive creation, publication and
+  rollback for media exports and applications built on the SDK. The workflow
+  decides which outputs belong to a transaction and when it may commit.
 - `stream` exposes file-backed stream descriptors and independent packet/video
   readers. Seeking and decoded RGB frame access create no intermediate files;
   encoded packet access does not decode or re-encode.
@@ -72,6 +75,52 @@ more specific `AssetError`. Vendor binaries are static evidence or external test
 oracles and are never loaded by the production library. Licensed data assets are
 embedded by the six data crates and served through `BundledAssetProvider`;
 applications can also provide external bundles.
+
+## Output ownership
+
+A filename tells a job where to put an output. Another process can give that
+name to a different file while the job is running. The media feature exposes
+`staging` so applications can use the same verification rules as SDK jobs. All
+writes start with an exclusive reservation. A live `OutputDirectory` pins a
+parent, while `DirectoryStamp` records many prepared segment folders without
+keeping every directory open. Only an explicitly selected directory may follow a
+link. A job checks the original destination again on retries.
+
+`StagedFile` binds an open writer to a temporary entry. Publication normally
+claims a vacant name. An application updating its own marker can instead call
+`replace_verified` with the original open marker. It flushes the staged file to
+disk and checks both entries and their parent before the rename.
+
+`Rollback` groups outputs that may coexist with user files. It can link a staged
+image or copy it to an exclusively created file on a volume without hard links.
+The first directory creation binds its parent. Further creations require a
+registered parent using the same path. Writes keep the reserved handle private
+and lend a duplicate to the callback. An error, an unwind or a substituted
+writer prevents an incomplete group from passing verification.
+
+`prepare` checks the registered files and returns `VerifiedOutputs`.
+Applications can read `files()` to record each path and its `FileStamp` in a
+private journal during registration. Dropping either guard rolls back unchanged
+entries with verified ancestry. A displaced directory blocks cleanup there and
+below it. Other branches remain eligible for cleanup. `commit_with_file`
+rechecks dependencies after the marker callback. `commit` passes the receipts to
+`RetainedOutputs` for later verification. These receipts have no automatic
+deletion behavior. Serialized stamps are local to the running job and grant no
+deletion rights.
+
+Private extraction has an additional requirement. Every directory member must be
+accounted for because publication moves the entire tree. The
+[archive inventory](extraction.md) checks both shared and per-input entries. All
+cleanup removes individual files and then empty directories. A late unregistered
+file therefore survives even if it appeared after verification.
+
+Compact receipts use filesystem identity with creation time when available.
+Completed files also carry length and modification time. The final check is
+linear in the number of receipts and does no pixel decoding. These checks cannot
+distinguish every reused identity or an edit preserving all checked attributes.
+Verification and a subsequent filesystem operation can still race. Tests use
+real directories, replacement entries, links, partial writes, unwinding
+callbacks and a movie replaced between job completion and collection.
 
 ## Calibration policy
 

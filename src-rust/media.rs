@@ -16,6 +16,9 @@ use crate::{
 
 #[cfg(feature = "cli")]
 pub mod cli;
+mod destination;
+use destination::ExportDirectory;
+pub use destination::{PublishedVideo, VideoDestination};
 mod pipeline;
 mod pipeline_impl;
 mod stabilization;
@@ -224,7 +227,7 @@ impl Exporter {
     ) -> ExportJob {
         let inputs = self.inputs.clone();
         let config = self.config.clone();
-        let output_dir = output_dir.as_ref().to_path_buf();
+        let output_dir = ExportDirectory::new(output_dir.as_ref());
         let multiple_chapters = self
             .sequence
             .as_ref()
@@ -233,14 +236,25 @@ impl Exporter {
             if multiple_chapters {
                 return Err(crate::Error::MissingCapability("stitched still export currently accepts one chapter; use paired stream access for sequence fisheye images".into()));
             }
-            pipeline::export_frames(inputs, config, output_dir, selection, options, context)
+            pipeline::export_frames(inputs, config, output_dir?, selection, options, context)
         })
     }
 
     pub fn export_video(&self, output: impl AsRef<Path>, options: VideoExportOptions) -> ExportJob {
+        match VideoDestination::new(output.as_ref()) {
+            Ok(destination) => self.export_video_to(destination, options),
+            Err(error) => spawn_export(move |_| Err(error)),
+        }
+    }
+
+    /// Use a destination selected before preflight or other application work.
+    pub fn export_video_to(
+        &self,
+        output: VideoDestination,
+        options: VideoExportOptions,
+    ) -> ExportJob {
         let inputs = self.inputs.clone();
         let config = self.config.clone();
-        let output = output.as_ref().to_path_buf();
         let sequence = self.sequence.clone();
         spawn_export(move |context| {
             let sequence = sequence
@@ -255,6 +269,7 @@ pub struct ExportJob {
     cancel: Arc<AtomicBool>,
     events: Receiver<ExportEvent>,
     worker: Option<JoinHandle<Result<ExportResult>>>,
+    video: Arc<std::sync::OnceLock<PublishedVideo>>,
 }
 
 impl std::fmt::Debug for ExportJob {
@@ -284,6 +299,18 @@ impl ExportJob {
         self.events.recv_timeout(timeout).ok()
     }
 
+    /// Wait for a video job and retain the exact published file for a
+    /// following decode stage. The reader was opened before publication and
+    /// remains bound to that file even if the destination is replaced.
+    pub fn wait_with_video(self) -> Result<(ExportResult, PublishedVideo)> {
+        let video = self.video.clone();
+        let result = self.wait()?;
+        let file = Arc::into_inner(video)
+            .and_then(std::sync::OnceLock::into_inner)
+            .ok_or_else(|| crate::Error::Media("job did not publish a video".into()))?;
+        Ok((result, file))
+    }
+
     pub fn wait(mut self) -> Result<ExportResult> {
         let worker = self.worker.take().ok_or_else(|| {
             crate::Error::Media("export worker result was already consumed".into())
@@ -311,6 +338,7 @@ pub(crate) struct ExportContext {
     cancel: Arc<AtomicBool>,
     events: Sender<ExportEvent>,
     warnings: Arc<std::sync::Mutex<Vec<String>>>,
+    video: Arc<std::sync::OnceLock<PublishedVideo>>,
 }
 
 impl ExportContext {
@@ -346,7 +374,9 @@ fn spawn_export(
     const EVENT_CAPACITY: usize = 32;
     let cancel = Arc::new(AtomicBool::new(false));
     let (events_tx, events_rx) = crossbeam_channel::bounded(EVENT_CAPACITY);
+    let video = Arc::new(std::sync::OnceLock::new());
     let context = ExportContext {
+        video: video.clone(),
         cancel: Arc::clone(&cancel),
         events: events_tx,
         warnings: Default::default(),
@@ -360,6 +390,7 @@ fn spawn_export(
         cancel,
         events: events_rx,
         worker: Some(worker),
+        video,
     }
 }
 

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::{ComponentExtraction, ExtractionInput, InputArtifacts, ProgressTracker};
+use super::{Artifacts, ComponentExtraction, ExtractionInput, ProgressTracker};
 use crate::error::io_error;
 use crate::{Error, InsvReader, Result};
 
@@ -80,7 +80,7 @@ struct Tail {
 
 struct Extractor<'a, 'progress> {
     input: &'a Path,
-    output: &'a mut InputArtifacts,
+    output: &'a mut Artifacts,
     file: File,
     file_size: u64,
     files: Vec<PathBuf>,
@@ -95,7 +95,7 @@ pub(super) fn extract_container(input: &Path, output_dir: &Path) -> Result<Compo
     let mut progress = ProgressTracker::new(&cancel, &mut callback, 1, 0);
     extract_container_controlled(
         &ExtractionInput::open(input)?,
-        &mut InputArtifacts::fixture(output_dir),
+        &mut Artifacts::fixture(output_dir),
         &mut progress,
         &mut MetadataBudget::default(),
     )
@@ -103,7 +103,7 @@ pub(super) fn extract_container(input: &Path, output_dir: &Path) -> Result<Compo
 
 pub(super) fn extract_container_controlled(
     source: &ExtractionInput<'_>,
-    output_dir: &mut InputArtifacts,
+    output_dir: &mut Artifacts,
     progress: &mut ProgressTracker<'_>,
     budget: &mut MetadataBudget,
 ) -> Result<ComponentExtraction> {
@@ -241,8 +241,10 @@ impl Extractor<'_, '_> {
             .map_err(|error| io_error(self.input, error))?;
         let mut remaining = size;
         let mut buffer = [0; COPY_BUFFER_SIZE];
+        // Record the final receipt before yielding to a progress callback.
+        let mut copied = 0;
         while remaining > 0 {
-            self.progress.copied(0)?;
+            self.progress.copied(copied)?;
             let count = remaining.min(buffer.len() as u64) as usize;
             self.file
                 .read_exact(&mut buffer[..count])
@@ -250,9 +252,11 @@ impl Extractor<'_, '_> {
             destination
                 .write_all(&buffer[..count])
                 .map_err(|error| io_error(self.output.root.join(relative), error))?;
-            self.progress.copied(count)?;
             remaining -= count as u64;
+            copied = count;
         }
+        self.output.finish_record(relative, destination)?;
+        self.progress.copied(copied)?;
         self.files.push(relative.to_path_buf());
         Ok(())
     }
@@ -263,6 +267,7 @@ impl Extractor<'_, '_> {
         destination
             .write_all(bytes)
             .map_err(|error| io_error(self.output.root.join(relative), error))?;
+        self.output.finish_record(relative, destination)?;
         self.progress.copied(bytes.len())?;
         self.files.push(relative.to_path_buf());
         Ok(())
@@ -280,6 +285,7 @@ impl Extractor<'_, '_> {
         destination
             .write_all(b"\n")
             .map_err(|error| io_error(self.output.root.join(relative), error))?;
+        self.output.finish_record(relative, destination)?;
         self.files.push(relative.to_path_buf());
         Ok(())
     }
@@ -1003,7 +1009,7 @@ mod tests {
         let mut progress = ProgressTracker::new(&cancel, &mut callback, 1, bytes.len() as u64);
         let mut extractor = Extractor {
             input: &input,
-            output: &mut InputArtifacts::fixture(&output),
+            output: &mut Artifacts::fixture(&output),
             file: File::open(&input).unwrap(),
             file_size: bytes.len() as u64,
             files: Vec::new(),
@@ -1184,7 +1190,7 @@ mod tests {
                 let output = directory.path().join(format!("eye-{eye}-{files}"));
                 let result = extract_container_controlled(
                     &input,
-                    &mut InputArtifacts::fixture(&output),
+                    &mut Artifacts::fixture(&output),
                     &mut progress,
                     &mut budget,
                 )
@@ -1221,7 +1227,7 @@ mod tests {
         }
         cancel.store(true, Ordering::Relaxed);
         let output = directory.path().join("cancelled");
-        let mut artifacts = InputArtifacts::fixture(&output);
+        let mut artifacts = Artifacts::fixture(&output);
         assert!(matches!(
             extract_container_controlled(
                 &input,

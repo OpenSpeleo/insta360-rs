@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 
 use ffmpeg_next as ffmpeg;
 use image::ImageEncoder;
-use tempfile::TempPath;
 
 use crate::calibration::OffsetSource;
 use crate::color::CubeLut;
@@ -22,8 +21,12 @@ use crate::{
 };
 
 use super::stabilization::{FileStabilizer, MotionSelection};
-use super::{temporary_output_path, ExportContext, ExportEvent, ExportPhase, ExportProgress};
+use super::{
+    temporary_output_path, ExportContext, ExportDirectory, ExportEvent, ExportPhase,
+    ExportProgress, PublishedVideo, VideoDestination,
+};
 use crate::motion::FrameMotion;
+use crate::staging::{FileStamp, Rollback, StagedFile};
 use crate::stitch::{PreparedStitchPlan, StitchPlanner, StitchSource};
 use crate::stream::{
     allocate_video_frame, convert_scaled_rgb, scale_video_frame, set_scaler_color, RgbScaler,
@@ -102,7 +105,7 @@ fn run_with_backend_fallback<T>(
 pub(super) fn export_frames(
     inputs: InputSet,
     config: StitchConfig,
-    output_dir: PathBuf,
+    mut directory: ExportDirectory,
     selection: FrameSelection,
     options: ImageExportOptions,
     context: ExportContext,
@@ -119,7 +122,7 @@ pub(super) fn export_frames(
             export_frames_attempt(
                 inputs.clone(),
                 attempt_config,
-                output_dir.clone(),
+                &mut directory,
                 &selection,
                 options.clone(),
                 context.clone(),
@@ -135,7 +138,7 @@ pub(super) fn export_frames(
 fn export_frames_attempt(
     inputs: InputSet,
     config: StitchConfig,
-    output_dir: PathBuf,
+    directory: &mut ExportDirectory,
     selection: &FrameSelection,
     options: ImageExportOptions,
     context: ExportContext,
@@ -197,8 +200,7 @@ fn export_frames_attempt(
     )));
     let total = selection.len() as u64;
 
-    std::fs::create_dir_all(&output_dir)
-        .map_err(|error| crate::error::io_error(&output_dir, error))?;
+    let directory = directory.prepare()?;
 
     // Selection errors historically leave an empty output directory after
     // successful media preparation, including for asynchronous callers.
@@ -209,7 +211,7 @@ fn export_frames_attempt(
         ImageFormat::Jpeg => "jpg",
     };
     let mut outputs = Vec::with_capacity(selection.len());
-    let mut created_outputs = CreatedOutputs::default();
+    let mut created_outputs = Rollback::for_directory(directory);
     let mut last_progress_frame = 0_u64;
     let mut synchronized_index = 0_u64;
     let mut previous_source_time = None;
@@ -283,9 +285,11 @@ fn export_frames_attempt(
                 media_time,
                 started,
             );
-            let output = output_dir.join(format!("frame_{output_key}.{extension}"));
-            let identity = write_image_atomically(&output, &panorama, &options, &context)?;
-            created_outputs.track(output.clone(), identity);
+            let output = directory
+                .checked()
+                .map_err(|error| crate::error::io_error(directory.path(), error))?
+                .join(format!("frame_{output_key}.{extension}"));
+            write_image_atomically(&output, &panorama, &options, &context, &mut created_outputs)?;
             outputs.push(output);
         }
         if selection.is_complete() {
@@ -318,7 +322,11 @@ fn export_frames_attempt(
         backend: renderer.report().clone(),
         optics: prepared.optics,
     };
-    created_outputs.commit();
+    let prepared = created_outputs
+        .prepare()
+        .map_err(|error| crate::error::io_error(directory.path(), error))?;
+    context.check_cancelled()?;
+    prepared.commit();
     Ok(result)
 }
 
@@ -334,7 +342,7 @@ pub use sequence_export::{inspect_video_bit_depth, inspect_video_bit_depth_with_
 pub(super) fn export_video(
     inputs: crate::RecordingSequence,
     config: StitchConfig,
-    output: PathBuf,
+    output: VideoDestination,
     options: VideoExportOptions,
     context: ExportContext,
     started: Instant,
@@ -1621,12 +1629,24 @@ impl HevcWriter {
         quality: u8,
         policy: HevcEncodingPolicy,
     ) -> Result<Self> {
-        Self::new_with_audio(final_path, width, height, frame_rate, quality, policy, None)
+        let mut directory =
+            ExportDirectory::new(final_path.parent().unwrap_or_else(|| Path::new(".")))?;
+        Self::new_with_audio(
+            final_path,
+            &mut directory,
+            width,
+            height,
+            frame_rate,
+            quality,
+            policy,
+            None,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
     fn new_with_audio(
         final_path: &Path,
+        directory: &mut ExportDirectory,
         width: u32,
         height: u32,
         frame_rate: f64,
@@ -1649,9 +1669,8 @@ impl HevcWriter {
             }));
         }
 
-        let parent = final_path.parent().unwrap_or_else(|| Path::new("."));
-        std::fs::create_dir_all(parent).map_err(|error| crate::error::io_error(parent, error))?;
-        let (temporary, file) = StagedFile::create(&temporary_output_path(final_path))?;
+        directory.prepare()?;
+        let (temporary, file) = create_output(final_path)?;
         // Keep the exclusively created file open. Reopening a relative name
         // such as "file:clip.mp4" through FFmpeg would parse it as a URL.
         let io = ffmpeg::format::context::StreamIo::from_write_seek(file)
@@ -2151,8 +2170,13 @@ impl HevcWriter {
         }
         drop(self.output.take());
         context.check_cancelled()?;
-        self.temporary.publish(&self.final_path)?;
-        Ok(())
+        let video = PublishedVideo::capture(&self.temporary, &self.final_path)
+            .map_err(|error| crate::error::io_error(&self.final_path, error))?;
+        publish_output(self.temporary, &self.final_path)?;
+        context
+            .video
+            .set(video)
+            .map_err(|_| Error::Media("video already published".into()))
     }
 }
 
@@ -2196,7 +2220,8 @@ fn write_image_atomically(
     panorama: &crate::PanoramaFrame,
     options: &ImageExportOptions,
     context: &ExportContext,
-) -> Result<ImageIdentity> {
+    created: &mut Rollback,
+) -> Result<()> {
     context.check_cancelled()?;
     if output.exists() {
         return Err(Error::InvalidMedia(format!(
@@ -2204,8 +2229,7 @@ fn write_image_atomically(
             output.display()
         )));
     }
-    let temporary = temporary_output_path(output);
-    let (guard, file) = StagedFile::create(&temporary)?;
+    let (guard, file) = create_output(output)?;
     let mut writer = BufWriter::new(file);
     match options.format {
         ImageFormat::Png => image::codecs::png::PngEncoder::new(&mut writer)
@@ -2229,133 +2253,35 @@ fn write_image_atomically(
     }
     writer
         .flush()
-        .map_err(|error| crate::error::io_error(&temporary, error))?;
-    writer
-        .get_ref()
-        .sync_all()
-        .map_err(|error| crate::error::io_error(&temporary, error))?;
+        .and_then(|()| writer.get_ref().sync_all())
+        .map_err(|error| crate::error::io_error(guard.path(), error))?;
+    // Capture the encoded file before closing it. A path lookup here could
+    // record someone else's file for rollback on cancellation or CPU retry.
+    let stamp = FileStamp::capture(writer.get_ref())
+        .map_err(|error| crate::error::io_error(guard.path(), error))?;
     drop(writer);
     context.check_cancelled()?;
-    let identity = ImageIdentity::read(&temporary)
-        .map_err(|error| crate::error::io_error(&temporary, error))?;
-    guard.publish(output)?;
-    Ok(identity)
+    publish_output(guard, output)?;
+    created.track(output.to_owned(), stamp);
+    Ok(())
 }
 
-struct StagedFile {
-    path: Option<TempPath>,
-    identity: same_file::Handle,
+fn create_output(output: &Path) -> Result<(StagedFile, File)> {
+    let path = temporary_output_path(output);
+    StagedFile::create(&path).map_err(|error| crate::error::io_error(path, error))
 }
 
-impl StagedFile {
-    fn create(path: &Path) -> Result<(Self, File)> {
-        let file = File::create_new(path).map_err(|error| crate::error::io_error(path, error))?;
-        let identity = file
-            .try_clone()
-            .and_then(same_file::Handle::from_file)
-            .map_err(|error| crate::error::io_error(path, error))?;
-        let path =
-            TempPath::try_from_path(path).map_err(|error| crate::error::io_error(path, error))?;
-        Ok((
-            Self {
-                path: Some(path),
-                identity,
-            },
-            file,
-        ))
-    }
-
-    fn publish(mut self, output: &Path) -> Result<()> {
-        let path = self.path.as_ref().expect("staged file");
-        crate::staging::verify(path, &self.identity)?;
-        publish_output(self.path.take().expect("staged file"), output)
-    }
-}
-
-impl Drop for StagedFile {
-    fn drop(&mut self) {
-        if let Some(path) = &mut self.path {
-            if crate::staging::verify(path, &self.identity).is_err() {
-                path.disable_cleanup(true);
-            }
-        }
-    }
-}
-
-fn publish_output(temporary: TempPath, output: &Path) -> Result<()> {
-    // A separate existence check cannot prevent an output created while encoding
-    // from being replaced. The platform's no-replace operation claims the final
-    // name atomically, and TempPath cleans the staged artifact on failure.
-    temporary.persist_noclobber(output).map_err(|error| {
-        if error.error.kind() == std::io::ErrorKind::AlreadyExists {
-            Error::InvalidMedia(format!(
+fn publish_output(temporary: StagedFile, output: &Path) -> Result<()> {
+    temporary
+        .publish_noclobber(output)
+        .map_err(|error| match error.kind() {
+            std::io::ErrorKind::AlreadyExists => Error::InvalidMedia(format!(
                 "refusing to overwrite existing output {}",
                 output.display()
-            ))
-        } else {
-            crate::error::io_error(output, error.error)
-        }
-    })
-}
-
-// Snapshot the encoded file before publication. A later cancellation or
-// backend retry must leave user replacements and in-place edits alone.
-#[derive(PartialEq, Eq)]
-struct ImageIdentity {
-    #[cfg(unix)]
-    file: (u64, u64),
-    #[cfg(not(unix))]
-    created: std::time::SystemTime,
-    modified: std::time::SystemTime,
-    len: u64,
-}
-
-impl ImageIdentity {
-    fn read(path: &Path) -> std::io::Result<Self> {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-
-        let metadata = path.symlink_metadata()?;
-        if !metadata.is_file() {
-            return Err(std::io::Error::other("image path is no longer a file"));
-        }
-        Ok(Self {
-            #[cfg(unix)]
-            file: (metadata.dev(), metadata.ino()),
-            #[cfg(not(unix))]
-            created: metadata.created()?,
-            modified: metadata.modified()?,
-            len: metadata.len(),
+            )),
+            std::io::ErrorKind::Other => Error::Media(error.to_string()),
+            _ => crate::error::io_error(output, error),
         })
-    }
-}
-
-#[derive(Default)]
-struct CreatedOutputs {
-    paths: Vec<(PathBuf, ImageIdentity)>,
-    committed: bool,
-}
-
-impl CreatedOutputs {
-    fn track(&mut self, path: PathBuf, identity: ImageIdentity) {
-        self.paths.push((path, identity));
-    }
-
-    fn commit(&mut self) {
-        self.committed = true;
-    }
-}
-
-impl Drop for CreatedOutputs {
-    fn drop(&mut self) {
-        if !self.committed {
-            for (path, original) in &self.paths {
-                if ImageIdentity::read(path).is_ok_and(|current| current == *original) {
-                    let _ = std::fs::remove_file(path);
-                }
-            }
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2628,6 +2554,7 @@ fn media_error(action: &str, error: ffmpeg::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::staging::OutputDirectory;
     use crate::PanoramaFrame;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
@@ -2638,6 +2565,7 @@ mod tests {
             cancel: Arc::new(AtomicBool::new(false)),
             events,
             warnings: Default::default(),
+            video: Default::default(),
         }
     }
 
@@ -4075,19 +4003,31 @@ mod tests {
         );
     }
 
+    fn publish_test_image(path: &Path) -> Rollback {
+        let parent = OutputDirectory::open_selected(path.parent().unwrap()).unwrap();
+        let mut attempt = Rollback::for_directory(&parent);
+        let panorama = PanoramaFrame::new(2, 1, vec![255, 0, 0, 0, 255, 0]).unwrap();
+        write_image_atomically(
+            path,
+            &panorama,
+            &ImageExportOptions::default(),
+            &test_context(),
+            &mut attempt,
+        )
+        .unwrap();
+        attempt
+    }
+
     #[test]
     fn failed_frame_attempt_removes_only_outputs_it_created() {
         let directory = tempfile::tempdir().expect("temp directory");
         let tracked = directory.path().join("tracked.png");
         let unrelated = directory.path().join("unrelated.png");
-        std::fs::write(&tracked, b"attempt").expect("tracked output");
         std::fs::write(&unrelated, b"user").expect("unrelated output");
 
-        {
-            let mut outputs = CreatedOutputs::default();
-            outputs.track(tracked.clone(), ImageIdentity::read(&tracked).unwrap());
-        }
-
+        let attempt = publish_test_image(&tracked);
+        assert!(tracked.is_file());
+        drop(attempt);
         assert!(!tracked.exists());
         assert_eq!(std::fs::read(unrelated).expect("unrelated file"), b"user");
     }
@@ -4096,31 +4036,80 @@ mod tests {
     fn failed_frame_attempt_preserves_a_replacement_at_the_same_path() {
         let directory = tempfile::tempdir().unwrap();
         let tracked = directory.path().join("tracked.png");
-        std::fs::write(&tracked, b"attempt").unwrap();
-        let mut outputs = CreatedOutputs::default();
-        outputs.track(tracked.clone(), ImageIdentity::read(&tracked).unwrap());
+        let attempt = publish_test_image(&tracked);
+        let original = tracked.metadata().unwrap();
         std::fs::rename(&tracked, directory.path().join("original.png")).unwrap();
-        std::fs::write(&tracked, b"replace").unwrap();
-        drop(outputs);
-        assert_eq!(std::fs::read(&tracked).unwrap(), b"replace");
+        let replacement = vec![42; original.len() as usize];
+        let mut file = File::create_new(&tracked).unwrap();
+        file.write_all(&replacement).unwrap();
+        file.set_modified(original.modified().unwrap()).unwrap();
+        drop(file);
+        drop(attempt);
+        assert_eq!(std::fs::read(&tracked).unwrap(), replacement);
+    }
+
+    #[test]
+    fn failed_frame_attempt_preserves_an_in_place_edit() {
+        let directory = tempfile::tempdir().unwrap();
+        let tracked = directory.path().join("tracked.png");
+        let attempt = publish_test_image(&tracked);
+        std::fs::write(&tracked, b"edited").unwrap();
+        assert!(attempt.verify().is_err());
+        drop(attempt);
+        assert_eq!(std::fs::read(&tracked).unwrap(), b"edited");
+    }
+
+    #[test]
+    fn frame_batch_rejects_a_replaced_directory_across_attempts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let selected = tmp.path().join("images");
+        let mut destination = ExportDirectory::new(&selected).unwrap();
+        assert!(!selected.exists());
+        let parent = destination.prepare().unwrap();
+        let tracked = parent.checked().unwrap().join("first.png");
+        let attempt = publish_test_image(&tracked);
+        let moved = tmp.path().join("moved");
+        std::fs::rename(&selected, &moved).unwrap();
+        std::fs::create_dir(&selected).unwrap();
+        // Even the same inode can now belong to an unrelated folder.
+        std::fs::hard_link(moved.join("first.png"), &tracked).unwrap();
+        assert!(parent.checked().is_err());
+        assert!(attempt.verify().is_err());
+        assert!(destination.prepare().is_err());
+        drop(attempt);
+        assert!(tracked.is_file());
+        assert!(moved.join("first.png").is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn frame_batch_honors_a_selected_link_until_it_is_redirected() {
+        let tmp = tempfile::tempdir().unwrap();
+        let selected = tmp.path().join("selected");
+        let images = tmp.path().join("images");
+        std::fs::create_dir(&images).unwrap();
+        std::os::unix::fs::symlink(&images, &selected).unwrap();
+        let mut destination = ExportDirectory::new(&selected).unwrap();
+        let parent = destination.prepare().unwrap();
+        assert_eq!(parent.checked().unwrap(), selected);
+        let attempt = publish_test_image(&selected.join("first.png"));
+        attempt.verify().unwrap();
+        std::fs::remove_file(&selected).unwrap();
+        std::os::unix::fs::symlink(tmp.path(), &selected).unwrap();
+        assert!(parent.checked().is_err());
+        assert!(attempt.verify().is_err());
+        drop(attempt);
+        assert!(images.join("first.png").is_file());
     }
 
     #[test]
     fn successful_frame_attempt_commits_tracked_outputs() {
         let directory = tempfile::tempdir().expect("temp directory");
         let tracked = directory.path().join("tracked.png");
-        std::fs::write(&tracked, b"complete").expect("tracked output");
-
-        {
-            let mut outputs = CreatedOutputs::default();
-            outputs.track(tracked.clone(), ImageIdentity::read(&tracked).unwrap());
-            outputs.commit();
-        }
-
-        assert_eq!(
-            std::fs::read(tracked).expect("committed output"),
-            b"complete"
-        );
+        let attempt = publish_test_image(&tracked);
+        let original = std::fs::read(&tracked).unwrap();
+        attempt.prepare().unwrap().commit();
+        assert_eq!(std::fs::read(tracked).unwrap(), original);
     }
 
     #[test]
@@ -4162,13 +4151,17 @@ mod tests {
         let output = directory.path().join("frame.png");
         let panorama = PanoramaFrame::new(2, 1, vec![255, 0, 0, 0, 255, 0]).expect("panorama");
 
+        let parent = OutputDirectory::open_selected(directory.path()).unwrap();
+        let mut attempt = Rollback::for_directory(&parent);
         write_image_atomically(
             &output,
             &panorama,
             &ImageExportOptions::default(),
             &test_context(),
+            &mut attempt,
         )
         .expect("image output");
+        attempt.prepare().unwrap().commit();
 
         assert!(output.is_file());
         assert!(!temporary_output_path(&output).exists());
@@ -4181,8 +4174,9 @@ mod tests {
         let directory = tempfile::tempdir().expect("temp directory");
         let output = directory.path().join("panorama.mp4");
         let staging = temporary_output_path(&output);
-        std::fs::write(&staging, b"encoded video").expect("staged video");
-        let guard = TempPath::try_from_path(staging.clone()).expect("temporary ownership");
+        let (guard, mut file) = create_output(&output).unwrap();
+        file.write_all(b"encoded video").unwrap();
+        drop(file);
         std::fs::write(&output, b"another export").expect("competing output");
         assert!(matches!(
             publish_output(guard, &output),
@@ -4207,9 +4201,11 @@ mod tests {
                 let directory = directory.path();
                 scope.spawn(move || {
                     let staging = tempfile::NamedTempFile::new_in(directory).expect("staged file");
-                    std::fs::write(staging.path(), bytes).expect("complete image");
+                    let (guard, mut file) = StagedFile::from_tempfile(staging).unwrap();
+                    file.write_all(bytes).expect("complete image");
+                    drop(file);
                     barrier.wait();
-                    publish_output(staging.into_temp_path(), output).map(|()| bytes)
+                    publish_output(guard, output).map(|()| bytes)
                 })
             });
             let mut winners = jobs
@@ -4414,7 +4410,10 @@ mod tests {
         std::fs::rename(&staging, &moved).unwrap();
         std::os::unix::fs::symlink(&moved, &staging).unwrap();
 
-        assert!(guard.publish(&output).is_err());
+        assert!(matches!(
+            publish_output(guard, &output),
+            Err(Error::Media(_))
+        ));
         assert!(!output.exists());
         assert_eq!(std::fs::read_link(&staging).unwrap(), moved);
         assert_eq!(std::fs::read(moved).unwrap(), b"original");

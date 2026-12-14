@@ -4,6 +4,7 @@
 //! Video decoding is explicit and produces RGB24 preview/extraction frames in
 //! memory. No intermediate media files, camera profiles, or calibration are used.
 
+use crate::staging::FileKey;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -721,38 +722,14 @@ pub(crate) struct SourceIdentity {
     modified: Option<std::time::SystemTime>,
 }
 
-// A growing artifact changes length and modification time. Its OS identity
-// and creation time (where available) stay fixed across writes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct FileKey(u64, Option<std::time::SystemTime>);
-
-impl FileKey {
-    pub(crate) fn read(file: &File, path: &Path) -> Result<Self> {
-        let metadata = file
-            .metadata()
-            .map_err(|error| crate::error::io_error(path, error))?;
-        Self::with_metadata(file, path, &metadata)
-    }
-
-    fn with_metadata(file: &File, path: &Path, metadata: &std::fs::Metadata) -> Result<Self> {
-        use std::hash::{DefaultHasher, Hash, Hasher};
-        let handle = file
-            .try_clone()
-            .and_then(same_file::Handle::from_file)
-            .map_err(|error| crate::error::io_error(path, error))?;
-        let mut key = DefaultHasher::new();
-        handle.hash(&mut key);
-        Ok(Self(key.finish(), metadata.created().ok()))
-    }
-}
-
 impl SourceIdentity {
     pub(crate) fn read(file: &File, path: &Path) -> Result<Self> {
         let metadata = file
             .metadata()
             .map_err(|error| crate::error::io_error(path, error))?;
         Ok(Self {
-            key: FileKey::with_metadata(file, path, &metadata)?,
+            key: FileKey::with_metadata(file, &metadata)
+                .map_err(|error| crate::error::io_error(path, error))?,
             length: metadata.len(),
             modified: metadata.modified().ok(),
         })

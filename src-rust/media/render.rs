@@ -322,6 +322,7 @@ impl RecordingFrameRenderer {
             cancel: Arc::new(AtomicBool::new(false)),
             events,
             warnings: Default::default(),
+            video: Default::default(),
         };
         let requested = config.backend;
         Self::for_attempt(sequence, config, requested, None, &context)

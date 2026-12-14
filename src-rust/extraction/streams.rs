@@ -3,13 +3,15 @@
 use std::ffi::CStr;
 use std::fs::File;
 use std::io::{BufWriter, Write};
-use std::path::{Path, PathBuf};
+#[cfg(test)]
+use std::path::Path;
+use std::path::PathBuf;
 
 use ffmpeg::codec::packet::Ref;
 use ffmpeg_next as ffmpeg;
 use serde_json::{json, Value};
 
-use super::{ComponentExtraction, InputArtifacts, ProgressTracker, StagingDirectory};
+use super::{Artifacts, ComponentExtraction, ProgressTracker};
 use crate::{Error, Result};
 
 mod sequence;
@@ -30,7 +32,7 @@ pub(super) fn extract_streams(input: &Path, output_dir: &Path) -> Result<Compone
     let mut progress = ProgressTracker::new(&cancelled, &mut callback, 1, 0);
     extract_streams_controlled(
         File::open(input).map_err(|error| crate::error::io_error(input, error))?,
-        &mut InputArtifacts::fixture(output_dir),
+        &mut Artifacts::fixture(output_dir),
         &mut progress,
         None,
     )
@@ -38,7 +40,7 @@ pub(super) fn extract_streams(input: &Path, output_dir: &Path) -> Result<Compone
 
 pub(super) fn extract_streams_controlled(
     file: File,
-    output_dir: &mut InputArtifacts,
+    output_dir: &mut Artifacts,
     progress: &mut ProgressTracker<'_>,
     mut sequence: Option<SequenceInput<'_>>,
 ) -> Result<ComponentExtraction> {
@@ -176,7 +178,7 @@ impl StreamOutput {
     fn new(
         source: &ffmpeg::format::context::Input,
         stream: &ffmpeg::Stream<'_>,
-        output_dir: &mut InputArtifacts,
+        output_dir: &mut Artifacts,
         metadata_budget: &mut usize,
         warnings: &mut Vec<String>,
         playable: bool,
@@ -223,7 +225,7 @@ impl StreamOutput {
                 "seek_preroll": parameters.seek_preroll,
             })
         };
-        extradata.finish()?;
+        let extradata = extradata.finish(output_dir)?;
         let stream_side_data = write_side_data(stream.side_data(), &mut side_data)?;
         // SAFETY: the stream remains alive, and the raw disposition preserves
         // bits that the wrapper's bitflags implementation would truncate.
@@ -237,20 +239,21 @@ impl StreamOutput {
             "frame_rate": rational(stream.rate()), "average_frame_rate": rational(stream.avg_frame_rate()),
             "disposition": disposition, "tags": metadata(stream.metadata(), metadata_budget)?,
             "packet_payload": payload.relative, "packet_index": packets.relative,
-            "side_data_payload": side_data.relative, "extradata": extradata.relative,
+            "side_data_payload": side_data.relative, "extradata": extradata,
             "side_data": stream_side_data,
         });
         let files = vec![
             payload.relative.clone(),
             packets.relative.clone(),
             side_data.relative.clone(),
-            extradata.relative,
+            extradata,
         ];
         let muxer = if playable {
             Muxer::try_new(
                 source,
                 stream,
-                MuxDestination::Input(output_dir),
+                output_dir,
+                false,
                 &format!("{directory}/media"),
                 warnings,
             )?
@@ -275,7 +278,7 @@ impl StreamOutput {
         &mut self,
         packet: &mut ffmpeg::Packet,
         sequence: u64,
-        output_dir: &mut InputArtifacts,
+        output_dir: &mut Artifacts,
         warnings: &mut Vec<String>,
     ) -> Result<()> {
         if packet.size() > MAX_PACKET_BYTES {
@@ -318,7 +321,7 @@ impl StreamOutput {
                     self.index
                 ));
                 if let Some(muxer) = self.muxer.take() {
-                    muxer.discard(MuxDestination::Input(output_dir))?;
+                    muxer.discard(output_dir)?;
                 }
             }
         }
@@ -327,12 +330,13 @@ impl StreamOutput {
 
     fn finish(
         mut self,
-        output_dir: &mut InputArtifacts,
+        output_dir: &mut Artifacts,
         warnings: &mut Vec<String>,
     ) -> Result<(Value, Vec<PathBuf>)> {
-        self.payload.finish()?;
-        self.packets.finish()?;
-        self.side_data.finish()?;
+        let packet_bytes = self.payload.offset;
+        self.payload.finish(output_dir)?;
+        self.packets.finish(output_dir)?;
+        self.side_data.finish(output_dir)?;
         if self.corrupt {
             warnings.push(format!(
                 "Stream {} contains packets marked corrupt; their original bytes are preserved.",
@@ -346,46 +350,26 @@ impl StreamOutput {
                 .and_then(|()| muxer.check_io())
             {
                 Ok(()) => {
+                    drop(muxer.context);
+                    output_dir.finish(&muxer.relative)?;
                     self.description["media_file"] = json!(muxer.relative);
                     self.files.push(muxer.relative.clone());
                 }
                 Err(error) => {
                     warnings.push(format!("Stream {} could not finish remuxing: {error}; original packets are preserved.", self.index));
-                    muxer.discard(MuxDestination::Input(output_dir))?;
+                    muxer.discard(output_dir)?;
                 }
             }
         }
         self.description["packet_count"] = json!(self.packet_count);
-        self.description["packet_bytes"] = json!(self.payload.offset);
+        self.description["packet_bytes"] = json!(packet_bytes);
         let mut info = OutputFile::new(
             output_dir,
             PathBuf::from(format!("streams/{:03}/metadata.json", self.index)),
         )?;
         info.json_line(&self.description)?;
-        info.finish()?;
-        self.files.push(info.relative);
+        self.files.push(info.finish(output_dir)?);
         Ok((self.description, self.files))
-    }
-}
-
-enum MuxDestination<'a> {
-    Input(&'a mut InputArtifacts),
-    Continuous(&'a mut StagingDirectory),
-}
-
-impl MuxDestination<'_> {
-    fn create(&mut self, relative: &Path) -> Result<File> {
-        match self {
-            Self::Input(directory) => directory.create(relative),
-            Self::Continuous(staging) => staging.create_file(&staging.path.join(relative)),
-        }
-    }
-
-    fn discard(&mut self, relative: &Path) -> Result<()> {
-        match self {
-            Self::Input(directory) => directory.discard(relative),
-            Self::Continuous(staging) => staging.discard_file(&staging.path.join(relative)),
-        }
     }
 }
 
@@ -399,7 +383,8 @@ impl Muxer {
     fn try_new(
         source: &ffmpeg::format::context::Input,
         stream: &ffmpeg::Stream<'_>,
-        mut destination: MuxDestination<'_>,
+        destination: &mut Artifacts,
+        preserve_timestamps: bool,
         relative_stem: &str,
         warnings: &mut Vec<String>,
     ) -> Result<Option<Self>> {
@@ -420,7 +405,6 @@ impl Muxer {
             _ => return Ok(None),
         };
         let mut failures = Vec::new();
-        let preserve_timestamps = matches!(destination, MuxDestination::Continuous(_));
         for &(format, extension) in candidates {
             let relative = PathBuf::from(format!("{relative_stem}.{extension}"));
             let file = destination.create(&relative)?;
@@ -554,7 +538,7 @@ impl Muxer {
         }
     }
 
-    fn discard(self, mut destination: MuxDestination<'_>) -> Result<()> {
+    fn discard(self, destination: &mut Artifacts) -> Result<()> {
         drop(self.context);
         destination.discard(&self.relative)
     }
@@ -568,7 +552,7 @@ struct OutputFile {
 }
 
 impl OutputFile {
-    fn new(output_dir: &mut InputArtifacts, relative: PathBuf) -> Result<Self> {
+    fn new(output_dir: &mut Artifacts, relative: PathBuf) -> Result<Self> {
         let absolute = output_dir.root.join(&relative);
         let writer = BufWriter::new(output_dir.create(&relative)?);
         Ok(Self {
@@ -597,10 +581,13 @@ impl OutputFile {
         self.append(b"\n")
     }
 
-    fn finish(&mut self) -> Result<()> {
+    fn finish(mut self, output_dir: &mut Artifacts) -> Result<PathBuf> {
         self.writer
             .flush()
-            .map_err(|error| crate::error::io_error(&self.absolute, error))
+            .map_err(|error| crate::error::io_error(&self.absolute, error))?;
+        drop(self.writer);
+        output_dir.finish(&self.relative)?;
+        Ok(self.relative)
     }
 }
 
@@ -756,7 +743,7 @@ mod tests {
     fn preserves_packet_bytes_timestamps_unknown_flags_and_side_data() {
         let directory = tempfile::tempdir().unwrap();
         let base = directory.path();
-        let mut artifacts = InputArtifacts::fixture(base);
+        let mut artifacts = Artifacts::fixture(base);
         let payload = OutputFile::new(&mut artifacts, "streams/000/packets.bin".into()).unwrap();
         let packets = OutputFile::new(&mut artifacts, "streams/000/packets.jsonl".into()).unwrap();
         let side_data =

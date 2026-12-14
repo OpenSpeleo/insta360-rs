@@ -1508,3 +1508,27 @@ fn repeated_preflight_and_competing_exports_publish_once_without_leaking_tempora
     assert!(!audio_packets(&output).is_empty());
     assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 3);
 }
+
+#[test]
+fn completed_video_handoff_never_reopens_a_replaced_destination() {
+    use std::io::Read;
+    let directory = tempfile::tempdir().unwrap();
+    let input = source(directory.path(), 0, 1, false);
+    let recording = RecordingSequence::single(InputSet::discover(input).unwrap()).unwrap();
+    let path = directory.path().join("movie.mp4");
+    let moved = directory.path().join("original.mp4");
+    let job = exporter(recording).export_video(&path, options(AudioPolicy::Drop));
+    while !job.is_finished() {
+        let _ = job.recv_event_timeout(Duration::from_millis(10));
+    }
+    fs::rename(&path, &moved).unwrap();
+    fs::write(&path, b"replacement").unwrap();
+    let (report, video) = job.wait_with_video().unwrap();
+    assert_eq!(report.frames_written, 10);
+    let mut bytes = vec![];
+    video.file().read_to_end(&mut bytes).unwrap();
+    assert_eq!(bytes, fs::read(&moved).unwrap());
+    assert!(video.verify().is_err());
+    assert!(insta360_rs::staging::verify_file(&moved, video.file()).is_ok());
+    assert_eq!(fs::read(&path).unwrap(), b"replacement");
+}

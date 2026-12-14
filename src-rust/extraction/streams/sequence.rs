@@ -14,7 +14,7 @@ pub(in crate::extraction) struct SequenceInput<'a> {
     pub input_index: usize,
     pub timeline_start: Duration,
     pub duration: Duration,
-    pub staging: &'a mut StagingDirectory,
+    pub staging: &'a mut Artifacts,
     pub camera_order: Option<bool>,
     pub expected_videos_per_file: usize,
 }
@@ -55,7 +55,7 @@ impl SequenceCopies {
 
     pub(in crate::extraction) fn finish(
         mut self,
-        staging: &mut StagingDirectory,
+        staging: &mut Artifacts,
     ) -> Result<ComponentExtraction> {
         let mut files = Vec::new();
         let mut descriptions = Vec::new();
@@ -88,7 +88,7 @@ impl SequenceCopies {
                     }
                     Err(error) => {
                         self.warnings.push(format!("Continuous stream {input_index}:{stream_index} could not finalize: {error}; original packets are preserved in the metadata archive."));
-                        muxer.discard(MuxDestination::Continuous(staging))?;
+                        muxer.discard(staging)?;
                     }
                 }
             }
@@ -165,7 +165,8 @@ impl SequenceInput<'_> {
                 let muxer = Muxer::try_new(
                     source,
                     &stream,
-                    MuxDestination::Continuous(self.staging),
+                    self.staging,
+                    true,
                     &stem,
                     &mut self.copies.warnings,
                 )?;
@@ -338,13 +339,13 @@ impl SequenceInput<'_> {
 
 fn disable(
     track: &mut TrackCopy,
-    staging: &mut StagingDirectory,
+    staging: &mut Artifacts,
     warnings: &mut Vec<String>,
     reason: &str,
 ) -> Result<()> {
     if let Some(muxer) = track.muxer.take() {
         warnings.push(format!("Continuous {} unavailable: {reason}; every original packet is preserved in the metadata archive.", muxer.relative.display()));
-        muxer.discard(MuxDestination::Continuous(staging))?;
+        muxer.discard(staging)?;
     }
     Ok(())
 }

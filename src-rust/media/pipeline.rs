@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use super::{ExportDirectory, VideoDestination};
 use std::time::Instant;
 
 use crate::{
@@ -11,7 +11,7 @@ use super::{ExportContext, ExportEvent, ExportPhase, ExportProgress};
 pub(super) fn export_frames(
     inputs: InputSet,
     config: StitchConfig,
-    output_dir: PathBuf,
+    output_dir: ExportDirectory,
     selection: FrameSelection,
     options: ImageExportOptions,
     context: ExportContext,
@@ -34,7 +34,7 @@ pub(super) fn export_frames(
 pub(super) fn export_video(
     inputs: RecordingSequence,
     config: StitchConfig,
-    output: PathBuf,
+    output: VideoDestination,
     options: VideoExportOptions,
     context: ExportContext,
 ) -> Result<ExportResult> {

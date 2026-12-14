@@ -829,6 +829,38 @@ fn extraction_refuses_displaced_input_artifacts_on_completion_and_cancellation()
 }
 
 #[test]
+fn extraction_refuses_in_place_edits_of_completed_input_artifacts() {
+    for sequence in [false, true] {
+        for cancel in [false, true] {
+            check_input_tree_change(sequence, cancel, |input, _| {
+                let path = input.join("extra-info/tail.bin");
+                assert!(path.metadata().unwrap().len() > 8);
+                fs::write(&path, b"preserve").unwrap();
+                path
+            });
+        }
+    }
+}
+
+#[test]
+fn extraction_refuses_in_place_edits_of_completed_packet_payloads() {
+    for sequence in [false, true] {
+        for cancel in [false, true] {
+            check_staged_tree_change(sequence, cancel, ExtractionPhase::Finalizing, |stage, _| {
+                let path = stage.join(if sequence {
+                    "metadata/streams/payload.bin"
+                } else {
+                    "input-00/streams/000/packets.bin"
+                });
+                assert!(path.metadata().unwrap().len() > 8);
+                fs::write(&path, b"preserve").unwrap();
+                path
+            });
+        }
+    }
+}
+
+#[test]
 fn extraction_refuses_unexpected_files_in_input_directories() {
     for sequence in [false, true] {
         check_input_tree_change(sequence, false, |input, _| {
@@ -886,6 +918,18 @@ fn extraction_never_writes_streams_through_an_inserted_directory_link() {
 }
 
 fn check_input_tree_change(sequence: bool, cancel: bool, change: impl Fn(&Path, &Path) -> PathBuf) {
+    check_staged_tree_change(sequence, cancel, ExtractionPhase::Streams, |stage, temp| {
+        let name = if sequence { ".input" } else { "input-00" };
+        change(&stage.join(name), temp)
+    });
+}
+
+fn check_staged_tree_change(
+    sequence: bool,
+    cancel: bool,
+    phase: ExtractionPhase,
+    change: impl Fn(&Path, &Path) -> PathBuf,
+) {
     let temp = tempdir().unwrap();
     let source = temp.path().join("recording.insv");
     if fixture(&source).is_none() {
@@ -896,14 +940,13 @@ fn check_input_tree_change(sequence: bool, cancel: bool, change: impl Fn(&Path, 
     let cancelled = AtomicBool::new(false);
     let mut replacement = None;
     let callback = |progress: insta360_rs::extraction::ExtractionProgress| {
-        if progress.phase == ExtractionPhase::Streams && replacement.is_none() {
-            let name = if sequence { ".input" } else { "input-00" };
-            let input = fs::read_dir(temp.path())
+        if progress.phase == phase && replacement.is_none() {
+            let stage = fs::read_dir(temp.path())
                 .unwrap()
-                .map(|entry| entry.unwrap().path().join(name))
+                .map(|entry| entry.unwrap().path())
                 .find(|path| path.is_dir())
                 .unwrap();
-            replacement = Some(change(&input, temp.path()));
+            replacement = Some(change(&stage, temp.path()));
             cancelled.store(cancel, Ordering::Relaxed);
         }
     };

@@ -274,36 +274,42 @@ The regression in `tests/extraction.rs` swaps the path during the container pass
 and restores it before packet extraction. The raw bytes and decoded rows must
 come from the same original throughout.
 
-The job retains handles for the staging root, active input directories,
-continuous copies, manifest, category directories and their recording-wide
-payload, index and timeline files. The number of handles for recording-wide
-outputs depends on the stream count and stays constant across chapters. The job
-checks identities before finalizing metadata, publishing or recursively removing
-the staging tree. At publication and cleanup it also lists the root and
-recording-wide metadata directories. An unexpected entry there prevents the move
-or deletion, even on cancellation before the job first tries to use that name.
-Each input has its own inventory. `InputArtifacts` creates each directory
-exclusively and retains its handle. For individual files it stores a fingerprint
-of the operating system's file identifier and creation time when available. This
-avoids holding an open descriptor for every box or telemetry record. Bundling
-and telemetry check the opened file before reading it. The SDK also checks the
-directory contents before the stream pass, publication and removal. The extra
-metadata lookups scale with the artifact count. Sequence extraction releases
-each inventory after bundling its input. If a progress callback unwinds during
-extraction, the incomplete inventory cannot authorize cleanup.
+The target must remain absent or remain the same empty directory that the caller
+supplied. The job pins the enclosing directory as well as the staging root and
+per-input directories. Moving an intact tree into a substituted parent
+invalidates it. On Unix, a single rename replaces a verified empty target,
+preserving that directory if the rename fails. On Windows, removing an existing
+empty target and renaming the staging tree remain separate steps. A failed
+rename there can leave the destination absent.
 
-These checks cannot detect in-place changes to a tracked output or distinguish a
-reused file identifier with the same creation time. New metadata files require
-vacant names. Regression tests substitute a different source with matching
-attributes, place a hard link at a metadata filename and redirect a category
-directory during finalization. If a path has been replaced, the job leaves the
-uncertain tree in place. Tests replace both the staging root and an input
-directory during extraction. They also replace a temporary tail, introduce an
-unrelated file and redirect the stream directory between extraction phases. The
-identity check and filesystem operation are separate, so a concurrent rename
-between them remains possible. Sequential processing releases each temporary
-input handle as its artifacts are bundled. `ExtractionReport` contains absolute
-output paths, input/stream/ record counts, generated files, and warnings.
+One `Artifacts` inventory implementation handles recording-wide outputs and
+per-input work using the
+[SDK ownership primitives](architecture.md#output-ownership). The job registers
+each input before an interruptible callback. Bounded writers keep open handles.
+Numerous box and telemetry files use compact identities. After writers finish,
+receipts also record size and modification time. Publication requires every
+registered writer to have finished.
+
+The stream transition, bundling, metadata completion, publication and cleanup
+check the relevant entries. An unregistered or displaced entry prevents a tree
+move or cleanup. Sequence extraction releases each input after bundling. Removal
+visits registered files and then empty directories in child-first order. An
+unrelated file added after inventory validation cannot be swept up by a
+recursive delete. Verification work scales with the number of artifacts.
+
+Receipts cannot identify writes made while a writer is active or changes that
+preserve all recorded attributes. A filesystem operation can also race the
+preceding check. New metadata files require vacant names. Regression tests
+substitute a different source with matching attributes, place a hard link at a
+metadata filename and redirect a category directory during finalization. If a
+path has been replaced, the job leaves the uncertain tree in place. Tests
+replace both the staging root and an input directory during extraction. They
+also replace a temporary tail, introduce an unrelated file and redirect the
+stream directory between extraction phases. The identity check and filesystem
+operation are separate, so a concurrent rename between them remains possible.
+Sequential processing releases each temporary input handle as its artifacts are
+bundled. `ExtractionReport` contains absolute output paths, input/stream/ record
+counts, generated files, and warnings.
 
 ## Single-input output structure
 

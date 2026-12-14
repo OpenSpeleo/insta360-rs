@@ -271,12 +271,16 @@ fn select_depth(
 pub(super) fn export_video(
     sequence: RecordingSequence,
     config: StitchConfig,
-    output: PathBuf,
+    output: VideoDestination,
     options: VideoExportOptions,
     context: ExportContext,
     started: Instant,
 ) -> Result<ExportResult> {
     let requested = config.backend;
+    let VideoDestination {
+        path: output,
+        mut directory,
+    } = output;
     run_with_backend_fallback(
         requested,
         &context,
@@ -285,7 +289,15 @@ pub(super) fn export_video(
             let mut config = config.clone();
             config.backend = selected;
             export_attempt(
-                &sequence, &config, &output, &options, &context, started, reported, fallback,
+                &sequence,
+                &config,
+                &output,
+                &mut directory,
+                &options,
+                &context,
+                started,
+                reported,
+                fallback,
             )
         },
     )
@@ -296,6 +308,7 @@ fn export_attempt(
     sequence: &RecordingSequence,
     config: &StitchConfig,
     output: &Path,
+    directory: &mut ExportDirectory,
     options: &VideoExportOptions,
     context: &ExportContext,
     started: Instant,
@@ -457,6 +470,7 @@ fn export_attempt(
                 }
                 let opened = HevcWriter::new_with_audio(
                     output,
+                    directory,
                     panorama.width(),
                     panorama.height(),
                     report.frame_rate,

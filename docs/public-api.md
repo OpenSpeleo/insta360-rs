@@ -445,8 +445,29 @@ make it a valid completion check. `ExportJob::wait()` succeeding and returning
 the final requested path is the completion contract. The writer flushes the
 encoder, writes the trailer, closes the muxer, and atomically publishes the file
 without replacing an existing destination, including one created while the job
-runs. Failure and cancellation remove the temporary artifact. Image publication
-uses the same no-overwrite operation.
+runs. Failure and cancellation remove the temporary artifact only while its
+identity and parent remain valid. Image publication uses the same no-overwrite
+operation.
+
+Image and video exports pin the nearest existing output directory when
+submitted. The SDK creates missing descendants exclusively after preparation. To
+include application preflight in this interval, select the movie with
+`media::VideoDestination::new` and pass it to `Exporter::export_video_to`. The
+standard `export_video` entry point makes the selection at submission.
+
+`ExportJob::wait_with_video()` returns the report and a `PublishedVideo`. Its
+`file()` method borrows a read-only cursor opened before publication, positioned
+at the start of the encoded MP4. Replacing the name while the caller collects
+the result cannot redirect that cursor. Call `verify()` before and after
+consuming the movie to detect a changed parent, file identity, length or
+modification time. Use `wait()` for frame jobs and whenever the report alone is
+sufficient.
+
+The Rust-only [output ownership API](architecture.md#output-ownership) supports
+downstream applications that publish derived files. Use `Rollback::prepare`
+before registering a group and call `VerifiedOutputs::commit` only after
+registration succeeds. The existing CLI and Python export calls retain their
+result formats.
 
 Both stitched exports and original stream readers propagate demuxer and file
 read errors. Decoded previews and stitched exports reject frames that FFmpeg

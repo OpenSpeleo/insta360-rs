@@ -27,7 +27,7 @@ mod recording_corpus;
 pub mod seam_ai;
 pub mod sequence;
 #[cfg(feature = "media")]
-mod staging;
+pub mod staging;
 pub mod stitch;
 #[cfg(feature = "media")]
 pub mod stream;
