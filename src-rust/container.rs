@@ -2477,7 +2477,8 @@ pub fn decode_metadata_record(data: &[u8]) -> Result<InsvMetadata> {
 pub(crate) fn parse_metadata(data: &[u8]) -> Result<InsvMetadata> {
     let fields = protobuf_fields(data)?;
     let mut metadata = InsvMetadata {
-        gamma_mode: parse_gamma_mode(&fields),
+        firmware: parse_unique_text(&fields, 3).filter(|value| !value.is_empty()),
+        gamma_mode: parse_unique_text(&fields, 22),
         ..InsvMetadata::default()
     };
     parse_recorded_color_mode(&fields, &mut metadata);
@@ -2504,10 +2505,7 @@ pub(crate) fn parse_metadata(data: &[u8]) -> Result<InsvMetadata> {
                 metadata.camera_name = utf8_value(value);
                 metadata.camera_name.is_some()
             }
-            (3, ProtobufValue::Bytes(value)) => {
-                metadata.firmware = utf8_value(value);
-                metadata.firmware.is_some()
-            }
+            (3, ProtobufValue::Bytes(_)) => metadata.firmware.is_some(),
             (5, ProtobufValue::Bytes(value)) => push_offset(&mut metadata, 1, false, value),
             (17, ProtobufValue::Bytes(value)) => push_offset(&mut metadata, 1, true, value),
             (20, ProtobufValue::Varint(value)) => {
@@ -2583,24 +2581,12 @@ pub(crate) fn parse_metadata(data: &[u8]) -> Result<InsvMetadata> {
                 .is_ok(),
             (111, ProtobufValue::Bytes(value)) => push_offset(&mut metadata, 6, false, value),
             (112, ProtobufValue::Bytes(value)) => push_offset(&mut metadata, 6, true, value),
-            (127, ProtobufValue::Varint(value)) => {
-                let value = protobuf_i32(*value);
-                if value >= 0 {
-                    metadata.file_duration_tailor_time_ms = Some(value);
-                    true
-                } else {
-                    false
-                }
-            }
-            (128, ProtobufValue::Varint(value)) => {
-                let value = protobuf_i32(*value);
-                if value >= 0 {
-                    metadata.blend_angle = Some(value);
-                    true
-                } else {
-                    false
-                }
-            }
+            (127, ProtobufValue::Varint(value)) => i32::try_from(*value)
+                .map(|value| metadata.file_duration_tailor_time_ms = Some(value))
+                .is_ok(),
+            (128, ProtobufValue::Varint(value)) => i32::try_from(*value)
+                .map(|value| metadata.blend_angle = Some(value))
+                .is_ok(),
             (129, ProtobufValue::Varint(value)) => u32::try_from(*value)
                 .map(|value| metadata.file_category = Some(FileCategory::from_raw(value)))
                 .is_ok(),
@@ -2744,19 +2730,21 @@ fn parse_sequence_metadata(
     Ok((group, split))
 }
 
-fn parse_gamma_mode(fields: &[ProtobufField<'_>]) -> Option<String> {
-    let mut gamma = None;
-    for field in fields.iter().filter(|field| field.number == 22) {
+// Firmware gates native sensor modes. Conflicts invalidate that declaration
+// without hiding independent optical or timing information.
+fn parse_unique_text(fields: &[ProtobufField<'_>], tag: u32) -> Option<String> {
+    let mut text = None;
+    for field in fields.iter().filter(|field| field.number == tag) {
         let ProtobufValue::Bytes(bytes) = field.value else {
             return None;
         };
         let value = std::str::from_utf8(bytes).ok()?;
-        if gamma.is_some_and(|previous| previous != value) {
+        if text.is_some_and(|previous| previous != value) {
             return None;
         }
-        gamma = Some(value);
+        text = Some(value);
     }
-    gamma.map(str::to_owned)
+    text.map(str::to_owned)
 }
 
 fn parse_recorded_color_mode(fields: &[ProtobufField<'_>], metadata: &mut InsvMetadata) {
@@ -2814,57 +2802,40 @@ fn finite_nonnegative_f64(value: u64) -> Option<f64> {
     (value.is_finite() && value >= 0.0).then_some(value)
 }
 
-fn protobuf_i32(value: u64) -> i32 {
-    value as u32 as i32
+// Both sensor submessages start with singular varints. A wrong wire type
+// or competing value invalidates the declared message, even if another copy
+// looks usable. The caller retains the original bytes in unknown_fields.
+fn sensor_varints<const N: usize>(fields: &[ProtobufField<'_>]) -> Option<[Option<u64>; N]> {
+    let mut values = [None; N];
+    for field in fields {
+        let Some(slot) = values.get_mut(field.number as usize - 1) else {
+            continue;
+        };
+        let ProtobufValue::Varint(value) = field.value else {
+            return None;
+        };
+        if slot.replace(value).is_some_and(|old| old != value) {
+            return None;
+        }
+    }
+    Some(values)
 }
 
 fn parse_crop_window(data: &[u8]) -> Option<CropWindow> {
     let fields = protobuf_fields(data).ok()?;
-    let mut source_width = None;
-    let mut source_height = None;
-    let mut destination_width = None;
-    let mut destination_height = None;
-    let mut x_offset = 0;
-    let mut y_offset = 0;
-    let mut unknown_fields = Vec::new();
-
-    for field in &fields {
-        let handled = match (field.number, &field.value) {
-            (1, ProtobufValue::Varint(value)) => u32::try_from(*value)
-                .map(|value| source_width = Some(value))
-                .is_ok(),
-            (2, ProtobufValue::Varint(value)) => u32::try_from(*value)
-                .map(|value| source_height = Some(value))
-                .is_ok(),
-            (3, ProtobufValue::Varint(value)) => u32::try_from(*value)
-                .map(|value| destination_width = Some(value))
-                .is_ok(),
-            (4, ProtobufValue::Varint(value)) => u32::try_from(*value)
-                .map(|value| destination_height = Some(value))
-                .is_ok(),
-            (5, ProtobufValue::Varint(value)) => {
-                x_offset = protobuf_i32(*value);
-                true
-            }
-            (6, ProtobufValue::Varint(value)) => {
-                y_offset = protobuf_i32(*value);
-                true
-            }
-            _ => false,
-        };
-        if !handled {
-            unknown_fields.push(retain_unknown_field(field));
-        }
-    }
-
+    let [width, height, dst_width, dst_height, x, y] = sensor_varints(&fields)?;
     let crop = CropWindow {
-        source_width: source_width?,
-        source_height: source_height?,
-        destination_width: destination_width?,
-        destination_height: destination_height?,
-        x_offset,
-        y_offset,
-        unknown_fields,
+        source_width: u32::try_from(width?).ok()?,
+        source_height: u32::try_from(height?).ok()?,
+        destination_width: u32::try_from(dst_width?).ok()?,
+        destination_height: u32::try_from(dst_height?).ok()?,
+        x_offset: capture::signed32(x.unwrap_or_default())?,
+        y_offset: capture::signed32(y.unwrap_or_default())?,
+        unknown_fields: fields
+            .iter()
+            .filter(|field| field.number > 6)
+            .map(retain_unknown_field)
+            .collect(),
     };
     (crop.source_width > 0
         && crop.source_height > 0
@@ -3021,25 +2992,13 @@ fn retain_unknown_field(field: &ProtobufField<'_>) -> UnknownMetadataField {
 }
 
 fn parse_imu_range(data: &[u8]) -> Option<ImuRange> {
-    let fields = protobuf_fields(data).ok()?;
-    let mut accelerometer_g = None;
-    let mut gyroscope_degrees_per_second = None;
-    for field in fields {
-        match (field.number, field.value) {
-            (1, ProtobufValue::Varint(value)) => accelerometer_g = Some(value as f64),
-            (2, ProtobufValue::Varint(value)) => gyroscope_degrees_per_second = Some(value as f64),
-            _ => {}
-        }
-    }
-    let range = ImuRange {
-        accelerometer_g: accelerometer_g?,
-        gyroscope_degrees_per_second: gyroscope_degrees_per_second?,
-    };
-    (range.accelerometer_g.is_finite()
-        && range.accelerometer_g > 0.0
-        && range.gyroscope_degrees_per_second.is_finite()
-        && range.gyroscope_degrees_per_second > 0.0)
-        .then_some(range)
+    let [accel, gyro] = sensor_varints(&protobuf_fields(data).ok()?)?;
+    let accel = u32::try_from(accel?).ok()?;
+    let gyro = u32::try_from(gyro?).ok()?;
+    (accel != 0 && gyro != 0).then_some(ImuRange {
+        accelerometer_g: f64::from(accel),
+        gyroscope_degrees_per_second: f64::from(gyro),
+    })
 }
 
 fn read_varint(data: &[u8], cursor: &mut usize) -> Result<u64> {

@@ -937,6 +937,101 @@ fn conflicting_metadata_records_never_select_a_clock_or_projection_by_position()
 }
 
 #[test]
+fn sensor_metadata_rejects_invalid_imu_scaling_without_defaulting_the_record() {
+    use insta360_rs::motion::{decode_motion_record, profile::CameraMotionProfile};
+    let mut source = Vec::new();
+    protobuf_bytes(&mut source, 2, b"Insta360 X5");
+    protobuf_varint(&mut source, 62, 1);
+    let parse = |range: &[u8]| {
+        let mut wire = source.clone();
+        protobuf_bytes(&mut wire, 65, range);
+        parse_fixture_metadata(wire)
+    };
+    let mut valid = Vec::new();
+    protobuf_varint(&mut valid, 1, 32);
+    protobuf_varint(&mut valid, 2, 2000);
+    let mut repeated = valid.clone();
+    protobuf_varint(&mut repeated, 2, 2000);
+    assert_eq!(parse(&repeated).imu_range, parse(&valid).imu_range);
+    assert!(CameraMotionProfile::from_metadata(&parse(&valid)).is_ok());
+    let sample = [0u8; 20];
+    assert!(decode_motion_record(&sample, &parse_fixture_metadata(source.clone())).is_ok());
+
+    let mut conflict = valid.clone();
+    protobuf_varint(&mut conflict, 1, 16);
+    let mut oversized = Vec::new();
+    protobuf_varint(&mut oversized, 1, 32);
+    protobuf_varint(&mut oversized, 2, 1 << 32);
+    let mut wrong_wire = valid.clone();
+    protobuf_bytes(&mut wrong_wire, 2, &[0]);
+    for bytes in [oversized, conflict, wrong_wire, Vec::new()] {
+        let metadata = parse(&bytes);
+        assert_eq!(metadata.imu_range, None);
+        assert!(metadata
+            .unknown_fields
+            .iter()
+            .any(|field| field.number == 65
+                && field.value == UnknownMetadataValue::LengthDelimited(bytes.clone())));
+        assert!(CameraMotionProfile::from_metadata(&metadata).is_err());
+        assert!(decode_motion_record(&sample, &metadata).is_err());
+    }
+}
+
+#[test]
+fn sensor_metadata_rejects_invalid_crop_geometry_without_truncating_offsets() {
+    let mut base = Vec::new();
+    for (index, dimension) in [7744, 7744, 7680, 7680].into_iter().enumerate() {
+        protobuf_varint(&mut base, index as u64 + 1, dimension);
+    }
+    let parse = |crop: &[u8]| {
+        let mut wire = Vec::new();
+        protobuf_bytes(&mut wire, 27, crop);
+        parse_fixture_metadata(wire)
+    };
+    for offset in [u64::MAX, u64::from(u32::MAX)] {
+        let mut valid = base.clone();
+        protobuf_varint(&mut valid, 5, offset);
+        protobuf_varint(&mut valid, 5, offset);
+        assert_eq!(parse(&valid).crop_window.unwrap().x_offset, -1);
+    }
+    for (field, value) in [(5, 1 << 32), (6, 1 << 32), (1, 8000)] {
+        let mut crop = base.clone();
+        protobuf_varint(&mut crop, field, value);
+        let metadata = parse(&crop);
+        assert_eq!(metadata.crop_window, None);
+        assert!(metadata
+            .unknown_fields
+            .iter()
+            .any(|field| field.number == 27
+                && field.value == UnknownMetadataValue::LengthDelimited(crop.clone())));
+    }
+}
+
+#[test]
+fn sensor_metadata_rejects_overflowed_duration_and_blend_angle() {
+    let mut wire = Vec::new();
+    protobuf_varint(&mut wire, 127, (1 << 32) + 25);
+    protobuf_varint(&mut wire, 128, (1 << 32) + 183);
+    let metadata = parse_fixture_metadata(wire);
+    assert_eq!(metadata.file_duration_tailor_time_ms, None);
+    assert_eq!(metadata.blend_angle, None);
+    assert_eq!(metadata.unknown_fields.len(), 2);
+}
+
+#[test]
+fn sensor_metadata_cannot_select_native_firmware_by_duplicate_order() {
+    for firmware in [["other", "v1.2.36"], ["v1.2.36", "other"], ["v1.2.36"; 2]] {
+        let mut wire = Vec::new();
+        for value in firmware {
+            protobuf_bytes(&mut wire, 3, value.as_bytes());
+        }
+        let metadata = parse_fixture_metadata(wire);
+        assert_eq!(metadata.firmware.is_none(), firmware[0] != firmware[1]);
+        assert!(!metadata.ambiguous_metadata);
+    }
+}
+
+#[test]
 fn conflicting_singular_layout_and_clock_fields_are_never_last_value_wins() {
     for tag in [24, 62, 64, 79, 80, 129, 130, 131, 132] {
         for values in [[1, 2], [2, 1], [1, 1]] {

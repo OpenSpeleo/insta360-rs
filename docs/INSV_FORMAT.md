@@ -693,6 +693,12 @@ depending on which record or declaration was encountered first. The index still
 exposes every original record for recovery. Repeated field-145 extensions and
 their children remain independent, even across a lens pair.
 
+Firmware field 3 must be consistent across declarations to qualify a
+firmware-specific mode. Conflicting values leave firmware unknown and preserve
+the original fields for inspection. Duration adjustment and blend angle (fields
+127 and 128) require nonnegative values that fit in a signed 32-bit integer.
+Oversized values remain available as unknown fields.
+
 `InsvMetadata::capture_details` decodes additional fields on demand. Repeated
 declarations retain their order, including unknown enum codes. The original wire
 fields remain available for inspection and archiving.
@@ -798,7 +804,14 @@ dimensions until their relationship has been validated.
 Field `65` contains two wire-0 `u32` fields: nested field `1` is the positive
 accelerometer full-scale range in g, and nested field `2` is the positive
 gyroscope full-scale range in degrees per second. These ranges scale packed raw
-samples; they do not change the sample stride.
+samples without changing the sample stride.
+
+The crop and range parsers check the declared integer widths before narrowing
+and require repeated values for a component to agree. A malformed message
+remains available in the original wire fields. Raw motion decoding can apply its
+standalone default scale only when field 65 is absent. A malformed field 65
+prevents using the raw samples. File-backed stabilization requires an explicit
+valid scale.
 
 ### Dimensions, frame rate, and grouping
 

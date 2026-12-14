@@ -132,19 +132,9 @@ impl CameraMotionProfile {
         require_source: bool,
     ) -> Result<ImuRange> {
         self.qualify_source_offsets(metadata, require_source)?;
-        if metadata
-            .unknown_fields
-            .iter()
-            .any(|field| field.number == 65)
-        {
-            return Err(Error::InvalidMedia(
-                "IMU range metadata is malformed or unsupported".into(),
-            ));
-        }
-        let range = metadata.imu_range.ok_or_else(|| {
+        let range = super::recorded_imu_range(metadata)?.ok_or_else(|| {
             Error::MissingCalibration("raw IMU full-scale ranges are missing".into())
         })?;
-        super::validate_imu_range(range)?;
         self.factory_calibration = parse_factory_calibration(metadata)?;
         Ok(range)
     }

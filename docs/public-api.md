@@ -151,10 +151,12 @@ the first exact native A/B pair at or after a recording time. It accepts
 worker, and reuses decoder resources. `next_pair` continues with exact source
 samples without seeking, drains B-frames and crosses chapters. `seek_pair`
 returns `None` after the last sample, distinguishing EOF from decode errors.
-Packed sources retain one decoder. Export may use the single-demux
-`paired::PairedReader`; interactive continuous playback can keep the same
-`PairedPreviewReader` used for seeking. See
-[recording sequences](recording-sequences.md).
+After an interrupted read, the next explicit seek repositions the decoder even
+when the request is for time zero and no picture has yet been returned. This
+keeps cancelled preroll from shifting a later request. Packed sources retain one
+decoder. Export may use the single-demux `paired::PairedReader`; interactive
+continuous playback can keep the same `PairedPreviewReader` used for seeking.
+See [recording sequences](recording-sequences.md).
 
 For interactive playback of separate lens tracks,
 `PairedPreviewReader::for_playback` can cross an invalid compressed picture.

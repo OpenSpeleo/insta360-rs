@@ -56,7 +56,14 @@ interval, checks the selected encoder policy, and checks copied audio
 compatibility. `VideoPreflight` contains the effective projection, duration,
 frame rate, chapter count, audio track count, eligible encoder names, and
 warnings. It does not create output files. Encoder candidates describe
-availability; opening a hardware encoder can still fail at export time.
+availability. Opening a hardware encoder can still fail at export time.
+
+A short trim can fit between two presentations. With stabilization off,
+preflight checks a trim contained within a chapter against the available native
+presentation tables when the trim starts inside that chapter. The check reuses
+the open reader and needs no image decode or motion history. For unsupported
+sample layouts, the export decoder determines whether a pair falls within the
+requested half-open interval.
 
 ## Video precision
 

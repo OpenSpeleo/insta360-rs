@@ -346,7 +346,10 @@ fn export_attempt(
         reader.enable_audio();
     }
     let mut writer: Option<HevcWriter> = None;
-    if options.start.is_some() || options.duration.is_some() {
+    // The export loop already checks decoded pairs against both endpoints.
+    if config.stabilization != Stabilization::Off
+        && (options.start.is_some() || options.duration.is_some())
+    {
         let start = options.start.unwrap_or_default();
         let end = start + report.duration;
         preparation.set_motion_selection(MotionSelection::Trim { start, end });

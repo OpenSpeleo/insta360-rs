@@ -406,6 +406,32 @@ fn motion_preflight_rejects_empty_ranges_but_allows_the_next_chapter() {
 }
 
 #[test]
+fn unstabilized_preflight_and_export_agree_on_empty_fractional_trims() {
+    let directory = tempfile::tempdir().unwrap();
+    let chapter =
+        |index, total| InputSet::discover(source(directory.path(), index, total, false)).unwrap();
+    let full = RecordingSequence::single(chapter(0, 1)).unwrap();
+    let split = RecordingSequence::new(vec![chapter(0, 2), chapter(1, 2)]).unwrap();
+    for source in [full, split] {
+        let export = exporter(source);
+        let path = directory.path().join("empty.mp4");
+        let mut trim = VideoExportOptions {
+            start: Some(Duration::from_millis(450)),
+            duration: Some(Duration::from_millis(50)),
+            ..options(AudioPolicy::Drop)
+        };
+        // At 10 fps, the next pair belongs to the excluded upper boundary.
+        let error = export.export_video(&path, trim.clone()).wait().unwrap_err();
+        assert!(error.to_string().contains("no decodable frames"), "{error}");
+        assert!(!path.exists());
+        let error = export.preflight_video(&trim).unwrap_err();
+        assert!(error.to_string().contains("no source frames"), "{error}");
+        trim.duration = Some(Duration::from_nanos(50_000_001));
+        export.preflight_video(&trim).unwrap();
+    }
+}
+
+#[test]
 fn exact_stills_replay_chapter_motion_on_late_backward_and_repeated_requests() {
     check_exact_replay(insta360_rs::UnderwaterColorMode::Off);
     #[cfg(feature = "underwater-ai")]

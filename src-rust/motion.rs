@@ -320,11 +320,10 @@ pub fn decode_motion_record(data: &[u8], metadata: &InsvMetadata) -> Result<Vec<
     // A positive firmware adjustment means the IMU measurement lags the video,
     // so move the measurement earlier on the media timeline.
     let adjustment_us = crate::timing::gyro_adjustment_micros(metadata)?.round() as i128;
-    let range = metadata.imu_range.unwrap_or(ImuRange {
+    let range = recorded_imu_range(metadata)?.unwrap_or(ImuRange {
         accelerometer_g: DEFAULT_ACCELEROMETER_RANGE_G,
         gyroscope_degrees_per_second: DEFAULT_GYROSCOPE_RANGE_DPS,
     });
-    validate_imu_range(range)?;
 
     let mut samples = Vec::with_capacity(count);
     for chunk in data.chunks_exact(sample_size) {
@@ -363,7 +362,22 @@ pub fn decode_motion_record(data: &[u8], metadata: &InsvMetadata) -> Result<Vec<
     Ok(samples)
 }
 
-fn validate_imu_range(range: ImuRange) -> Result<()> {
+// Standalone raw decoding allows a missing scale. Never substitute those
+// defaults when the file actually supplied a malformed declaration.
+fn recorded_imu_range(metadata: &InsvMetadata) -> Result<Option<ImuRange>> {
+    if metadata.is_raw_gyro == Some(true)
+        && metadata
+            .unknown_fields
+            .iter()
+            .any(|field| field.number == 65)
+    {
+        return Err(Error::InvalidMedia(
+            "IMU range metadata is malformed or unsupported".into(),
+        ));
+    }
+    let Some(range) = metadata.imu_range else {
+        return Ok(None);
+    };
     if !range.accelerometer_g.is_finite()
         || range.accelerometer_g <= 0.0
         || !range.gyroscope_degrees_per_second.is_finite()
@@ -373,7 +387,7 @@ fn validate_imu_range(range: ImuRange) -> Result<()> {
             "IMU full-scale ranges must be finite and positive".into(),
         ));
     }
-    Ok(())
+    Ok(Some(range))
 }
 
 fn decode_raw_axes(chunk: &[u8], range: ImuRange) -> ([f64; 3], [f64; 3]) {

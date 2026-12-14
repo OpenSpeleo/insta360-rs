@@ -515,6 +515,17 @@ impl FileStabilizer {
                         .into(),
                 ));
             }
+            // A trim starting inside a chapter can fall entirely between
+            // presentations. Check it on the existing reader when the native
+            // tables are available. Unstabilized export also accepts files
+            // outside the bounded timing parser, which the decoder resolves.
+            if matches!(range, MotionSelection::Trim { start, .. } if !start.is_zero()) {
+                if let Ok((tracks, _)) = reader.video_timing(false) {
+                    for track in &tracks {
+                        range.resolve(track)?;
+                    }
+                }
+            }
             return Ok(None);
         }
         // Validate the camera convention before reading large telemetry payloads.

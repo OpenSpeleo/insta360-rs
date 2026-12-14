@@ -205,7 +205,9 @@ impl PreparedRecording {
     }
 
     pub(super) fn set_motion_selection(&mut self, selection: MotionSelection) -> bool {
-        if self.config.stabilization == crate::Stabilization::Off || self.motion_range == selection
+        if self.motion_range == selection
+            || (self.config.stabilization == crate::Stabilization::Off
+                && !matches!(selection, MotionSelection::Trim { .. }))
         {
             return false;
         }

@@ -897,6 +897,7 @@ struct LensReader {
     origin_micros: i64,
     origin_pts: i64,
     last_pts: Option<i64>,
+    interrupted: bool,
     eof: bool,
 }
 
@@ -941,6 +942,7 @@ impl LensReader {
             origin_micros,
             origin_pts,
             last_pts: None,
+            interrupted: false,
             eof: false,
         })
     }
@@ -992,6 +994,9 @@ impl LensReader {
         after_pts: Option<i64>,
         cancel: &AtomicBool,
     ) -> Result<Option<LensFrame>> {
+        // A failed read may have sought or discarded preroll before the first
+        // decoded PTS. Only a completed read can justify a later seek shortcut.
+        let interrupted = std::mem::replace(&mut self.interrupted, true);
         if let Some(time) = time {
             let target = self
                 .origin_micros
@@ -1001,7 +1006,7 @@ impl LensReader {
                 let last = pts.rescale(self.time_base, (1, 1_000_000));
                 target > last && target <= last.saturating_add(100_000) && !self.eof
             });
-            if !continue_forward && (self.last_pts.is_some() || !time.is_zero()) {
+            if interrupted || (!continue_forward && (self.last_pts.is_some() || !time.is_zero())) {
                 self.seek(target)?;
             }
         }
@@ -1032,6 +1037,7 @@ impl LensReader {
                     {
                         continue;
                     }
+                    self.interrupted = false;
                     return Ok(Some(LensFrame {
                         frame,
                         time_base: self.time_base,
@@ -1361,6 +1367,36 @@ mod tests {
             start: Duration::ZERO,
             duration: Duration::from_secs(1),
         }])
+    }
+
+    #[test]
+    fn interrupted_seek_before_first_picture_cannot_move_the_next_zero_seek() {
+        let dir = tempfile::tempdir().unwrap();
+        let chapters = two_track_media(dir.path());
+        let active = AtomicBool::new(false);
+        let cancelled = AtomicBool::new(true);
+        let mut reader = LensReader::open(&chapters[0], 0, PreviewAcceleration::Software).unwrap();
+        // Interruption at the first decoder cancellation check, after the
+        // demuxer has repositioned but before receiving a single picture.
+        assert!(matches!(
+            reader.read_frame(Some(Duration::from_millis(800)), None, &cancelled),
+            Err(Error::Cancelled)
+        ));
+        let first = reader
+            .read_frame(Some(Duration::ZERO), None, &active)
+            .unwrap()
+            .unwrap();
+        assert_eq!(first.frame.pts(), Some(reader.origin_pts));
+        let next = reader.read_frame(None, None, &active).unwrap().unwrap();
+        assert_eq!(
+            relative_timestamp_micros(
+                next.frame.pts().unwrap(),
+                reader.origin_pts,
+                reader.time_base
+            )
+            .unwrap(),
+            33_333
+        );
     }
 
     #[test]
