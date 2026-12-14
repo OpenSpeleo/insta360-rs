@@ -46,11 +46,130 @@ pub(crate) struct TrailerLayout {
     pub(crate) payload_offset: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct TimingEdit {
     media_start: i64,
     empty_duration: u64,
     duration: Option<u64>,
     movie_timescale: u32,
+}
+
+/// Samples in presentation order. The supported edit is a constant shift,
+/// so it cancels out of every relative comparison, including fractional ticks.
+pub(crate) struct PresentationTrack {
+    pub(crate) micros: Vec<i64>,
+    #[cfg(feature = "media")]
+    ticks: Vec<i64>,
+    #[cfg(feature = "media")]
+    timescale: u32,
+    #[cfg(feature = "media")]
+    edit: TimingEdit,
+}
+
+#[cfg(feature = "media")]
+impl PresentationTrack {
+    #[cfg(test)]
+    pub(crate) fn from_ticks(ticks: Vec<i64>, timescale: u32) -> Self {
+        let micros = ticks
+            .iter()
+            .map(|&t| round_timing_ratio(i128::from(t) * 1_000_000, i128::from(timescale)) as i64)
+            .collect();
+        Self {
+            ticks,
+            timescale,
+            micros,
+            edit: TimingEdit {
+                media_start: 0,
+                empty_duration: 0,
+                duration: None,
+                movie_timescale: 1,
+            },
+        }
+    }
+
+    pub(crate) fn at_or_after(&self, time: std::time::Duration) -> usize {
+        self.ticks.partition_point(|&pts| {
+            compare_relative_time(pts, self.ticks[0], 1, self.timescale, time).is_lt()
+        })
+    }
+
+    pub(crate) fn through(&self, time: std::time::Duration) -> usize {
+        self.ticks.partition_point(|&pts| {
+            !compare_relative_time(pts, self.ticks[0], 1, self.timescale, time).is_gt()
+        })
+    }
+
+    /// An identity must land exactly on a recorded sample after the rate-one
+    /// edit. Reject an unrepresentable origin instead of rounding it twice.
+    pub(crate) fn index_of(&self, pts: i64, base: ffmpeg_next::Rational) -> Option<usize> {
+        if base.numerator() <= 0 || base.denominator() <= 0 {
+            return None;
+        }
+        let scale = i128::from(self.timescale);
+        let num = i128::from(pts) * i128::from(base.numerator()) * scale;
+        let den = i128::from(base.denominator());
+        let offset = i128::from(self.edit.empty_duration) * scale;
+        let movie = i128::from(self.edit.movie_timescale);
+        let delta = (num % den) * movie - (offset % movie) * den;
+        if delta % (den * movie) != 0 {
+            return None;
+        }
+        let tick =
+            num / den - offset / movie + delta / (den * movie) + i128::from(self.edit.media_start);
+        self.ticks.binary_search(&i64::try_from(tick).ok()?).ok()
+    }
+
+    pub(crate) fn relative_nanos(&self, index: usize) -> Option<u64> {
+        let delta = i128::from(*self.ticks.get(index)?) - i128::from(self.ticks[0]);
+        u64::try_from(delta * 1_000_000_000 / i128::from(self.timescale)).ok()
+    }
+
+    pub(crate) fn has_cadence(&self, numerator: u32, denominator: u32) -> bool {
+        self.ticks.len() > 1
+            && self.ticks.windows(2).all(|pair| {
+                (i128::from(pair[1]) - i128::from(pair[0])) * i128::from(numerator)
+                    == i128::from(self.timescale) * i128::from(denominator)
+            })
+    }
+
+    pub(crate) fn same_samples(&self, other: &Self) -> bool {
+        // Compare origins before relative intervals. Integer and fractional
+        // parts stay separate so long edit lists cannot overflow i128.
+        let origin = |track: &Self| {
+            let edit = track.edit;
+            let den = i128::from(track.timescale) * i128::from(edit.movie_timescale);
+            let num = (i128::from(track.ticks[0]) - i128::from(edit.media_start))
+                * i128::from(edit.movie_timescale)
+                + i128::from(edit.empty_duration) * i128::from(track.timescale);
+            (
+                num.div_euclid(den),
+                num.rem_euclid(den) as u128,
+                den as u128,
+            )
+        };
+        let (a, ar, ad) = origin(self);
+        let (b, br, bd) = origin(other);
+        a == b
+            && ar * bd == br * ad
+            && self.ticks.len() == other.ticks.len()
+            && self.ticks.iter().zip(&other.ticks).all(|(&a, &b)| {
+                (i128::from(a) - i128::from(self.ticks[0])) * i128::from(other.timescale)
+                    == (i128::from(b) - i128::from(other.ticks[0])) * i128::from(self.timescale)
+            })
+    }
+}
+
+/// All products fit in i128 for u32 MP4 timescales and positive i32 FFmpeg bases.
+#[cfg(feature = "media")]
+pub(crate) fn compare_relative_time(
+    pts: i64,
+    origin: i64,
+    num: u32,
+    den: u32,
+    time: std::time::Duration,
+) -> std::cmp::Ordering {
+    ((i128::from(pts) - i128::from(origin)) * i128::from(num) * 1_000_000_000)
+        .cmp(&(time.as_nanos() as i128 * i128::from(den)))
 }
 
 fn unique_timing_box<'a>(boxes: &'a [BoxHeader], kind: &[u8; 4]) -> Result<&'a BoxHeader> {
@@ -1105,12 +1224,16 @@ impl<R: Read + Seek> InsvReader<R> {
     /// Fragmented movies and other edit layouts require a separate time mapper.
     /// At most five million samples across all video tracks are expanded.
     pub fn video_presentation_timestamps(&mut self) -> Result<Vec<Vec<i64>>> {
-        self.video_timing(false).map(|(timestamps, _)| timestamps)
+        self.video_timing(false)
+            .map(|(tracks, _)| tracks.into_iter().map(|t| t.micros).collect())
     }
 
     /// Reads presentation order and optionally checks the native video-track
     /// matrices for capture modes qualified in unrotated sensor coordinates.
-    pub(crate) fn video_timing(&mut self, check_display: bool) -> Result<(Vec<Vec<i64>>, bool)> {
+    pub(crate) fn video_timing(
+        &mut self,
+        check_display: bool,
+    ) -> Result<(Vec<PresentationTrack>, bool)> {
         let boxes = self.scan_top_level_boxes()?;
         if boxes.iter().any(|item| item.kind == *b"moof") {
             return Err(Error::MissingCapability(
@@ -1192,7 +1315,7 @@ impl<R: Read + Seek> InsvReader<R> {
         track: &BoxHeader,
         movie_timescale: Option<u32>,
         maximum_samples: usize,
-    ) -> Result<Option<(Vec<i64>, usize)>> {
+    ) -> Result<Option<(PresentationTrack, usize)>> {
         let children = self.child_boxes(track.payload_offset(), track.end())?;
         let mdia = unique_timing_box(&children, b"mdia")?;
         let media_children = self.child_boxes(mdia.payload_offset(), mdia.end())?;
@@ -1271,7 +1394,8 @@ impl<R: Read + Seek> InsvReader<R> {
         }
         let edit = self.read_timing_edit(&children, movie_timescale)?;
         let mut result = Vec::with_capacity(sample_count);
-        for timestamp in timestamps {
+        timestamps.sort_unstable();
+        for &timestamp in &timestamps {
             let relative = i128::from(timestamp) - i128::from(edit.media_start);
             if edit.duration.is_some_and(|duration| {
                 relative < 0
@@ -1291,14 +1415,24 @@ impl<R: Read + Seek> InsvReader<R> {
                 Error::InvalidMedia("video presentation microseconds overflow".into())
             })?);
         }
-        result.sort_unstable();
         if result.is_empty() || result.windows(2).any(|pair| pair[0] >= pair[1]) {
             return Err(Error::InvalidMedia(
                 "video presentation timestamps are empty or not unique at microsecond precision"
                     .into(),
             ));
         }
-        Ok(Some((result, sample_count)))
+        Ok(Some((
+            PresentationTrack {
+                micros: result,
+                #[cfg(feature = "media")]
+                ticks: timestamps,
+                #[cfg(feature = "media")]
+                timescale,
+                #[cfg(feature = "media")]
+                edit,
+            },
+            sample_count,
+        )))
     }
 
     fn read_timing_runs(&mut self, header: &BoxHeader) -> Result<Vec<u8>> {
@@ -2946,13 +3080,12 @@ fn utf8_value(bytes: &[u8]) -> Option<String> {
 }
 
 fn duration_from_ticks(timescale: u32, ticks: u64) -> Option<Duration> {
-    if timescale == 0 {
+    if timescale == 0 || ticks == u64::MAX {
         return None;
     }
-    let seconds = ticks as f64 / f64::from(timescale);
-    seconds
-        .is_finite()
-        .then(|| Duration::from_secs_f64(seconds))
+    let scale = u64::from(timescale);
+    let nanos = round_timing_ratio(i128::from(ticks % scale) * 1_000_000_000, scale.into());
+    Some(Duration::new(ticks / scale, nanos as u32))
 }
 
 fn max_duration(first: Option<Duration>, second: Option<Duration>) -> Option<Duration> {
@@ -2992,4 +3125,22 @@ fn be_u64(bytes: &[u8]) -> u64 {
 
 fn le_u32(bytes: &[u8]) -> u32 {
     u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]])
+}
+
+#[cfg(test)]
+mod timing_tests {
+    use super::*;
+
+    #[test]
+    fn media_duration_handles_large_and_fractional_ticks() {
+        assert_eq!(duration_from_ticks(1, u64::MAX), None);
+        assert_eq!(
+            duration_from_ticks(1, u64::MAX - 1),
+            Some(Duration::from_secs(u64::MAX - 1))
+        );
+        assert_eq!(
+            duration_from_ticks(30, 29),
+            Some(Duration::from_nanos(966_666_667))
+        );
+    }
 }

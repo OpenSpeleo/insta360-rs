@@ -1140,10 +1140,15 @@ fn parse_lenses(version: u8, values: &[f64]) -> Result<(ParsedLens, ParsedLens, 
             let canvas_width = positive_integer(values[12], "canvas width")?;
             let canvas_height = positive_integer(values[13], "canvas height")?;
             let packed = non_negative_integer(values[14], "packed V1 lens information")?;
-            // Lens identifiers in the vendor implementation occupy the low ten bits; bit 10 is
-            // present in every observed valid offset as the common flags word.
-            let lens_type = packed & 0x03ff;
-            let flags = packed & !0x03ff;
+            // Studio Offset::parseOffset (dual V1, 0x2fe46c8 and 0x2fe4e48).
+            // Bits 8 and 9 are part of the lens version, even on older offsets.
+            if packed > u32::from(u16::MAX) {
+                return Err(Error::MissingCalibration(
+                    "V1 lens word has a nonzero offset generation".into(),
+                ));
+            }
+            let lens_type = packed & 0xff;
+            let flags = packed & 0xff00;
             let first = parse_v1_lens(&values[..6], canvas_width, canvas_height, lens_type)?;
             let mut second = parse_v1_lens(&values[6..12], canvas_width, canvas_height, lens_type)?;
             apply_dual_lens_back_rotation(&mut second)?;

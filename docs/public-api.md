@@ -80,6 +80,40 @@ through `StitchConfig(seam_mode=...)`; each member provides
 `unavailable_reason()`. Construction preserves an unavailable typed choice for
 inspection; export validates its execution prerequisites.
 
+`StitchConfig::stabilization` accepts `Off`, `FlowState` (level with the
+recorded heading), and `DirectionLock` (the default, with a fixed heading).
+`StudioFlowState` and `StudioDirectionLock` preserve distinct requests in
+serialized configuration. Both lack a qualified filter and projection pipeline.
+Call `Stabilization::unavailable_reason()` before offering a mode, then check
+recording support. An unavailable mode returns `Error::MissingCapability` before
+an exporter, preview renderer or relative stabilizer can be constructed. CLI
+exports use `--stabilization` with `off`, `flow-state`, `direction-lock`,
+`studio-flow-state` or `studio-direction-lock`.
+
+The Rust `motion::studio` module exposes independently verified numerical
+stages. `StudioGyro::from_metadata` selects the current source convention and
+`align` returns downward gravity and the rotated angular rate.
+`StudioBatch::resolve` and `StudioReadout::for_exposure` implement the batch
+decision and readout clock. `StudioPoseTrack::new` borrows a smoothed cache.
+`StudioPoseTrack::from_box_gyro` builds one using the resolved gyro type and the
+verified full-rate filter 10 configuration. `lookup` returns both the rotation
+and query status. `project_v6` and `StudioV6Readout` project supplied rays and
+rotations. `StudioGyroPrefilter::new(use_default_fir)` processes one
+`StudioGyroSample` at a time, retaining at most two unfiltered and thirteen
+filtered input rows. `integrate_box_gyro` takes a fresh, complete batch of
+unaligned samples with seconds and radians per second, a resolved `StudioGyro`
+and an explicit bias selection. It runs jitter rejection internally with FIR
+disabled and returns one `StudioOrientation` per retained sample, including the
+cumulative gravity vector. `correct_box_gravity` selects the appropriate short
+or long correction from the original sample interval and retained length.
+`correct_short_gravity` applies the short-batch correction to those quaternions
+in place. It rejects the exceptional antiparallel path. `filter_box_gravity`
+takes cumulative rotated vectors and the mean sample interval in seconds, using
+one bounded output buffer. The bidirectional pass requires the full interval. It
+rejects the separate short-recording branch. See
+[Studio references](studio-reference.md) for intermediate units and verification
+limits.
+
 `StitchConfig::rolling_shutter` selects
 `RollingShutterCorrection::{Auto,Off,Required}` (default `Auto`). Stabilization
 `Off` bypasses motion; combining it with required readout correction is an
@@ -224,14 +258,31 @@ GPU resources. Reapplying the same shared LUT (or `None`) does not invalidate
 GPU frame allocations.
 
 For an import panel, `inspect_motion_support` checks source timing and telemetry
-across chapters without decoders, optical calibration, GPU initialization, or
-color assets. It returns independent stabilization and rolling-shutter errors:
-required readout is tried first; a failed readout check triggers a motion-only
-pass so missing or unsupported readout does not hide supported stabilization.
-Malformed timing remains an error under the normal motion validation rules. This
-still reads bounded telemetry and fuses attitudes, so hosts should defer it when
-immediate source selection matters. Only adjacent chapter motion is retained,
-and cancellation is checked between synchronous chapter preparations.
+without starting a decoder or GPU. `inspect_motion_support_for` accepts a
+`MotionSelection` for the recording, inclusive times, half-open trim, exact pair
+or single-chapter ordinal interval. `RecordingSequence::supports_scoped_motion`
+identifies recordings that permit local recovery. Otherwise global continuity
+still applies. Both paths check that the requested interval contains a source
+sample and that an exact identity belongs to the selected chapter. A point in a
+gap selects the first following pair, which may belong to the next chapter. Use
+`MotionSupport::available_modes` to populate controls and `check` for a mode and
+readout combination. Its `MotionUnavailable` result distinguishes algorithm,
+telemetry, readout and disabled motion.
+
+Required readout is checked first. On failure a global pass and, if needed, an
+Auto pass distinguish missing coverage from corrupt timing.
+`automatic_readout_error` reports when even Auto cannot prepare the selection.
+Only adjacent chapter motion is retained. Defer this bounded telemetry work and
+use cancellation between chapters.
+
+Use `PairedReader::pair_before_time` to compare a decoded pair on its native
+clock and `RecordingFrameRenderer::set_motion_frame` for the exact saved
+identity. To redraw a paused preview, pass the acknowledged pair to
+`PairedPreviewReader::seek_exact_pair`. It verifies the chapter and both native
+timestamps, then positions the reader so `next_pair` returns the immediate
+successor. An ordinary time seek may skip the displayed pair if its timestamp
+rounded up. Check the renderer's backend report for the effective processor.
+
 `InsvInspection::audio_track_count` counts declared audio handlers without
 opening decoders; `RecordingChapter::audio_track_count` sums all simultaneous
 inputs during their existing header inspection. Neither establishes audio codec

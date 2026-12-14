@@ -16,10 +16,8 @@ pub(in crate::media) fn preflight_video(
     enhancements::Enhancements::new(config)?;
     if options.start.is_some() || options.duration.is_some() {
         let start = options.start.unwrap_or_default();
-        let end = start
-            .saturating_add(report.duration)
-            .saturating_sub(Duration::from_nanos(1));
-        preparation.set_motion_range(start, end);
+        let end = start + report.duration;
+        preparation.set_motion_selection(MotionSelection::Trim { start, end });
     }
     for index in 0..sequence.chapters.len() {
         let current = preparation.prepare(index, cancel)?;
@@ -350,10 +348,8 @@ fn export_attempt(
     let mut writer: Option<HevcWriter> = None;
     if options.start.is_some() || options.duration.is_some() {
         let start = options.start.unwrap_or_default();
-        let end = start
-            .saturating_add(report.duration)
-            .saturating_sub(Duration::from_nanos(1));
-        preparation.set_motion_range(start, end);
+        let end = start + report.duration;
+        preparation.set_motion_selection(MotionSelection::Trim { start, end });
     }
     let mut prepared_index = None;
     let mut last_optics = None;
@@ -362,7 +358,10 @@ fn export_attempt(
     while let Some(pair) = reader.next_pair(&context.cancel)? {
         context.check_cancelled()?;
         let queued_audio = reader.take_audio_packets();
-        let output_timestamp = match range.classify(FrameTimestamp::Pts(pair.timestamp_micros))? {
+        let output_timestamp = match range
+            .classify(FrameTimestamp::Pts(pair.timestamp_micros), |time| {
+                reader.pair_before(&pair, time)
+            })? {
             VideoRangeDecision::Before => continue,
             VideoRangeDecision::End => {
                 if let Some(writer) = &mut writer {

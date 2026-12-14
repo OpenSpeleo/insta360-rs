@@ -911,8 +911,9 @@ The last token is interpreted as a `u32`:
 
 ```text
 V1:
-  lens_type = packed & 0x03ff
-  flags     = packed & ~0x03ff
+  require packed >> 16 == 0
+  lens_type = packed & 0xff
+  flags     = packed & 0xff00
 
 V2, V3, V6:
   generation = packed >> 16
@@ -920,7 +921,9 @@ V2, V3, V6:
 ```
 
 For V2/V3/V6, the high sixteen bits MUST equal `2`, `3`, or `6`, respectively.
-The low flags are preserved without assigning unspecified meanings. For example,
+Bits 8–15 encode the lens version used for
+[gyro selection](studio-reference.md#selecting-the-source-offset). Other low
+flags are preserved without assigning unspecified meanings. For example,
 `0x00060400` identifies V6 with flags `0x0400`; it does not identify the camera
 as X6. In V1, `0x0471` encodes lens type `113` and flags `0x0400`.
 
@@ -1181,7 +1184,7 @@ conventional sibling-name lookup can no longer find it.
 | Generic playback                   | Valid media tracks and supported codec                                                   |
 | Lens-track extraction              | Track selection and valid media sample tables                                            |
 | Two-lens stitching                 | Both lens views, time alignment, track/file order, usable calibration, and optical setup |
-| Gyro stabilization                 | Stitching inputs plus decoded inertial samples and a valid video-time mapping            |
+| Gyro stabilization                 | Qualified source lens, IMU convention, projector mounting and video-to-exposure mapping  |
 | Rolling-shutter correction         | Readout interpretation and synchronized motion beyond frame-level orientation            |
 | Timelapse or edited-time telemetry | Applicable frame/source-time mapping and supported time-control records                  |
 | Lossless tail preservation         | Original bytes for all recognized and unrecognized tail material                         |

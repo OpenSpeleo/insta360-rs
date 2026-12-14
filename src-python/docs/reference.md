@@ -129,6 +129,12 @@ enable it. Restoration runs after stitching and does not change geometry.
 The old `OpticalSetup`, `optical_setup` and corresponding CLI flag are removed.
 See the [migration and provenance guide](../../docs/housings.md).
 
+Each `Stabilization` member provides `unavailable_reason()`. A return value of
+`None` means the algorithm is available for source-specific validation.
+`STUDIO_FLOW_STATE` and `STUDIO_DIRECTION_LOCK` are distinct requests retained
+in configuration. They currently raise `MissingCapabilityError` before export
+because the Studio filters and projection are unqualified.
+
 `RollingShutterCorrection.AUTO` uses a supported recorded readout profile when
 available and reports omissions as job warnings. `OFF` keeps only global
 stabilization; `REQUIRED` fails if readout correction cannot be established and
@@ -141,7 +147,7 @@ cannot be combined with `Stabilization.OFF`.
 | `LensAccessory`            | `AUTO`, `NONE`, `CLIP_ON_LENS_GUARD`, `ADHESIVE_SPHERE_LENS_GUARD`, `PROTECTOR_A`, `PROTECTOR_S`, `PROTECTOR_AS`, `ND16`, `ND32`, `ND64`, `ND128` |
 | `MountingAccessory`        | `AUTO`, `NONE`, `DIVE_BUDDY`                                                                                                                      |
 | `UnderwaterColorMode`      | `OFF`, `AI`                                                                                                                                       |
-| `Stabilization`            | `OFF`, `FLOW_STATE`, `DIRECTION_LOCK`                                                                                                             |
+| `Stabilization`            | `OFF`, `FLOW_STATE`, `DIRECTION_LOCK`, `STUDIO_FLOW_STATE`, `STUDIO_DIRECTION_LOCK`                                                               |
 | `RollingShutterCorrection` | `AUTO`, `OFF`, `REQUIRED`                                                                                                                         |
 | `ProcessingBackend`        | `AUTO`, `CPU`, `GPU`                                                                                                                              |
 | `SeamMode`                 | `FIXED`, `DYNAMIC`, `OPTICAL_FLOW`, `AI`                                                                                                          |

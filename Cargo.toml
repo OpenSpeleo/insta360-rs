@@ -118,4 +118,5 @@ mnn-src = { version = "=3.6.2", optional = true, default-features = false, featu
 wgpu = { version = "31", default-features = false, features = ["std", "wgsl", "vulkan"], optional = true }
 
 [dev-dependencies]
+serde_json = { version = "1", features = ["float_roundtrip"] }
 tempfile = "3"

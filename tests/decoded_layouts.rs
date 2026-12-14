@@ -660,6 +660,39 @@ fn ambiguous_packed_geometry_and_legacy_metadata_mismatch_fail_before_output() {
 }
 
 #[test]
+fn studio_modes_fail_before_creating_a_renderer_or_export_job() {
+    let directory = tempfile::tempdir().unwrap();
+    let inputs = fixture(
+        directory.path(),
+        "Insta360 X4 Air",
+        131,
+        6,
+        Layout::Tracks,
+        12,
+        "0",
+        false,
+    );
+    let sequence = RecordingSequence::single(inputs.clone()).unwrap();
+    for stabilization in [
+        Stabilization::StudioFlowState,
+        Stabilization::StudioDirectionLock,
+    ] {
+        let config = StitchConfig {
+            stabilization,
+            ..config()
+        };
+        assert!(matches!(
+            Exporter::new(inputs.clone(), config.clone()),
+            Err(insta360_rs::Error::MissingCapability(_))
+        ));
+        assert!(matches!(
+            insta360_rs::media::RecordingFrameRenderer::new(sequence.clone(), config),
+            Err(insta360_rs::Error::MissingCapability(_))
+        ));
+    }
+}
+
+#[test]
 fn expanded_cameras_do_not_inherit_x5_motion_or_unknown_single_lens_layouts() {
     let directory = tempfile::tempdir().unwrap();
     let inputs = fixture(

@@ -57,6 +57,16 @@ enum PyStabilization {
     Off,
     FlowState,
     DirectionLock,
+    StudioFlowState,
+    StudioDirectionLock,
+}
+
+#[pymethods]
+impl PyStabilization {
+    /// Returns mode limitations before inspecting a recording or opening a device.
+    fn unavailable_reason(&self) -> Option<&'static str> {
+        CoreStabilization::from(*self).unavailable_reason()
+    }
 }
 
 impl From<PyStabilization> for CoreStabilization {
@@ -65,6 +75,8 @@ impl From<PyStabilization> for CoreStabilization {
             PyStabilization::Off => Self::Off,
             PyStabilization::FlowState => Self::FlowState,
             PyStabilization::DirectionLock => Self::DirectionLock,
+            PyStabilization::StudioFlowState => Self::StudioFlowState,
+            PyStabilization::StudioDirectionLock => Self::StudioDirectionLock,
         }
     }
 }
@@ -1801,6 +1813,27 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn studio_modes_remain_distinct_in_the_export_snapshot() {
+        for (mode, expected) in [
+            (
+                PyStabilization::StudioFlowState,
+                CoreStabilization::StudioFlowState,
+            ),
+            (
+                PyStabilization::StudioDirectionLock,
+                CoreStabilization::StudioDirectionLock,
+            ),
+        ] {
+            let config = PyStitchConfig {
+                stabilization: mode,
+                ..default_py_config()
+            };
+            assert_eq!(config.to_core().unwrap().stabilization, expected);
+            assert_eq!(mode.unavailable_reason(), expected.unavailable_reason());
+        }
+    }
 
     #[test]
     fn seam_mode_defaults_and_explicit_choices_reach_core() {

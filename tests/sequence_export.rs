@@ -234,6 +234,44 @@ fn motion_source(directory: &Path, index: u32, total: u32) -> InputSet {
 }
 
 #[test]
+fn air_source_cannot_inherit_motion_from_valid_x5_telemetry() {
+    use insta360_rs::media::{inspect_motion_support, inspect_motion_support_in_range};
+    use std::sync::atomic::AtomicBool;
+    let directory = tempfile::tempdir().unwrap();
+    let mut sequence = RecordingSequence::single(motion_source(directory.path(), 0, 1)).unwrap();
+    let cancel = AtomicBool::new(false);
+    let baseline = inspect_motion_support(&sequence, &cancel).unwrap();
+    assert_eq!(baseline.stabilization_error, None);
+    let original = &sequence.chapters[0].inspection.metadata.offsets[0];
+    let fields: Vec<_> = original.value.split('_').map(str::to_owned).collect();
+    assert_eq!((original.version, fields.len()), (6, 56));
+    for (name, lens) in [("Insta360 X4 Air", "131"), ("B2", "142")] {
+        for version in [0, 1, 2, 4] {
+            let mut offset = fields.clone();
+            offset[27] = lens.into();
+            offset[54] = lens.into();
+            offset[55] = ((6_u32 << 16) | (version << 8)).to_string();
+            let metadata = &mut sequence.chapters[0].inspection.metadata;
+            metadata.camera_name = Some(name.into());
+            metadata.offsets[0].value = offset.join("_");
+            assert!(!sequence.supports_scoped_motion());
+            let point = Duration::from_millis(200);
+            for support in [
+                inspect_motion_support(&sequence, &cancel).unwrap(),
+                inspect_motion_support_in_range(&sequence, &cancel, point, point).unwrap(),
+            ] {
+                assert_eq!(
+                    support.available_modes().collect::<Vec<_>>(),
+                    [Stabilization::Off]
+                );
+                assert!(support.rolling_shutter_error.is_some());
+                assert!(support.automatic_readout_error.is_some());
+            }
+        }
+    }
+}
+
+#[test]
 fn source_motion_support_is_independent_of_rendering_and_preserves_readout_failures() {
     use insta360_rs::container::{CropWindow, FileRotation};
     use insta360_rs::media::inspect_motion_support;
@@ -246,7 +284,8 @@ fn source_motion_support_is_independent_of_rendering_and_preserves_readout_failu
     .unwrap();
     for chapter in &mut sequence.chapters {
         let metadata = &mut chapter.inspection.metadata;
-        metadata.offsets.clear(); // geometry is deliberately unavailable
+        // Motion reads the source lens before resolving the output optics.
+        metadata.offset_state = Some(insta360_rs::container::OffsetState::Other(999));
         metadata.recorded_color_mode_invalid = true; // color must never be resolved
         metadata.file_rotation = Some(FileRotation::Degrees0);
         metadata.rolling_shutter_time = Some(10.0);
@@ -273,6 +312,14 @@ fn source_motion_support_is_independent_of_rendering_and_preserves_readout_failu
         supported
     );
     let mut unavailable = sequence.clone();
+    unavailable.chapters[1].inspection.metadata.offsets.clear();
+    let report = inspect_motion_support(&unavailable, &cancel).unwrap();
+    assert!(report
+        .stabilization_error
+        .unwrap()
+        .contains("missing current source offset"));
+    assert!(report.rolling_shutter_error.is_some());
+    unavailable = sequence.clone();
     unavailable.chapters[1].inspection.metadata.crop_window = None;
     let report = inspect_motion_support(&unavailable, &cancel).unwrap();
     assert_eq!(report.stabilization_error, None);
@@ -318,6 +365,44 @@ fn source_motion_support_is_independent_of_rendering_and_preserves_readout_failu
     let report = inspect_motion_support(&unavailable, &cancel).unwrap();
     assert!(report.stabilization_error.is_some());
     assert!(report.rolling_shutter_error.is_some());
+}
+
+#[test]
+fn motion_preflight_rejects_empty_ranges_but_allows_the_next_chapter() {
+    use insta360_rs::media::{inspect_motion_support_for, MotionSelection};
+    let directory = tempfile::tempdir().unwrap();
+    let full = RecordingSequence::single(motion_source(directory.path(), 0, 1)).unwrap();
+    let split = RecordingSequence::new(vec![
+        motion_source(directory.path(), 0, 2),
+        motion_source(directory.path(), 1, 2),
+    ])
+    .unwrap();
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    for sequence in [&full, &split] {
+        for (start, end, valid) in [
+            (450, 450, true), // point advances to frame 5, across a chapter boundary
+            (450, 475, false),
+            (450, 500, true),
+            (501, 599, false),
+            (950, 950, false), // inside the duration, after the final sample
+        ] {
+            let range = MotionSelection::Inclusive {
+                start: Duration::from_millis(start),
+                end: Duration::from_millis(end),
+            };
+            let report = inspect_motion_support_for(sequence, &cancel, range).unwrap();
+            assert_eq!(report.stabilization_error.is_none(), valid, "{range:?}");
+        }
+        let range = MotionSelection::Trim {
+            start: Duration::from_millis(450),
+            end: Duration::from_millis(500),
+        };
+        let report = inspect_motion_support_for(sequence, &cancel, range).unwrap();
+        assert!(report
+            .stabilization_error
+            .unwrap()
+            .contains("no source frames"));
+    }
 }
 
 #[test]
@@ -383,7 +468,15 @@ fn check_exact_replay(mode: insta360_rs::UnderwaterColorMode) {
         renderer.prepare_all(Some(projection), &cancel).unwrap(),
         reports
     );
+    let mut invalid = split_pairs[7].identity();
+    invalid.a_pts += 1;
+    invalid.b_pts += 1;
+    renderer.set_motion_frame(invalid).unwrap();
+    assert!(renderer.prepare_all(Some(projection), &cancel).is_err());
     for index in [7, 2, 9, 0, 5, 4, 7, 7] {
+        renderer
+            .set_motion_frame(split_pairs[index].identity())
+            .unwrap();
         let actual = renderer
             .render_strict(&split_pairs[index], projection, &cancel)
             .unwrap();

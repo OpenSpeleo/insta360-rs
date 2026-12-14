@@ -170,7 +170,7 @@ pub(super) struct PreparedRecording {
     config: StitchConfig,
     current: Option<PreparedChapter>,
     calibrations: Vec<Option<Box<ResolvedCalibration>>>,
-    motion_range: Option<(Duration, Duration)>,
+    motion_range: MotionSelection,
 }
 
 impl PreparedRecording {
@@ -180,7 +180,7 @@ impl PreparedRecording {
             sequence,
             config,
             current: None,
-            motion_range: None,
+            motion_range: MotionSelection::Recording,
         }
     }
 
@@ -204,15 +204,13 @@ impl PreparedRecording {
         Ok(slot.as_deref().expect("calibration prepared"))
     }
 
-    pub(super) fn set_motion_range(&mut self, start: Duration, end: Duration) -> bool {
-        if self.config.stabilization == crate::Stabilization::Off
-            || self.motion_range == Some((start, end))
-            || !self.sequence.supports_scoped_motion()
+    pub(super) fn set_motion_selection(&mut self, selection: MotionSelection) -> bool {
+        if self.config.stabilization == crate::Stabilization::Off || self.motion_range == selection
         {
             return false;
         }
         self.current = None;
-        self.motion_range = Some((start, end));
+        self.motion_range = selection;
         true
     }
 
@@ -252,14 +250,15 @@ impl PreparedRecording {
             let file = File::open(&chapter.inputs.paths()[0])
                 .map_err(|error| crate::error::io_error(&chapter.inputs.paths()[0], error))?;
             let mut reader = crate::InsvReader::new(file)?;
-            let stabilizer = FileStabilizer::from_reader_in_range(
+            let stabilizer = FileStabilizer::from_reader_selected(
                 &mut reader,
                 &chapter.inspection,
                 &self.config,
                 self.current
                     .as_ref()
                     .and_then(|previous| previous.stabilizer.as_ref()),
-                self.motion_range,
+                self.motion_range.for_chapter(&self.sequence, current_index),
+                self.sequence.chapters.len() == 1,
             )?;
             check_cancel(cancel)?;
             let current = PreparedChapter {
@@ -297,7 +296,18 @@ impl RecordingFrameRenderer {
     /// Restricts the required X4 motion coverage to an inclusive, recording-relative
     /// source interval. Whole-sequence preflight otherwise requires uninterrupted IMU.
     pub fn set_motion_range(&mut self, start: Duration, end: Duration) {
-        if self.prepared.set_motion_range(start, end) {
+        self.select_motion(MotionSelection::Inclusive { start, end });
+    }
+
+    /// Qualify the exact pair without going through a rounded preview timestamp.
+    pub fn set_motion_frame(&mut self, identity: crate::FramePairIdentity) -> Result<()> {
+        identity.validate(&self.prepared.sequence)?;
+        self.select_motion(MotionSelection::Frame(identity));
+        Ok(())
+    }
+
+    pub(super) fn select_motion(&mut self, selection: MotionSelection) {
+        if self.prepared.set_motion_selection(selection) {
             self.retained_stitch_plan = None;
         }
     }
@@ -320,6 +330,7 @@ impl RecordingFrameRenderer {
         fallback: Option<GpuFailure>,
         context: &ExportContext,
     ) -> Result<Self> {
+        config.stabilization.validate_capabilities()?;
         config.seam_mode.validate_for(&sequence)?;
         let dimensions = inspect_frame_dimensions(&sequence)?;
         if let Some(projection) = config.projection {
@@ -849,23 +860,8 @@ fn validate_pair(
             ));
         }
     }
-    for time_base in [pair.a_time_base, pair.b_time_base] {
-        if time_base.numerator() <= 0 || time_base.denominator() <= 0 {
-            return Err(Error::InvalidMedia(
-                "pair has an invalid native time base".into(),
-            ));
-        }
-    }
-    let a = i128::from(pair.a_pts)
-        * i128::from(pair.a_time_base.numerator())
-        * i128::from(pair.b_time_base.denominator());
-    let b = i128::from(pair.b_pts)
-        * i128::from(pair.b_time_base.numerator())
-        * i128::from(pair.a_time_base.denominator());
-    if a != b
-        || pair.timestamp_micros < 0
-        || pair.a_pts.rescale(pair.a_time_base, (1, 1_000_000)) != pair.source_timestamp_micros
-    {
+    pair.identity().validate(sequence)?;
+    if pair.a_pts.rescale(pair.a_time_base, (1, 1_000_000)) != pair.source_timestamp_micros {
         return Err(Error::InvalidMedia(
             "pair timestamps do not describe one simultaneous source frame".into(),
         ));

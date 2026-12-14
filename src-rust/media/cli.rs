@@ -109,8 +109,8 @@ struct StitchArguments {
     underwater_strength: Option<f32>,
     #[arg(long)]
     underwater_style: Option<u32>,
-    #[arg(long, value_enum, default_value_t = CliStabilization::DirectionLock)]
-    stabilization: CliStabilization,
+    #[arg(long, value_enum, default_value_t = Stabilization::DirectionLock)]
+    stabilization: Stabilization,
     /// Correct motion during sensor readout (requires stabilization).
     #[arg(long, value_enum, default_value_t = CliRollingShutter::Auto)]
     rolling_shutter: CliRollingShutter,
@@ -128,14 +128,6 @@ struct StitchArguments {
     /// Reduce flicker across consecutive video frames. Independent stills have no history.
     #[arg(long)]
     deflicker: bool,
-}
-
-#[derive(Clone, Copy, Debug, Default, ValueEnum)]
-enum CliStabilization {
-    Off,
-    FlowState,
-    #[default]
-    DirectionLock,
 }
 
 #[derive(Clone, Copy, Debug, Default, ValueEnum)]
@@ -199,11 +191,7 @@ impl StitchArguments {
                 strength: self.underwater_strength,
                 style: self.underwater_style,
             },
-            stabilization: match self.stabilization {
-                CliStabilization::Off => Stabilization::Off,
-                CliStabilization::FlowState => Stabilization::FlowState,
-                CliStabilization::DirectionLock => Stabilization::DirectionLock,
-            },
+            stabilization: self.stabilization,
             rolling_shutter: match self.rolling_shutter {
                 CliRollingShutter::Auto => RollingShutterCorrection::Auto,
                 CliRollingShutter::Off => RollingShutterCorrection::Off,
@@ -438,12 +426,11 @@ fn print_performance(result: &ExportResult) {
 }
 
 fn seconds_to_duration(seconds: f64) -> crate::Result<Duration> {
-    if !seconds.is_finite() || seconds < 0.0 {
-        return Err(crate::Error::InvalidMedia(
-            "timestamps must be finite non-negative seconds".into(),
-        ));
-    }
-    Ok(Duration::from_secs_f64(seconds))
+    Duration::try_from_secs_f64(seconds).map_err(|_| {
+        crate::Error::InvalidMedia(
+            "timestamps must be finite non-negative seconds within the supported range".into(),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -482,10 +469,12 @@ mod tests {
     }
 
     #[test]
-    fn rejects_negative_and_non_finite_timestamps() {
+    fn rejects_unrepresentable_timestamps() {
         assert!(seconds_to_duration(-1.0).is_err());
         assert!(seconds_to_duration(f64::NAN).is_err());
         assert!(seconds_to_duration(f64::INFINITY).is_err());
+        assert!(seconds_to_duration(f64::MAX).is_err());
+        assert!(seconds_to_duration(u64::MAX as f64).is_err());
     }
 
     #[test]
@@ -550,13 +539,44 @@ mod tests {
         assert_eq!(duration, Some(60.0));
         assert!(matches!(audio, CliAudioPolicy::Drop));
         assert!(matches!(media_acceleration, CliMediaAcceleration::Hardware));
-        assert!(matches!(stitch.stabilization, CliStabilization::Off));
+        assert!(matches!(stitch.stabilization, Stabilization::Off));
         assert_eq!(
             stitch.config().rolling_shutter,
             RollingShutterCorrection::Off
         );
         assert!(matches!(stitch.backend, CliBackend::Cpu));
         assert_eq!(stitch.config().color_conversion, ColorConversion::Auto);
+    }
+
+    #[test]
+    fn studio_modes_have_distinct_cli_values_and_cannot_fall_back() {
+        for command in ["export-frames", "export-video"] {
+            for (name, expected) in [
+                ("studio-flow-state", Stabilization::StudioFlowState),
+                ("studio-direction-lock", Stabilization::StudioDirectionLock),
+            ] {
+                let arguments = Arguments::try_parse_from([
+                    "insta360-rs",
+                    command,
+                    "source.insv",
+                    "output",
+                    "--stabilization",
+                    name,
+                ])
+                .expect("typed stabilization selection");
+                let config = match arguments.command {
+                    Command::ExportFrames { stitch, .. } | Command::ExportVideo { stitch, .. } => {
+                        stitch.config()
+                    }
+                    _ => panic!("expected export command"),
+                };
+                assert_eq!(config.stabilization, expected);
+                assert!(matches!(
+                    config.stabilization.validate_capabilities(),
+                    Err(crate::Error::MissingCapability(_))
+                ));
+            }
+        }
     }
 
     #[test]

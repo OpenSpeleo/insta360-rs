@@ -8,7 +8,7 @@ use std::time::Duration;
 use crate::telemetry::CameraExposureSample;
 use crate::{Error, Result};
 
-const MAX_EXACT_CAMERA_MICROS: i64 = 1_i64 << 53;
+pub(crate) const MAX_EXACT_CAMERA_MICROS: i64 = 1_i64 << 53;
 
 pub(crate) fn validate_camera_timestamp(timestamp_micros: i64) -> Result<()> {
     if !(-MAX_EXACT_CAMERA_MICROS..=MAX_EXACT_CAMERA_MICROS).contains(&timestamp_micros) {

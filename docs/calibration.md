@@ -30,9 +30,10 @@ The decoded two-lens layouts are:
 
 For V2, V3, and V6 the high 16 bits of the trailing word equal the offset
 version. The supplied sample's trailing words are `0x20400`, `0x30400`, and
-`0x60400`. V1 instead places the lens identifier in the low ten bits of its
-trailing word; the sample has `0x471`, which is flags `0x400` plus lens
-type 113.
+`0x60400`. The two-lens V1 word stores the lens ID in bits 0–7 and the lens
+version in bits 8–15. The upper half must be zero. For example, `0x0471`
+contains lens 113 with version 4 and `0x0183` contains lens 131 with version 1.
+See the [worker comparison](studio-reference.md#selecting-the-source-offset).
 
 `ParsedLens::distortion_coefficients` retains every native coefficient. `k1`,
 `k2`, and `k3` remain aliases for the first three values only for API

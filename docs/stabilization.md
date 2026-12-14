@@ -6,6 +6,32 @@ poses for the two source lenses. It does not claim to reproduce the proprietary
 Insta360 FlowState filter. The existing relative gyro primitives remain useful
 for callers that already have calibrated, correctly timed motion data.
 
+## File qualification
+
+A registered camera, a usable optical calibration and a verified sensor mapping
+are independent requirements. File rendering and metadata attitude use the
+current source lens before accessory conversion. Current V1 has priority over
+current V6. Missing primary data, ambiguous duplicates and unsupported lens
+versions cannot establish a camera basis. Native rendering also checks that the
+available V1 and V6 calibration copies agree on the qualified gyro type.
+Standalone normalization of raw samples can still use an explicit camera profile
+without a file. See the
+[source selector and worker measurements](studio-reference.md).
+
+The native FlowState and Direction Lock modes use the measured type 145 mounting
+for qualified X4, X5 and X6 captures. Air identifiers including B2 resolve to X4
+Air. Both lens suppliers (131 and 142) select gyro type 147 at lens version 0
+and type 145 at 1 and 4. Version 2 has no resolved transform. No measured final
+mounting or camera-specific scan configuration follows from that dispatch. X4
+Air can still be stitched with motion Off. It inherits neither the X4 recovery
+policy nor another camera's scan model. Earlier camera families also require
+separate qualification.
+
+The SDK exposes [Studio motion stages](studio-reference.md) and
+[V6 projection](studio-projection.md) separately. These take explicitly resolved
+inputs. Neither Studio mode can render until the complete mapping from a
+recording to its output pose and pixels is established.
+
 ## Coordinates and units
 
 `MotionSample` angular velocity is radians/second. The supported X4, X5 and X6
@@ -204,16 +230,18 @@ into a world whose up direction is Z. Initial heading is defined as zero because
 an accelerometer cannot determine a compass heading.
 
 Initialization qualifies and averages a bounded interval of gravity
-observations. Integration uses actual intervals, midpoint rates, and bounded
-substeps of at most 10 milliseconds and 0.1 radians. Keeping intermediate poses
-preserves angular winding even if consecutive source samples span a large
-rotation. Gravity correction accepts measurements only when acceleration
-magnitude and the difference from predicted up pass their gates. The default
-magnitude gate is within 0.15 g of 1 g; the default angle gate is 20 degrees.
-Rejected gravity observations leave gyro propagation active. Invalid timestamps,
-excessive gaps, possible saturation, unqualified initial gravity, and allocation
-limits fail explicitly. Pose lookup does not extrapolate outside telemetry
-coverage.
+observations. When a transient precedes the first coherent interval, its gyro
+rotation transports the estimate back to the start. Earlier acceleration cannot
+pull the attitude away from that estimate. Integration uses actual intervals,
+midpoint rates, and bounded substeps of at most 10 milliseconds and 0.1 radians.
+Keeping intermediate poses preserves angular winding even if consecutive source
+samples span a large rotation. Gravity correction accepts measurements only when
+acceleration magnitude and the difference from predicted up pass their gates.
+The default magnitude gate is within 0.15 g of 1 g; the default angle gate is 20
+degrees. Rejected gravity observations leave gyro propagation active. Invalid
+timestamps, excessive gaps, possible saturation, unqualified initial gravity,
+and allocation limits fail explicitly. Pose lookup does not extrapolate outside
+telemetry coverage.
 
 Renderer and metadata preparation share mapped per-lens capture bounds and the
 two-second limit on first-capture pre-roll used for gravity initialization. Both
@@ -283,6 +311,23 @@ reader policy. They do not infer a retiming curve from frame counts, nominal FPS
 or the capture preset. Original packet timing and camera measurements remain
 available for extraction.
 
+### Selecting pictures
+
+The reader retains native presentation ticks and the edit transform alongside
+the microsecond exposure clock. Exact rational comparisons determine the
+displayed pair, matching lens samples and cadence. Microsecond rounding cannot
+decide which side of a trim contains a frame. The extra storage is linear in
+sample count and selection uses binary searches. A video trim includes its start
+and excludes its end. An inclusive point request selects the first pair at or
+after the point. An exact saved identity must match both lenses in its chapter.
+Exposure alignment uses the complete original tables before slicing to the
+selected pictures.
+
+Native X4 and X6 readout checks examine both tracks' actual cadence and sample
+alignment. Unverified transformed X5 tracks cannot supply a recorded scan
+direction. Auto may omit an unavailable readout with a warning. Corrupt timing
+can disqualify Auto independently of global motion with readout Off.
+
 ### Aligning exposure-indexed recordings
 
 File stabilization, per-frame motion metadata and archive timestamps share the
@@ -337,6 +382,13 @@ All terms above must first use the same unit. X5 raw timestamps use
 microseconds; the recorded adjustment is milliseconds and the exposure duration
 is seconds. Corrections must be applied once. The two lenses can have distinct
 exposure observations and therefore distinct capture times.
+
+Standalone raw normalization can omit lens offsets when the source has an
+unambiguous 360° projection. Rendering also requires the recorded mounting.
+`readout_profile` checks the supplied camera, raw gyro flag, sensor convention
+and readout value against the prepared profile. A conflicting or malformed
+readout field cannot supply a sweep. Exposure observations remain independently
+accessible.
 
 X5 metadata tag 25 is a recorded-resolution readout duration in milliseconds,
 converted to seconds by `X5MotionProfile::rolling_readout_seconds`. It is not a

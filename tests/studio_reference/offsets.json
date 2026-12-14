@@ -1,0 +1,314 @@
+{
+  "worker_sha256": "80618a484882cbb12b813c5af4214d310006ecd3556a50e58177be70456f4635",
+  "arm64_sha256": "80d9a4bcf89852a403bbbe619ebede3643224aafe266f9bb2ab3cf549e82f58c",
+  "fields": {
+    "Offset": 5,
+    "OriginalOffset": 17,
+    "OffsetV2": 53,
+    "OffsetV3": 54,
+    "OriginalOffsetV2": 55,
+    "OriginalOffsetV3": 56,
+    "OffsetV6": 111,
+    "OriginalOffsetV6": 112,
+    "CaptureOffsetVersion": 136,
+    "AfLensInfo": 177,
+    "LensAccessoryOffset": 187,
+    "OffsetV8": 197,
+    "OffsetInfo": 206
+  },
+  "dual_v1": [
+    {
+      "word": 131,
+      "lens_ids": [
+        131,
+        131
+      ],
+      "version": 0
+    },
+    {
+      "word": 387,
+      "lens_ids": [
+        131,
+        131
+      ],
+      "version": 1
+    },
+    {
+      "word": 643,
+      "lens_ids": [
+        131,
+        131
+      ],
+      "version": 2
+    },
+    {
+      "word": 1155,
+      "lens_ids": [
+        131,
+        131
+      ],
+      "version": 4
+    },
+    {
+      "word": 142,
+      "lens_ids": [
+        142,
+        142
+      ],
+      "version": 0
+    },
+    {
+      "word": 398,
+      "lens_ids": [
+        142,
+        142
+      ],
+      "version": 1
+    },
+    {
+      "word": 654,
+      "lens_ids": [
+        142,
+        142
+      ],
+      "version": 2
+    },
+    {
+      "word": 1166,
+      "lens_ids": [
+        142,
+        142
+      ],
+      "version": 4
+    },
+    {
+      "word": 1095,
+      "lens_ids": [
+        71,
+        71
+      ],
+      "version": 4
+    },
+    {
+      "word": 1137,
+      "lens_ids": [
+        113,
+        113
+      ],
+      "version": 4
+    }
+  ],
+  "asset_info": [
+    {
+      "primary_length": null,
+      "secondary_length": null,
+      "selected_slot": null
+    },
+    {
+      "primary_length": null,
+      "secondary_length": 0,
+      "selected_slot": "GetOffsetV6"
+    },
+    {
+      "primary_length": null,
+      "secondary_length": 1,
+      "selected_slot": "GetOffsetV6"
+    },
+    {
+      "primary_length": null,
+      "secondary_length": 100,
+      "selected_slot": "GetOffsetV6"
+    },
+    {
+      "primary_length": 0,
+      "secondary_length": null,
+      "selected_slot": null
+    },
+    {
+      "primary_length": 0,
+      "secondary_length": 0,
+      "selected_slot": "GetOffsetV6"
+    },
+    {
+      "primary_length": 0,
+      "secondary_length": 1,
+      "selected_slot": "GetOffsetV6"
+    },
+    {
+      "primary_length": 0,
+      "secondary_length": 100,
+      "selected_slot": "GetOffsetV6"
+    },
+    {
+      "primary_length": 1,
+      "secondary_length": null,
+      "selected_slot": "GetOffset"
+    },
+    {
+      "primary_length": 1,
+      "secondary_length": 0,
+      "selected_slot": "GetOffset"
+    },
+    {
+      "primary_length": 1,
+      "secondary_length": 1,
+      "selected_slot": "GetOffset"
+    },
+    {
+      "primary_length": 1,
+      "secondary_length": 100,
+      "selected_slot": "GetOffset"
+    },
+    {
+      "primary_length": 100,
+      "secondary_length": null,
+      "selected_slot": "GetOffset"
+    },
+    {
+      "primary_length": 100,
+      "secondary_length": 0,
+      "selected_slot": "GetOffset"
+    },
+    {
+      "primary_length": 100,
+      "secondary_length": 1,
+      "selected_slot": "GetOffset"
+    },
+    {
+      "primary_length": 100,
+      "secondary_length": 100,
+      "selected_slot": "GetOffset"
+    }
+  ],
+  "predicates": {
+    "primary_has_offset": {
+      "entry": "0x13cf6dc",
+      "false": "0x13cf72c",
+      "true": "0x13cf6ec"
+    },
+    "primary_has_offset_v6": {
+      "entry": "0x13cf844",
+      "false": "0x13cf930",
+      "true": "0x13cf864"
+    },
+    "primary_is_valid": {
+      "entry": "0x13cf938",
+      "false": "0x13cf950",
+      "true": "0x13cf93c"
+    },
+    "extra_info_has_offset_v6": {
+      "entry": "0x13c77dc",
+      "false": "0x13c7878",
+      "true": "0x13c781c"
+    },
+    "video_has_offset": {
+      "entry": "0x13feda4",
+      "false": "0x13fee20",
+      "true": "0x13fedc4"
+    },
+    "video_has_offset_v6": {
+      "entry": "0x1405b50",
+      "false": "0x1405bcc",
+      "true": "0x1405b70"
+    },
+    "secondary_has_offset_v8": {
+      "entry": "0x13d0630",
+      "false": "0x13d0b0c",
+      "true": "0x13d0650"
+    },
+    "secondary_has_af_lens_info": {
+      "entry": "0x13d0840",
+      "false": "0x13d09d8",
+      "true": "0x13d0860"
+    },
+    "generated_min_code": {
+      "entry": "0x13d097c",
+      "false": "0x13d0ef4",
+      "true": "0x13d0980"
+    },
+    "generated_is_valid": {
+      "entry": "0x13d0988",
+      "false": "0x13d0ef4",
+      "true": "0x13d098c"
+    },
+    "secondary_has_offset_v6": {
+      "entry": "0x13d0b9c",
+      "false": "0x13d0d34",
+      "true": "0x13d0bbc"
+    },
+    "secondary_is_valid": {
+      "entry": "0x13d0d3c",
+      "false": "0x13d0d50",
+      "true": "0x13d0d40"
+    },
+    "secondary_is_default": {
+      "entry": "0x13d0d4c",
+      "false": "0x13d0ec0",
+      "true": "0x13d0d50"
+    }
+  },
+  "af_inputs": [
+    {
+      "buffer_i32": [
+        17,
+        42
+      ],
+      "byte_length": 3,
+      "input_af_offset_x2_x3": null
+    },
+    {
+      "buffer_i32": [
+        17,
+        42
+      ],
+      "byte_length": 4,
+      "input_af_offset_x2_x3": null
+    },
+    {
+      "buffer_i32": [
+        17,
+        42
+      ],
+      "byte_length": 7,
+      "input_af_offset_x2_x3": null
+    },
+    {
+      "buffer_i32": [
+        17,
+        42
+      ],
+      "byte_length": 8,
+      "input_af_offset_x2_x3": [
+        42,
+        17
+      ]
+    },
+    {
+      "buffer_i32": [
+        0,
+        0
+      ],
+      "byte_length": 8,
+      "input_af_offset_x2_x3": [
+        0,
+        0
+      ]
+    },
+    {
+      "buffer_i32": [
+        -1,
+        42
+      ],
+      "byte_length": 8,
+      "input_af_offset_x2_x3": null
+    },
+    {
+      "buffer_i32": [
+        17,
+        -1
+      ],
+      "byte_length": 8,
+      "input_af_offset_x2_x3": null
+    }
+  ]
+}

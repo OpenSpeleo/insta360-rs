@@ -8,6 +8,7 @@ use std::f64::consts::{PI, TAU};
 use std::time::Duration;
 
 use super::{cross, vector_length, MotionSample, Orientation};
+use crate::types::MotionMode;
 use crate::{Error, Result, Stabilization};
 
 const UP: [f64; 3] = [0.0, 0.0, 1.0];
@@ -337,15 +338,13 @@ impl AttitudeTrack {
     /// For source sampling, a world target ray becomes a camera-body ray through
     /// `pose_at(capture_time)?.inverse() * target_at(frame_time, mode)?`.
     pub fn target_at(&self, timestamp: Duration, mode: Stabilization) -> Result<Orientation> {
-        match mode {
-            Stabilization::Off => self.pose_at(timestamp),
-            Stabilization::DirectionLock => {
+        match mode.motion_mode()? {
+            MotionMode::Off => self.pose_at(timestamp),
+            MotionMode::DirectionLock => {
                 self.bracket(timestamp)?;
                 Ok(Orientation::IDENTITY)
             }
-            Stabilization::FlowState => {
-                Orientation::from_axis_angle(UP, self.heading_at(timestamp)?)
-            }
+            MotionMode::FlowState => Orientation::from_axis_angle(UP, self.heading_at(timestamp)?),
         }
     }
 
@@ -1000,6 +999,21 @@ mod tests {
             );
         }
         assert!(track.diagnostics().pose_count > samples.len());
+    }
+
+    #[test]
+    fn studio_modes_never_use_the_native_heading_track() {
+        let samples = constant_samples(UP, [0.0, 0.0, 0.8], 1);
+        let track = AttitudeTrack::new(&samples, FusionOptions::default()).unwrap();
+        for mode in [
+            Stabilization::StudioFlowState,
+            Stabilization::StudioDirectionLock,
+        ] {
+            assert!(matches!(
+                track.target_at(Duration::ZERO, mode),
+                Err(Error::MissingCapability(_))
+            ));
+        }
     }
 
     #[test]

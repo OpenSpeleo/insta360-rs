@@ -1,0 +1,1322 @@
+{
+  "worker_sha256": "80618a484882cbb12b813c5af4214d310006ecd3556a50e58177be70456f4635",
+  "arm64_sha256": "80d9a4bcf89852a403bbbe619ebede3643224aafe266f9bb2ab3cf549e82f58c",
+  "lens_configs": [
+    {
+      "family": "X4 Air",
+      "all_versions_gyro_type": null,
+      "lens_ids": [
+        131,
+        140,
+        141,
+        142,
+        147,
+        148,
+        149,
+        150,
+        196
+      ],
+      "accepted": [
+        {
+          "word": 393216,
+          "version": 0,
+          "gyro_type": 147
+        },
+        {
+          "word": 393472,
+          "version": 1,
+          "gyro_type": 145
+        },
+        {
+          "word": 394240,
+          "version": 4,
+          "gyro_type": 145
+        }
+      ],
+      "diagnostic_counts": {
+        "0x14e940c": 253
+      }
+    },
+    {
+      "family": "X4",
+      "all_versions_gyro_type": null,
+      "lens_ids": [
+        71,
+        86,
+        87,
+        106,
+        107,
+        108
+      ],
+      "accepted": [
+        {
+          "word": 393216,
+          "version": 0,
+          "gyro_type": 147
+        },
+        {
+          "word": 393472,
+          "version": 1,
+          "gyro_type": 145
+        },
+        {
+          "word": 394240,
+          "version": 4,
+          "gyro_type": 145
+        },
+        {
+          "word": 396032,
+          "version": 11,
+          "gyro_type": 145
+        },
+        {
+          "word": 396288,
+          "version": 12,
+          "gyro_type": 152
+        }
+      ],
+      "diagnostic_counts": {
+        "0x14e9184": 251
+      }
+    },
+    {
+      "family": "X5",
+      "all_versions_gyro_type": null,
+      "lens_ids": [
+        113,
+        115,
+        117,
+        118,
+        119,
+        120,
+        156
+      ],
+      "accepted": [
+        {
+          "word": 393216,
+          "version": 0,
+          "gyro_type": 147
+        },
+        {
+          "word": 393472,
+          "version": 1,
+          "gyro_type": 145
+        },
+        {
+          "word": 394240,
+          "version": 4,
+          "gyro_type": 145
+        }
+      ],
+      "diagnostic_counts": {
+        "0x14e9258": 253
+      }
+    },
+    {
+      "family": "X5",
+      "all_versions_gyro_type": null,
+      "lens_ids": [
+        114
+      ],
+      "accepted": [],
+      "diagnostic_counts": {
+        "0x14e9cec": 256
+      }
+    },
+    {
+      "family": "X6",
+      "all_versions_gyro_type": null,
+      "lens_ids": [
+        193,
+        197,
+        198,
+        199
+      ],
+      "accepted": [
+        {
+          "word": 393216,
+          "version": 0,
+          "gyro_type": 147
+        },
+        {
+          "word": 393472,
+          "version": 1,
+          "gyro_type": 145
+        },
+        {
+          "word": 394240,
+          "version": 4,
+          "gyro_type": 145
+        }
+      ],
+      "diagnostic_counts": {
+        "0x14e933c": 253
+      }
+    },
+    {
+      "family": "X3",
+      "all_versions_gyro_type": null,
+      "lens_ids": [
+        70,
+        71,
+        76,
+        77,
+        78,
+        79,
+        84,
+        86,
+        87
+      ],
+      "accepted": [
+        {
+          "word": 393216,
+          "version": 0,
+          "gyro_type": 147
+        },
+        {
+          "word": 393472,
+          "version": 1,
+          "gyro_type": 145
+        },
+        {
+          "word": 394240,
+          "version": 4,
+          "gyro_type": 145
+        },
+        {
+          "word": 396032,
+          "version": 11,
+          "gyro_type": 145
+        },
+        {
+          "word": 396288,
+          "version": 12,
+          "gyro_type": 152
+        }
+      ],
+      "diagnostic_counts": {
+        "0x14e9184": 251
+      }
+    },
+    {
+      "family": "ONE X2",
+      "all_versions_gyro_type": null,
+      "lens_ids": [
+        41,
+        42,
+        43,
+        44,
+        52
+      ],
+      "accepted": [
+        {
+          "word": 393216,
+          "version": 0,
+          "gyro_type": 28
+        },
+        {
+          "word": 393472,
+          "version": 1,
+          "gyro_type": 26
+        },
+        {
+          "word": 396288,
+          "version": 12,
+          "gyro_type": 26
+        }
+      ],
+      "diagnostic_counts": {
+        "0x14e954c": 253
+      }
+    },
+    {
+      "family": "ONE X",
+      "all_versions_gyro_type": 16,
+      "lens_ids": [
+        19,
+        24,
+        27,
+        29
+      ],
+      "accepted": [],
+      "diagnostic_counts": {}
+    },
+    {
+      "family": "ONE RS",
+      "all_versions_gyro_type": 17,
+      "lens_ids": [
+        33,
+        38,
+        39,
+        40,
+        51,
+        59
+      ],
+      "accepted": [],
+      "diagnostic_counts": {}
+    },
+    {
+      "family": "ONE RS",
+      "all_versions_gyro_type": 36,
+      "lens_ids": [
+        62
+      ],
+      "accepted": [],
+      "diagnostic_counts": {}
+    },
+    {
+      "family": "ONE R",
+      "all_versions_gyro_type": 17,
+      "lens_ids": [
+        33,
+        38,
+        39,
+        40,
+        51,
+        59
+      ],
+      "accepted": [],
+      "diagnostic_counts": {}
+    },
+    {
+      "family": "ONE",
+      "all_versions_gyro_type": 0,
+      "lens_ids": [
+        13,
+        17
+      ],
+      "accepted": [],
+      "diagnostic_counts": {}
+    }
+  ],
+  "axes": [
+    {
+      "gyro_type": 0,
+      "acceleration": [
+        1,
+        0,
+        0
+      ],
+      "angular_velocity": [
+        1,
+        0,
+        0
+      ],
+      "aligned_gravity": [
+        -0.0,
+        -0.0,
+        -1.0
+      ],
+      "aligned_rate": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "gyro_type": 0,
+      "acceleration": [
+        0,
+        1,
+        0
+      ],
+      "angular_velocity": [
+        0,
+        1,
+        0
+      ],
+      "aligned_gravity": [
+        -1.0,
+        -0.0,
+        -0.0
+      ],
+      "aligned_rate": [
+        1.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "gyro_type": 0,
+      "acceleration": [
+        0,
+        0,
+        1
+      ],
+      "angular_velocity": [
+        0,
+        0,
+        1
+      ],
+      "aligned_gravity": [
+        -0.0,
+        -1.0,
+        -0.0
+      ],
+      "aligned_rate": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "gyro_type": 0,
+      "acceleration": [
+        -0.25,
+        0.5,
+        0.75
+      ],
+      "angular_velocity": [
+        1.25,
+        -2.5,
+        3.75
+      ],
+      "aligned_gravity": [
+        -0.5,
+        -0.75,
+        0.25
+      ],
+      "aligned_rate": [
+        -2.5,
+        3.75,
+        1.25
+      ]
+    },
+    {
+      "gyro_type": 16,
+      "acceleration": [
+        1,
+        0,
+        0
+      ],
+      "angular_velocity": [
+        1,
+        0,
+        0
+      ],
+      "aligned_gravity": [
+        -0.0,
+        0.0,
+        1.0
+      ],
+      "aligned_rate": [
+        0.0,
+        -0.0,
+        -1.0
+      ]
+    },
+    {
+      "gyro_type": 16,
+      "acceleration": [
+        0,
+        1,
+        0
+      ],
+      "angular_velocity": [
+        0,
+        1,
+        0
+      ],
+      "aligned_gravity": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "aligned_rate": [
+        1.0,
+        -0.0,
+        -0.0
+      ]
+    },
+    {
+      "gyro_type": 16,
+      "acceleration": [
+        0,
+        0,
+        1
+      ],
+      "angular_velocity": [
+        0,
+        0,
+        1
+      ],
+      "aligned_gravity": [
+        -0.0,
+        1.0,
+        0.0
+      ],
+      "aligned_rate": [
+        0.0,
+        -1.0,
+        -0.0
+      ]
+    },
+    {
+      "gyro_type": 16,
+      "acceleration": [
+        -0.25,
+        0.5,
+        0.75
+      ],
+      "angular_velocity": [
+        1.25,
+        -2.5,
+        3.75
+      ],
+      "aligned_gravity": [
+        -0.5,
+        0.75,
+        -0.25
+      ],
+      "aligned_rate": [
+        -2.5,
+        -3.75,
+        -1.25
+      ]
+    },
+    {
+      "gyro_type": 17,
+      "acceleration": [
+        1,
+        0,
+        0
+      ],
+      "angular_velocity": [
+        1,
+        0,
+        0
+      ],
+      "aligned_gravity": [
+        -0.0,
+        -0.0,
+        -1.0
+      ],
+      "aligned_rate": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "gyro_type": 17,
+      "acceleration": [
+        0,
+        1,
+        0
+      ],
+      "angular_velocity": [
+        0,
+        1,
+        0
+      ],
+      "aligned_gravity": [
+        -1.0,
+        -0.0,
+        -0.0
+      ],
+      "aligned_rate": [
+        1.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "gyro_type": 17,
+      "acceleration": [
+        0,
+        0,
+        1
+      ],
+      "angular_velocity": [
+        0,
+        0,
+        1
+      ],
+      "aligned_gravity": [
+        -0.0,
+        -1.0,
+        -0.0
+      ],
+      "aligned_rate": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "gyro_type": 17,
+      "acceleration": [
+        -0.25,
+        0.5,
+        0.75
+      ],
+      "angular_velocity": [
+        1.25,
+        -2.5,
+        3.75
+      ],
+      "aligned_gravity": [
+        -0.5,
+        -0.75,
+        0.25
+      ],
+      "aligned_rate": [
+        -2.5,
+        3.75,
+        1.25
+      ]
+    },
+    {
+      "gyro_type": 26,
+      "acceleration": [
+        1,
+        0,
+        0
+      ],
+      "angular_velocity": [
+        1,
+        0,
+        0
+      ],
+      "aligned_gravity": [
+        0.0,
+        0.0,
+        -1.0
+      ],
+      "aligned_rate": [
+        -0.0,
+        -0.0,
+        1.0
+      ]
+    },
+    {
+      "gyro_type": 26,
+      "acceleration": [
+        0,
+        1,
+        0
+      ],
+      "angular_velocity": [
+        0,
+        1,
+        0
+      ],
+      "aligned_gravity": [
+        1.0,
+        0.0,
+        -0.0
+      ],
+      "aligned_rate": [
+        -1.0,
+        -0.0,
+        0.0
+      ]
+    },
+    {
+      "gyro_type": 26,
+      "acceleration": [
+        0,
+        0,
+        1
+      ],
+      "angular_velocity": [
+        0,
+        0,
+        1
+      ],
+      "aligned_gravity": [
+        0.0,
+        1.0,
+        -0.0
+      ],
+      "aligned_rate": [
+        -0.0,
+        -1.0,
+        0.0
+      ]
+    },
+    {
+      "gyro_type": 26,
+      "acceleration": [
+        -0.25,
+        0.5,
+        0.75
+      ],
+      "angular_velocity": [
+        1.25,
+        -2.5,
+        3.75
+      ],
+      "aligned_gravity": [
+        0.5,
+        0.75,
+        0.25
+      ],
+      "aligned_rate": [
+        2.5,
+        -3.75,
+        1.25
+      ]
+    },
+    {
+      "gyro_type": 28,
+      "acceleration": [
+        1,
+        0,
+        0
+      ],
+      "angular_velocity": [
+        1,
+        0,
+        0
+      ],
+      "aligned_gravity": [
+        -0.0,
+        -0.0,
+        -1.0
+      ],
+      "aligned_rate": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "gyro_type": 28,
+      "acceleration": [
+        0,
+        1,
+        0
+      ],
+      "angular_velocity": [
+        0,
+        1,
+        0
+      ],
+      "aligned_gravity": [
+        -1.0,
+        -0.0,
+        -0.0
+      ],
+      "aligned_rate": [
+        1.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "gyro_type": 28,
+      "acceleration": [
+        0,
+        0,
+        1
+      ],
+      "angular_velocity": [
+        0,
+        0,
+        1
+      ],
+      "aligned_gravity": [
+        -0.0,
+        -1.0,
+        -0.0
+      ],
+      "aligned_rate": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "gyro_type": 28,
+      "acceleration": [
+        -0.25,
+        0.5,
+        0.75
+      ],
+      "angular_velocity": [
+        1.25,
+        -2.5,
+        3.75
+      ],
+      "aligned_gravity": [
+        -0.5,
+        -0.75,
+        0.25
+      ],
+      "aligned_rate": [
+        -2.5,
+        3.75,
+        1.25
+      ]
+    },
+    {
+      "gyro_type": 36,
+      "acceleration": [
+        1,
+        0,
+        0
+      ],
+      "angular_velocity": [
+        1,
+        0,
+        0
+      ],
+      "aligned_gravity": [
+        0.0,
+        1.0,
+        0.0
+      ],
+      "aligned_rate": [
+        -0.0,
+        -1.0,
+        -0.0
+      ]
+    },
+    {
+      "gyro_type": 36,
+      "acceleration": [
+        0,
+        1,
+        0
+      ],
+      "angular_velocity": [
+        0,
+        1,
+        0
+      ],
+      "aligned_gravity": [
+        1.0,
+        0.0,
+        0.0
+      ],
+      "aligned_rate": [
+        -1.0,
+        -0.0,
+        -0.0
+      ]
+    },
+    {
+      "gyro_type": 36,
+      "acceleration": [
+        0,
+        0,
+        1
+      ],
+      "angular_velocity": [
+        0,
+        0,
+        1
+      ],
+      "aligned_gravity": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "aligned_rate": [
+        -0.0,
+        -0.0,
+        -1.0
+      ]
+    },
+    {
+      "gyro_type": 36,
+      "acceleration": [
+        -0.25,
+        0.5,
+        0.75
+      ],
+      "angular_velocity": [
+        1.25,
+        -2.5,
+        3.75
+      ],
+      "aligned_gravity": [
+        0.5,
+        -0.25,
+        0.75
+      ],
+      "aligned_rate": [
+        2.5,
+        -1.25,
+        -3.75
+      ]
+    },
+    {
+      "gyro_type": 145,
+      "acceleration": [
+        1,
+        0,
+        0
+      ],
+      "angular_velocity": [
+        1,
+        0,
+        0
+      ],
+      "aligned_gravity": [
+        0.0,
+        -0.0,
+        1.0
+      ],
+      "aligned_rate": [
+        -0.0,
+        0.0,
+        -1.0
+      ]
+    },
+    {
+      "gyro_type": 145,
+      "acceleration": [
+        0,
+        1,
+        0
+      ],
+      "angular_velocity": [
+        0,
+        1,
+        0
+      ],
+      "aligned_gravity": [
+        1.0,
+        -0.0,
+        0.0
+      ],
+      "aligned_rate": [
+        -1.0,
+        0.0,
+        -0.0
+      ]
+    },
+    {
+      "gyro_type": 145,
+      "acceleration": [
+        0,
+        0,
+        1
+      ],
+      "angular_velocity": [
+        0,
+        0,
+        1
+      ],
+      "aligned_gravity": [
+        0.0,
+        -1.0,
+        0.0
+      ],
+      "aligned_rate": [
+        -0.0,
+        1.0,
+        -0.0
+      ]
+    },
+    {
+      "gyro_type": 145,
+      "acceleration": [
+        -0.25,
+        0.5,
+        0.75
+      ],
+      "angular_velocity": [
+        1.25,
+        -2.5,
+        3.75
+      ],
+      "aligned_gravity": [
+        0.5,
+        -0.75,
+        -0.25
+      ],
+      "aligned_rate": [
+        2.5,
+        3.75,
+        -1.25
+      ]
+    },
+    {
+      "gyro_type": 147,
+      "acceleration": [
+        1,
+        0,
+        0
+      ],
+      "angular_velocity": [
+        1,
+        0,
+        0
+      ],
+      "aligned_gravity": [
+        -0.0,
+        0.0,
+        1.0
+      ],
+      "aligned_rate": [
+        0.0,
+        -0.0,
+        -1.0
+      ]
+    },
+    {
+      "gyro_type": 147,
+      "acceleration": [
+        0,
+        1,
+        0
+      ],
+      "angular_velocity": [
+        0,
+        1,
+        0
+      ],
+      "aligned_gravity": [
+        -1.0,
+        0.0,
+        0.0
+      ],
+      "aligned_rate": [
+        1.0,
+        -0.0,
+        -0.0
+      ]
+    },
+    {
+      "gyro_type": 147,
+      "acceleration": [
+        0,
+        0,
+        1
+      ],
+      "angular_velocity": [
+        0,
+        0,
+        1
+      ],
+      "aligned_gravity": [
+        -0.0,
+        1.0,
+        0.0
+      ],
+      "aligned_rate": [
+        0.0,
+        -1.0,
+        -0.0
+      ]
+    },
+    {
+      "gyro_type": 147,
+      "acceleration": [
+        -0.25,
+        0.5,
+        0.75
+      ],
+      "angular_velocity": [
+        1.25,
+        -2.5,
+        3.75
+      ],
+      "aligned_gravity": [
+        -0.5,
+        0.75,
+        -0.25
+      ],
+      "aligned_rate": [
+        -2.5,
+        -3.75,
+        -1.25
+      ]
+    },
+    {
+      "gyro_type": 152,
+      "acceleration": [
+        1,
+        0,
+        0
+      ],
+      "angular_velocity": [
+        1,
+        0,
+        0
+      ],
+      "aligned_gravity": [
+        -1.0,
+        -0.0,
+        -0.0
+      ],
+      "aligned_rate": [
+        1.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "gyro_type": 152,
+      "acceleration": [
+        0,
+        1,
+        0
+      ],
+      "angular_velocity": [
+        0,
+        1,
+        0
+      ],
+      "aligned_gravity": [
+        -0.0,
+        -1.0,
+        -0.0
+      ],
+      "aligned_rate": [
+        0.0,
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "gyro_type": 152,
+      "acceleration": [
+        0,
+        0,
+        1
+      ],
+      "angular_velocity": [
+        0,
+        0,
+        1
+      ],
+      "aligned_gravity": [
+        -0.0,
+        -0.0,
+        -1.0
+      ],
+      "aligned_rate": [
+        0.0,
+        0.0,
+        1.0
+      ]
+    },
+    {
+      "gyro_type": 152,
+      "acceleration": [
+        -0.25,
+        0.5,
+        0.75
+      ],
+      "angular_velocity": [
+        1.25,
+        -2.5,
+        3.75
+      ],
+      "aligned_gravity": [
+        0.25,
+        -0.5,
+        -0.75
+      ],
+      "aligned_rate": [
+        1.25,
+        -2.5,
+        3.75
+      ]
+    }
+  ],
+  "no_extra_info_filter": {
+    "X4 Air": 10,
+    "X4": 10,
+    "X5": 10,
+    "X6": 10,
+    "X3": 10,
+    "ONE X2": 10,
+    "ONE RS": 10,
+    "ONE R": 10,
+    "ONE": 10
+  },
+  "subtype_filters": [
+    {
+      "subtype": 0,
+      "result": 10
+    },
+    {
+      "subtype": 7,
+      "result": 10
+    },
+    {
+      "subtype": 8,
+      "result": 6
+    },
+    {
+      "subtype": 9,
+      "result": 10
+    }
+  ],
+  "batch_dispatch": [
+    {
+      "requested_filter": 10,
+      "timestamps": [],
+      "prior_interval": 1,
+      "interval": 1.0,
+      "selected_filter": 10,
+      "target": null,
+      "error": -1
+    },
+    {
+      "requested_filter": 10,
+      "timestamps": [
+        0
+      ],
+      "prior_interval": 0,
+      "interval": 0.0,
+      "selected_filter": 6,
+      "target": null,
+      "error": -2
+    },
+    {
+      "requested_filter": 10,
+      "timestamps": [
+        0
+      ],
+      "prior_interval": 1,
+      "interval": 1.0,
+      "selected_filter": 6,
+      "target": "WithFilter",
+      "error": null
+    },
+    {
+      "requested_filter": 10,
+      "timestamps": [
+        0,
+        1
+      ],
+      "prior_interval": 1,
+      "interval": 1.0,
+      "selected_filter": 6,
+      "target": "WithFilter",
+      "error": null
+    },
+    {
+      "requested_filter": 10,
+      "timestamps": [
+        0,
+        1,
+        2
+      ],
+      "prior_interval": 0,
+      "interval": 1.0,
+      "selected_filter": 10,
+      "target": "WithBoxGravityFilter",
+      "error": null
+    },
+    {
+      "requested_filter": 10,
+      "timestamps": [
+        0,
+        1,
+        3,
+        6
+      ],
+      "prior_interval": 1,
+      "interval": 2.0,
+      "selected_filter": 10,
+      "target": "WithBoxGravityFilter",
+      "error": null
+    },
+    {
+      "requested_filter": 10,
+      "timestamps": [
+        0,
+        0,
+        0
+      ],
+      "prior_interval": 1,
+      "interval": 0.0,
+      "selected_filter": 10,
+      "target": null,
+      "error": -2
+    },
+    {
+      "requested_filter": 10,
+      "timestamps": [
+        2,
+        1,
+        0
+      ],
+      "prior_interval": 1,
+      "interval": -1.0,
+      "selected_filter": 10,
+      "target": null,
+      "error": -2
+    },
+    {
+      "requested_filter": 6,
+      "timestamps": [
+        0,
+        1,
+        2
+      ],
+      "prior_interval": 1,
+      "interval": 1.0,
+      "selected_filter": 6,
+      "target": "WithFilter",
+      "error": null
+    },
+    {
+      "requested_filter": 21,
+      "timestamps": [
+        0,
+        1,
+        2
+      ],
+      "prior_interval": 1,
+      "interval": 1.0,
+      "selected_filter": 21,
+      "target": "OfflineVQF",
+      "error": null
+    }
+  ],
+  "timing": [
+    {
+      "exposure_ms": 1000,
+      "delay_ms": 0,
+      "shutter_seconds": 0.004,
+      "sweep_ms": 20,
+      "filter_type": 10,
+      "effective_delay_ms": 0.0,
+      "center_ms": 998.0
+    },
+    {
+      "exposure_ms": 1000,
+      "delay_ms": 1.2,
+      "shutter_seconds": 0.004,
+      "sweep_ms": 20,
+      "filter_type": 10,
+      "effective_delay_ms": 1.2000000476837158,
+      "center_ms": 999.2000000476837
+    },
+    {
+      "exposure_ms": 1000,
+      "delay_ms": 1.2,
+      "shutter_seconds": 0.004,
+      "sweep_ms": 20,
+      "filter_type": 6,
+      "effective_delay_ms": 0.20000000298023224,
+      "center_ms": 998.2000000029802
+    },
+    {
+      "exposure_ms": 1000,
+      "delay_ms": 1.2,
+      "shutter_seconds": 0.004,
+      "sweep_ms": 0,
+      "filter_type": 10,
+      "effective_delay_ms": null,
+      "center_ms": null
+    },
+    {
+      "exposure_ms": 2001.25,
+      "delay_ms": -0.7,
+      "shutter_seconds": 0.03333333333333333,
+      "sweep_ms": 21.244,
+      "filter_type": 10,
+      "effective_delay_ms": -0.699999988079071,
+      "center_ms": 1983.8833333452542
+    }
+  ]
+}

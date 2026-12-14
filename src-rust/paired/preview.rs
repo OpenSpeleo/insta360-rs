@@ -28,8 +28,7 @@ pub struct PreviewSelection {
     /// Advance by this many actual pairs, preserving the final pair at EOF.
     pub advance: NonZeroU32,
     /// Then advance until this recording time, preserving the final pair at EOF.
-    /// This display clock uses the same microsecond timestamps as FramePair;
-    /// lens synchronization itself retains its exact rational PTS comparison.
+    /// Compare the source presentation ticks before rounding for display.
     pub not_before: Option<Duration>,
 }
 
@@ -488,6 +487,39 @@ impl PairedPreviewReader {
             .transpose()
     }
 
+    /// Reposition at a previously displayed pair, leaving its immediate successor
+    /// ready for playback. Rounded display time is only a seek hint.
+    pub fn seek_exact_pair(
+        &mut self,
+        target: &FramePair,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<FramePair> {
+        let chapter = self
+            .chapters
+            .get(target.chapter_index)
+            .ok_or_else(|| invalid("pair chapter is outside the recording"))?;
+        target.identity().validate_clock()?;
+        let hint = Duration::from_micros(target.timestamp_micros.saturating_sub(1).max(0) as u64);
+        let mut next = self.seek_pair(hint.max(chapter.start), cancel.clone())?;
+        while let Some(pair) = next {
+            if pair.identity() == target.identity() {
+                return Ok(pair);
+            }
+            if pair.chapter_index != target.chapter_index
+                || compare_pts(
+                    pair.a_pts,
+                    pair.a_time_base,
+                    target.a_pts,
+                    target.a_time_base,
+                ) >= 0
+            {
+                break;
+            }
+            next = self.next_pair(cancel.clone())?;
+        }
+        Err(invalid("the displayed pair no longer exists in the source"))
+    }
+
     /// Reads the next exact pair without seeking or estimating frame duration.
     /// A new reader starts at the recording origin. After `frame_at`, reading
     /// continues with its immediate successor; EOF remains EOF until a new seek.
@@ -533,7 +565,22 @@ impl PairedPreviewReader {
         };
         for consumed in 1..max_pairs {
             let before_clock = selection.not_before.is_some_and(|time| {
-                Duration::from_micros(candidate.pair.timestamp_micros.max(0) as u64) < time
+                let pair = &candidate.pair;
+                match (&self.backend, candidate.origins) {
+                    (
+                        PreviewBackend::Packed {
+                            reader: Some(reader),
+                            ..
+                        },
+                        _,
+                    ) => reader.pair_before(pair, time),
+                    (PreviewBackend::Lenses(_), Some(origins)) => time
+                        .checked_sub(self.chapters[pair.chapter_index].start)
+                        .is_some_and(|local| {
+                            pts_before_time(pair.a_pts, origins[0], pair.a_time_base, local)
+                        }),
+                    _ => unreachable!("validated native pair has no decoder origin"),
+                }
             });
             if consumed >= u64::from(selection.advance.get()) && !before_clock {
                 break;

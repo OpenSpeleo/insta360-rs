@@ -77,6 +77,9 @@ class Stabilization:
     OFF: ClassVar[Stabilization]
     FLOW_STATE: ClassVar[Stabilization]
     DIRECTION_LOCK: ClassVar[Stabilization]
+    STUDIO_FLOW_STATE: ClassVar[Stabilization]
+    STUDIO_DIRECTION_LOCK: ClassVar[Stabilization]
+    def unavailable_reason(self) -> str | None: ...
 
 class RollingShutterCorrection:
     AUTO: ClassVar[RollingShutterCorrection]

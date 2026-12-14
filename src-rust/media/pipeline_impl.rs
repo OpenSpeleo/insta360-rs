@@ -21,7 +21,7 @@ use crate::{
     VideoExportOptions,
 };
 
-use super::stabilization::FileStabilizer;
+use super::stabilization::{FileStabilizer, MotionSelection};
 use super::{temporary_output_path, ExportContext, ExportEvent, ExportPhase, ExportProgress};
 use crate::motion::FrameMotion;
 use crate::stitch::{PreparedStitchPlan, StitchPlanner, StitchSource};
@@ -120,7 +120,7 @@ pub(super) fn export_frames(
                 inputs.clone(),
                 attempt_config,
                 output_dir.clone(),
-                selection.clone(),
+                &selection,
                 options.clone(),
                 context.clone(),
                 started,
@@ -136,7 +136,7 @@ fn export_frames_attempt(
     inputs: InputSet,
     config: StitchConfig,
     output_dir: PathBuf,
-    selection: FrameSelection,
+    selection: &FrameSelection,
     options: ImageExportOptions,
     context: ExportContext,
     started: Instant,
@@ -167,19 +167,19 @@ fn export_frames_attempt(
         })
     };
     let mut selection = SelectionPlan::new(selection)?;
-    let start = Duration::from_micros(selection.first_seek_timestamp().unwrap_or(0) as u64);
+    let start = selection.first_seek_timestamp();
     let mut reader = crate::PairedReader::open(&sequence, start)?;
-    let x4 = sequence.supports_scoped_motion();
-    let motion_range = if x4
-        && (selection.kind == SelectionKind::Indices
-            || config.stabilization != crate::Stabilization::Off)
+    let sparse_seeks = sequence.supports_sparse_seeks();
+    let samples = if (sparse_seeks && selection.kind == SelectionKind::Indices)
+        || (sequence.supports_scoped_motion() && config.stabilization != crate::Stabilization::Off)
     {
-        reader
-            .ordinal_timestamps()?
-            .map_or(Ok(None), |times| selection.resolve_times(&times))
+        reader.ordinal_timestamps()?
     } else {
-        Ok(None)
+        None
     };
+    let motion_range = samples
+        .as_ref()
+        .map_or(Ok(None), |samples| selection.resolve_times(samples));
     let mut renderer = RecordingFrameRenderer::for_attempt(
         sequence.clone(),
         config,
@@ -187,8 +187,8 @@ fn export_frames_attempt(
         fallback,
         &context,
     )?;
-    if let Ok(Some((first, last))) = &motion_range {
-        renderer.set_motion_range(*first, *last);
+    if let Ok(Some(selection)) = &motion_range {
+        renderer.select_motion(*selection);
     }
     let prepared = renderer.prepare(0, projection, &context.cancel)?;
     renderer.emit_preparation(&context);
@@ -215,10 +215,10 @@ fn export_frames_attempt(
     let mut previous_source_time = None;
     let mut seek_next = true;
     loop {
-        if seek_next && x4 && selection.kind != SelectionKind::Indices {
+        if seek_next && sparse_seeks && selection.kind != SelectionKind::Indices {
             // A later independently decodable GOP can follow damaged pictures.
             // Preserve cached decoder state for selections within the same GOP.
-            let seek = Duration::from_micros(selection.targets[selection.next].value);
+            let seek = selection.targets[selection.next].time;
             reader.advance_to(seek, previous_source_time)?;
         }
         let Some(pair) = reader.next_pair(&context.cancel)? else {
@@ -239,7 +239,19 @@ fn export_frames_attempt(
             last_progress_frame = synchronized_index;
         }
 
-        let requested = selection.matches(synchronized_index, timestamp)?;
+        let index = if selection.kind == SelectionKind::IndexedTimestamps {
+            samples
+                .as_ref()
+                .and_then(|track| track.index_of(pair.a_pts, pair.a_time_base))
+                .ok_or_else(|| {
+                    Error::InvalidMedia(
+                        "decoded frame is absent from the source sample table".into(),
+                    )
+                })? as u64
+        } else {
+            synchronized_index
+        };
+        let requested = selection.take_matches(index, |time| reader.pair_before(&pair, time))?;
         synchronized_index = synchronized_index
             .checked_add(1)
             .ok_or_else(|| Error::InvalidMedia("decoded frame index overflow".into()))?;
@@ -382,8 +394,8 @@ enum VideoRangeDecision {
 }
 
 struct VideoRange {
-    start_timestamp: i64,
-    end_timestamp: Option<i64>,
+    start: Duration,
+    end: Option<Duration>,
     first_included_timestamp: Option<i64>,
 }
 
@@ -393,73 +405,69 @@ impl VideoRange {
         duration: Option<Duration>,
         source_duration: Option<Duration>,
     ) -> Result<Self> {
-        if duration.is_some_and(|duration| duration.is_zero()) {
+        let start = start.unwrap_or_default();
+        if duration == Some(Duration::ZERO) {
             return Err(Error::InvalidMedia(
                 "video export duration must be greater than zero".into(),
             ));
         }
-        let start_timestamp = duration_to_i64_micros(start.unwrap_or_default())?;
-        let end_timestamp = duration
-            .map(duration_to_i64_micros)
-            .transpose()?
-            .map(|duration| {
-                start_timestamp.checked_add(duration).ok_or_else(|| {
+        duration_to_i64_micros(start)?;
+        let end = duration
+            .map(|length| {
+                start.checked_add(length).ok_or_else(|| {
                     Error::InvalidMedia("video export interval timestamp overflowed".into())
                 })
             })
             .transpose()?;
-        if let Some(source_duration) = source_duration {
-            let source_end = duration_to_i64_micros(source_duration)?;
-            if start_timestamp >= source_end {
+        if let Some(end) = end {
+            duration_to_i64_micros(end)?;
+        }
+        if let Some(source) = source_duration {
+            if start >= source {
                 return Err(Error::InvalidMedia(format!(
                     "video export start {:.6}s is outside the {:.6}s recording",
-                    start_timestamp as f64 / 1_000_000.0,
-                    source_end as f64 / 1_000_000.0,
+                    start.as_secs_f64(),
+                    source.as_secs_f64()
                 )));
             }
         }
         Ok(Self {
-            start_timestamp,
-            end_timestamp,
+            start,
+            end,
             first_included_timestamp: None,
         })
     }
 
     #[cfg(test)]
     fn seek_timestamp(&self) -> Option<i64> {
-        (self.start_timestamp > 0).then_some(self.start_timestamp)
+        (!self.start.is_zero()).then_some(self.start.as_micros() as i64)
     }
 
     fn effective_duration(&self, source_duration: Option<Duration>) -> Option<Duration> {
-        let source_end = source_duration.and_then(|duration| duration_to_i64_micros(duration).ok());
-        let end = match (self.end_timestamp, source_end) {
-            (Some(requested), Some(source)) => requested.min(source),
-            (Some(requested), None) => requested,
-            (None, Some(source)) => source,
+        let end = match (self.end, source_duration) {
+            (Some(a), Some(b)) => a.min(b),
+            (Some(t), None) | (None, Some(t)) => t,
             (None, None) => return None,
         };
-        u64::try_from(end.saturating_sub(self.start_timestamp))
-            .ok()
-            .map(Duration::from_micros)
+        end.checked_sub(self.start)
     }
 
-    fn classify(&mut self, timestamp: FrameTimestamp) -> Result<VideoRangeDecision> {
+    fn classify(
+        &mut self,
+        timestamp: FrameTimestamp,
+        before: impl Fn(Duration) -> bool,
+    ) -> Result<VideoRangeDecision> {
         let FrameTimestamp::Pts(timestamp) = timestamp else {
-            if self.start_timestamp != 0 || self.end_timestamp.is_some() {
+            if !self.start.is_zero() || self.end.is_some() {
                 return Err(Error::InvalidMedia(
-                    "timestamp-bounded video export requires presentation timestamps on both tracks"
-                        .into(),
-                ));
+                    "timestamp-bounded video export requires presentation timestamps on both tracks".into()));
             }
             return Ok(VideoRangeDecision::Include(timestamp));
         };
-        if timestamp < self.start_timestamp {
+        if before(self.start) {
             return Ok(VideoRangeDecision::Before);
         }
-        if self
-            .end_timestamp
-            .is_some_and(|end_timestamp| timestamp >= end_timestamp)
-        {
+        if self.end.is_some_and(|end| !before(end)) {
             return Ok(VideoRangeDecision::End);
         }
         let first = *self.first_included_timestamp.get_or_insert(timestamp);
@@ -2306,7 +2314,7 @@ enum SelectionKind {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct SelectionTarget {
-    value: u64,
+    time: Duration,
     output_key: u64,
 }
 
@@ -2317,16 +2325,35 @@ struct SelectionPlan {
 }
 
 impl SelectionPlan {
-    fn new(selection: FrameSelection) -> Result<Self> {
-        let (kind, values) = match selection {
-            FrameSelection::Indices(values) => (SelectionKind::Indices, values),
-            FrameSelection::Timestamps(values) => (
-                SelectionKind::Timestamps,
-                values
-                    .into_iter()
-                    .map(|duration| duration_to_i64_micros(duration).map(|value| value as u64))
-                    .collect::<Result<Vec<_>>>()?,
-            ),
+    fn check_count(count: u128) -> Result<()> {
+        if count > MAX_SELECTIONS as u128 {
+            return Err(Error::InvalidMedia(format!(
+                "frame selection exceeds the {MAX_SELECTIONS}-frame safety limit"
+            )));
+        }
+        Ok(())
+    }
+
+    fn new(selection: &FrameSelection) -> Result<Self> {
+        let (kind, values) = match *selection {
+            FrameSelection::Indices(ref values) => {
+                Self::check_count(values.len() as u128)?;
+                let targets = values
+                    .iter()
+                    .map(|&index| (index, Duration::ZERO))
+                    .collect::<Vec<_>>();
+                (SelectionKind::Indices, targets)
+            }
+            FrameSelection::Timestamps(ref values) => {
+                Self::check_count(values.len() as u128)?;
+                let targets = values
+                    .iter()
+                    .map(|&duration| {
+                        duration_to_i64_micros(duration).map(|value| (value as u64, duration))
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                (SelectionKind::Timestamps, targets)
+            }
             FrameSelection::SampledRange {
                 start,
                 end,
@@ -2345,20 +2372,23 @@ impl SelectionPlan {
                 if frames_per_second_milli > 1_000_000_000 {
                     return Err(Error::InvalidMedia("sampled frame rate is too high".into()));
                 }
-                let start = duration_to_i64_micros(start)? as u64;
-                let end = duration_to_i64_micros(end)? as u64;
+                duration_to_i64_micros(end)?;
                 let rate = u128::from(frames_per_second_milli);
-                let count = u128::from(end - start) * rate / 1_000_000_000 + 1;
-                if count > MAX_SELECTIONS as u128 {
-                    return Err(Error::InvalidMedia(format!(
-                        "frame selection exceeds the {MAX_SELECTIONS}-frame safety limit"
-                    )));
-                }
-                // Round each rational target independently, as FFmpeg rounds
-                // presentation timestamps. Repeatedly adding a truncated period
-                // accumulates a full frame of error over long recordings.
+                let count = (end - start).as_nanos() * rate / 1_000_000_000_000 + 1;
+                Self::check_count(count)?;
+                // Derive each grid point independently. Floor the seek to the
+                // nanosecond so an exact rational source frame remains eligible.
                 let values = (0..count)
-                    .map(|index| start + ((index * 1_000_000_000 + rate / 2) / rate) as u64)
+                    .map(|index| {
+                        let ns = index * 1_000_000_000_000 / rate;
+                        let time = start
+                            + Duration::new(
+                                (ns / 1_000_000_000) as u64,
+                                (ns % 1_000_000_000) as u32,
+                            );
+                        let key = start.as_micros() + (index * 1_000_000_000 + rate / 2) / rate;
+                        (key as u64, time)
+                    })
                     .collect();
                 (SelectionKind::Timestamps, values)
             }
@@ -2369,20 +2399,17 @@ impl SelectionPlan {
                 "frame selection must contain at least one frame".into(),
             ));
         }
-        if values.len() > MAX_SELECTIONS {
-            return Err(Error::InvalidMedia(format!(
-                "frame selection exceeds the {MAX_SELECTIONS}-frame safety limit"
-            )));
-        }
         let mut values = values;
         values.sort_unstable();
         values.dedup();
+        if values.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return Err(Error::InvalidMedia(
+                "distinct timestamp requests share an output filename".into(),
+            ));
+        }
         let targets = values
             .into_iter()
-            .map(|value| SelectionTarget {
-                value,
-                output_key: value,
-            })
+            .map(|(output_key, time)| SelectionTarget { time, output_key })
             .collect();
         Ok(Self {
             kind,
@@ -2403,76 +2430,61 @@ impl SelectionPlan {
         self.next == self.targets.len()
     }
 
-    fn resolve_times(&mut self, times: &[i64]) -> Result<Option<(Duration, Duration)>> {
-        let range = match self.kind {
+    fn resolve_times(
+        &mut self,
+        track: &crate::container::PresentationTrack,
+    ) -> Result<Option<MotionSelection>> {
+        let (first, last) = match self.kind {
             SelectionKind::Indices => {
                 for target in &mut self.targets {
-                    let time = usize::try_from(target.output_key)
+                    let nanos = usize::try_from(target.output_key)
                         .ok()
-                        .and_then(|i| times.get(i))
+                        .and_then(|index| track.relative_nanos(index))
                         .ok_or_else(|| {
                             Error::InvalidMedia(format!(
                                 "frame index {} is outside the recording",
                                 target.output_key
                             ))
                         })?;
-                    target.value = u64::try_from(*time)
-                        .map_err(|_| Error::InvalidMedia("negative relative frame time".into()))?;
+                    target.time = Duration::from_nanos(nanos);
                 }
                 self.kind = SelectionKind::IndexedTimestamps;
                 (
-                    self.targets[0].value,
-                    self.targets[self.targets.len() - 1].value,
+                    self.targets[0].output_key as usize,
+                    self.targets[self.targets.len() - 1].output_key as usize,
                 )
             }
             SelectionKind::Timestamps => {
-                let at_or_after = |target: u64| {
-                    times
-                        .get(times.partition_point(|t| *t < target as i64))
-                        .copied()
-                };
-                let (Some(first), Some(last)) = (
-                    at_or_after(self.targets[0].value),
-                    at_or_after(self.targets[self.targets.len() - 1].value),
-                ) else {
+                let first = track.at_or_after(self.targets[0].time);
+                let last = track.at_or_after(self.targets[self.targets.len() - 1].time);
+                if last >= track.micros.len() {
                     return Ok(None);
-                };
-                (first as u64, last as u64)
+                }
+                (first, last)
             }
             SelectionKind::IndexedTimestamps => unreachable!("selection is resolved only once"),
         };
-        Ok(Some((
-            Duration::from_micros(range.0),
-            Duration::from_micros(range.1),
-        )))
+        Ok(Some(MotionSelection::Ordinals { first, last }))
     }
 
-    fn first_seek_timestamp(&self) -> Option<i64> {
-        (self.kind == SelectionKind::Timestamps && self.targets[0].value > 0)
-            .then(|| self.targets[0].value as i64)
+    fn first_seek_timestamp(&self) -> Duration {
+        self.targets[0].time
     }
 
-    fn matches(&mut self, frame_index: u64, timestamp: FrameTimestamp) -> Result<Vec<String>> {
-        let current = match self.kind {
-            SelectionKind::Indices => frame_index,
-            SelectionKind::Timestamps | SelectionKind::IndexedTimestamps => match timestamp {
-                FrameTimestamp::Pts(value) if value >= 0 => value as u64,
-                FrameTimestamp::Pts(_) => return Ok(Vec::new()),
-                FrameTimestamp::Sequence(_) => {
-                    return Err(Error::InvalidMedia(
-                        "timestamp selection requires presentation timestamps on both tracks"
-                            .into(),
-                    ));
-                }
-            },
-        };
-
+    fn take_matches(
+        &mut self,
+        current: u64,
+        before: impl Fn(Duration) -> bool,
+    ) -> Result<Vec<String>> {
         let mut matches = Vec::new();
         while let Some(target) = self.targets.get(self.next) {
-            if current < target.value {
+            if match self.kind {
+                SelectionKind::Timestamps => before(target.time),
+                _ => current < target.output_key,
+            } {
                 break;
             }
-            if self.kind != SelectionKind::Timestamps && current != target.value {
+            if self.kind != SelectionKind::Timestamps && current != target.output_key {
                 return Err(Error::InvalidMedia(format!(
                     "decoded video skipped requested frame index {}",
                     target.output_key
@@ -3851,71 +3863,70 @@ mod tests {
     #[test]
     fn normalizes_and_deduplicates_index_selection() {
         let mut plan =
-            SelectionPlan::new(FrameSelection::Indices(vec![7, 2, 7])).expect("valid selection");
-        assert!(plan
-            .matches(1, FrameTimestamp::Sequence(1))
-            .unwrap()
-            .is_empty());
-        assert_eq!(
-            plan.matches(2, FrameTimestamp::Sequence(2)).unwrap(),
-            ["00000002"]
-        );
-        assert_eq!(
-            plan.matches(7, FrameTimestamp::Sequence(7)).unwrap(),
-            ["00000007"]
-        );
+            SelectionPlan::new(&FrameSelection::Indices(vec![7, 2, 7])).expect("valid selection");
+        assert!(plan.take_matches(1, |_| false).unwrap().is_empty());
+        assert_eq!(plan.take_matches(2, |_| false).unwrap(), ["00000002"]);
+        assert_eq!(plan.take_matches(7, |_| false).unwrap(), ["00000007"]);
         assert!(plan.is_complete());
     }
 
     #[test]
     fn timestamp_selection_uses_first_frame_at_or_after_each_target() {
-        let mut plan = SelectionPlan::new(FrameSelection::Timestamps(vec![
+        let mut plan = SelectionPlan::new(&FrameSelection::Timestamps(vec![
             Duration::from_micros(1_000),
             Duration::from_micros(1_500),
         ]))
         .expect("valid selection");
         assert!(plan
-            .matches(0, FrameTimestamp::Pts(999))
+            .take_matches(0, |time| Duration::from_micros(999) < time)
             .unwrap()
             .is_empty());
         assert_eq!(
-            plan.matches(1, FrameTimestamp::Pts(2_000)).unwrap(),
+            plan.take_matches(1, |time| Duration::from_micros(2_000) < time)
+                .unwrap(),
             ["0000000000001000", "0000000000001500"]
         );
     }
 
     #[test]
     fn sampled_ranges_do_not_accumulate_rounding_error() {
-        let plan = SelectionPlan::new(FrameSelection::SampledRange {
+        let plan = SelectionPlan::new(&FrameSelection::SampledRange {
             start: Duration::from_secs(10),
             end: Duration::from_secs(3_610),
             frames_per_second_milli: 30_000,
         })
         .expect("one hour at 30 FPS");
         assert_eq!(plan.len(), 108_001);
-        assert_eq!(plan.targets[1].value, 10_033_333);
-        assert_eq!(plan.targets[2].value, 10_066_667);
-        assert_eq!(plan.targets[108_000].value, 3_610_000_000);
+        assert_eq!(plan.targets[1].output_key, 10_033_333);
+        assert_eq!(plan.targets[2].output_key, 10_066_667);
+        assert_eq!(plan.targets[108_000].output_key, 3_610_000_000);
 
-        let fractional = SelectionPlan::new(FrameSelection::SampledRange {
+        let fractional = SelectionPlan::new(&FrameSelection::SampledRange {
             start: Duration::ZERO,
             end: Duration::from_secs(1_000),
             frames_per_second_milli: 29_970,
         })
         .expect("fractional frame rate");
         assert_eq!(fractional.len(), 29_971);
-        assert_eq!(fractional.targets[29_970].value, 1_000_000_000);
+        assert_eq!(fractional.targets[29_970].output_key, 1_000_000_000);
     }
 
     #[test]
     fn selections_reject_out_of_range_timestamps_and_excessive_counts() {
+        for selection in [
+            FrameSelection::Indices(vec![0; MAX_SELECTIONS + 1]),
+            FrameSelection::Timestamps(vec![Duration::MAX; MAX_SELECTIONS + 1]),
+        ] {
+            let error = SelectionPlan::new(&selection).err().unwrap();
+            assert!(error.to_string().contains("safety limit"));
+        }
         assert!(
-            SelectionPlan::new(FrameSelection::Timestamps(vec![Duration::from_micros(
+            SelectionPlan::new(&FrameSelection::Timestamps(vec![Duration::from_micros(
                 i64::MAX as u64 + 1
             ),]))
             .is_err()
         );
-        assert!(SelectionPlan::new(FrameSelection::SampledRange {
+        assert!(SelectionPlan::new(&FrameSelection::SampledRange {
             start: Duration::ZERO,
             end: Duration::from_secs(1_000_000),
             frames_per_second_milli: 30_000,
@@ -3938,19 +3949,39 @@ mod tests {
             Some(Duration::from_secs(2))
         );
         assert_eq!(
-            range.classify(FrameTimestamp::Pts(9_999_999)).unwrap(),
+            range
+                .classify(
+                    FrameTimestamp::Pts(9_999_999),
+                    |time| Duration::from_micros(9_999_999) < time
+                )
+                .unwrap(),
             VideoRangeDecision::Before
         );
         assert_eq!(
-            range.classify(FrameTimestamp::Pts(10_010_000)).unwrap(),
+            range
+                .classify(
+                    FrameTimestamp::Pts(10_010_000),
+                    |time| Duration::from_micros(10_010_000) < time
+                )
+                .unwrap(),
             VideoRangeDecision::Include(FrameTimestamp::Pts(0))
         );
         assert_eq!(
-            range.classify(FrameTimestamp::Pts(10_510_000)).unwrap(),
+            range
+                .classify(
+                    FrameTimestamp::Pts(10_510_000),
+                    |time| Duration::from_micros(10_510_000) < time
+                )
+                .unwrap(),
             VideoRangeDecision::Include(FrameTimestamp::Pts(500_000))
         );
         assert_eq!(
-            range.classify(FrameTimestamp::Pts(12_000_000)).unwrap(),
+            range
+                .classify(
+                    FrameTimestamp::Pts(12_000_000),
+                    |time| Duration::from_micros(12_000_000) < time
+                )
+                .unwrap(),
             VideoRangeDecision::End
         );
     }
@@ -3973,7 +4004,9 @@ mod tests {
             None,
         )
         .expect("range without known source duration");
-        assert!(range.classify(FrameTimestamp::Sequence(0)).is_err());
+        assert!(range
+            .classify(FrameTimestamp::Sequence(0), |_| false)
+            .is_err());
     }
 
     #[test]

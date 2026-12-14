@@ -54,6 +54,30 @@ pub struct FramePairIdentity {
     pub b_time_base: ffmpeg::Rational,
 }
 
+impl FramePairIdentity {
+    pub(crate) fn validate(self, sequence: &RecordingSequence) -> Result<()> {
+        if self.chapter_index >= sequence.chapters.len() {
+            return Err(invalid("pair chapter is outside the recording"));
+        }
+        self.validate_clock()
+    }
+
+    fn validate_clock(self) -> Result<()> {
+        if self.a_pts == ffmpeg::ffi::AV_NOPTS_VALUE || self.b_pts == ffmpeg::ffi::AV_NOPTS_VALUE {
+            return Err(invalid("pair identity has no presentation timestamp"));
+        }
+        for time_base in [self.a_time_base, self.b_time_base] {
+            if time_base.numerator() <= 0 || time_base.denominator() <= 0 {
+                return Err(invalid("pair identity has an invalid time base"));
+            }
+        }
+        if compare_pts(self.a_pts, self.a_time_base, self.b_pts, self.b_time_base) != 0 {
+            return Err(invalid("pair identity is not simultaneous"));
+        }
+        Ok(())
+    }
+}
+
 impl FramePair {
     /// Returns an identity unaffected by display-time rounding.
     pub fn identity(&self) -> FramePairIdentity {
@@ -135,20 +159,7 @@ impl PairedReader {
             .chapters
             .get(identity.chapter_index)
             .ok_or_else(|| invalid("pair chapter is outside the recording"))?;
-        for time_base in [identity.a_time_base, identity.b_time_base] {
-            if time_base.numerator() <= 0 || time_base.denominator() <= 0 {
-                return Err(invalid("pair identity has an invalid time base"));
-            }
-        }
-        if compare_pts(
-            identity.a_pts,
-            identity.a_time_base,
-            identity.b_pts,
-            identity.b_time_base,
-        ) != 0
-        {
-            return Err(invalid("pair identity is not simultaneous"));
-        }
+        identity.validate(sequence)?;
         let mut reader = Self::open(sequence, chapter.timeline_start)?;
         let current = reader
             .current
@@ -166,50 +177,67 @@ impl PairedReader {
         Ok(reader)
     }
 
-    /// Resolve original sample ordinals only when all source tables describe the
-    /// same pairs and each native tick survives the microsecond conversion.
-    pub(crate) fn ordinal_timestamps(&self) -> Result<Option<Vec<i64>>> {
+    /// Only optimize sparse access when the original tracks describe the same pairs.
+    pub(crate) fn ordinal_timestamps(&self) -> Result<Option<crate::container::PresentationTrack>> {
         let Some(current) = &self.current else {
             return Ok(None);
         };
         let chapter = &self.sequence.chapters[self.chapter_index];
-        let decoder = &current.decoders[0];
-        if current.decoders.iter().any(|d| {
-            i64::from(d.time_base.numerator()) * 1_000_000 < i64::from(d.time_base.denominator())
-        }) {
-            return Ok(None);
-        }
-        let mut primary = None;
+        let mut primary: Option<crate::container::PresentationTrack> = None;
         for path in chapter.inputs.paths() {
             let file =
                 std::fs::File::open(path).map_err(|error| crate::error::io_error(path, error))?;
             let mut reader = crate::InsvReader::new(file)?;
-            let tracks = match reader.video_presentation_timestamps() {
-                Ok(tracks) => tracks,
-                // Retain sequential ordinal selection for fragmented/edited
-                // layouts for which the container reader has no sample map.
+            let tracks = match reader.video_timing(false) {
+                Ok((tracks, _)) => tracks,
                 Err(Error::MissingCapability(_)) => return Ok(None),
                 Err(error) => return Err(error),
             };
-            for times in tracks {
-                if times.first() != Some(&current.origin_micros)
-                    || primary.as_ref().is_some_and(|first| *first != times)
+            for track in tracks {
+                if current
+                    .decoders
+                    .iter()
+                    .any(|d| track.index_of(d.start_pts, d.time_base) != Some(0))
+                    || primary
+                        .as_ref()
+                        .is_some_and(|first| !first.same_samples(&track))
                 {
                     return Ok(None);
                 }
-                primary.get_or_insert(times);
-            }
-        }
-        if let Some(times) = &mut primary {
-            for time in times {
-                let native = (*time).rescale((1, 1_000_000), decoder.time_base);
-                if native.rescale(decoder.time_base, (1, 1_000_000)) != *time {
-                    return Ok(None);
-                }
-                *time = relative_timestamp_micros(native, decoder.start_pts, decoder.time_base)?;
+                primary.get_or_insert(track);
             }
         }
         Ok(primary)
+    }
+
+    /// Compare a pair returned by this reader with an exclusive recording-time
+    /// boundary, before rounding its public presentation timestamp.
+    pub fn pair_before_time(&self, pair: &FramePair, time: Duration) -> Result<bool> {
+        let current = self
+            .current
+            .as_ref()
+            .ok_or_else(|| invalid("no active pair decoder"))?;
+        if pair.chapter_index != self.chapter_index
+            || pair.a_time_base != current.decoders[0].time_base
+            || pair.b_time_base != current.camera_decoder(1).time_base
+        {
+            return Err(invalid("pair belongs to a different decoder clock"));
+        }
+        pair.identity().validate(&self.sequence)?;
+        Ok(self.pair_before(pair, time))
+    }
+
+    /// Compare the returned pair on the exact recording clock, across chapter boundaries.
+    pub(crate) fn pair_before(&self, pair: &FramePair, time: Duration) -> bool {
+        let start = self.sequence.chapters[pair.chapter_index].timeline_start;
+        time.checked_sub(start).is_some_and(|local| {
+            pts_before_time(
+                pair.a_pts,
+                self.current.as_ref().expect("active pair decoder").decoders[0].start_pts,
+                pair.a_time_base,
+                local,
+            )
+        })
     }
 
     /// Reposition an image selection when a later GOP can be decoded
@@ -241,9 +269,7 @@ impl PairedReader {
         current.queues.iter_mut().for_each(VecDeque::clear);
         current.input_eof.fill(false);
         current.queued_bytes = 0;
-        // The sample-table timestamp is rounded to microseconds. Preserve the
-        // native frame on either side of that rounding boundary for matching.
-        current.discard_before = time.saturating_sub(Duration::from_micros(1));
+        current.discard_before = time;
         Ok(())
     }
 
@@ -357,9 +383,9 @@ impl PairedReader {
                 let global = micros(chapter.timeline_start)?
                     .checked_add(relative)
                     .ok_or_else(|| invalid("recording timestamp overflow"))?;
-                if global < micros(self.start)? {
-                    continue;
-                }
+                // receive already filtered against the exact chapter-relative PTS.
+                // Display micros round the chapter and frame separately and may
+                // fall just before an otherwise eligible recording-time request.
                 return Ok(Some(FramePair {
                     a,
                     b,
@@ -876,14 +902,24 @@ fn frame_bytes(frame: &ffmpeg::frame::Video) -> usize {
         .sum()
 }
 fn compare_pts(a: i64, a_base: ffmpeg::Rational, b: i64, b_base: ffmpeg::Rational) -> i32 {
-    unsafe { ffmpeg::ffi::av_compare_ts(a, a_base.into(), b, b_base.into()) }
+    // Rescaling either side to i64 can overflow even for valid time bases.
+    // A signed timestamp and two positive i32 factors fit exactly in i128.
+    let lhs = i128::from(a) * i128::from(a_base.numerator()) * i128::from(b_base.denominator());
+    let rhs = i128::from(b) * i128::from(b_base.numerator()) * i128::from(a_base.denominator());
+    lhs.cmp(&rhs) as i32
 }
 
 /// Compare relative source time without rounding either the origin or request.
 /// Positive i32 time bases and Duration's u64 seconds keep these products in i128.
 fn pts_before_time(pts: i64, origin: i64, time_base: ffmpeg::Rational, time: Duration) -> bool {
-    (i128::from(pts) - i128::from(origin)) * i128::from(time_base.numerator()) * 1_000_000_000
-        < time.as_nanos() as i128 * i128::from(time_base.denominator())
+    crate::container::compare_relative_time(
+        pts,
+        origin,
+        time_base.numerator() as u32,
+        time_base.denominator() as u32,
+        time,
+    )
+    .is_lt()
 }
 
 fn relative_timestamp_micros(pts: i64, origin: i64, time_base: ffmpeg::Rational) -> Result<i64> {
@@ -962,6 +998,8 @@ mod tests {
     #[test]
     fn rational_pairing_rejects_equal_rounded_microseconds() {
         assert_eq!(compare_pts(1, (1, 30).into(), 3000, (1, 90000).into()), 0);
+        assert_eq!(compare_pts(i64::MAX, (1, 1).into(), 1, (1, 2).into()), 1);
+        assert_eq!(compare_pts(1, (1, 2).into(), i64::MAX, (1, 1).into()), -1);
         assert_ne!(
             compare_pts(1, (1, 3_000_000).into(), 2, (1, 3_000_000).into()),
             0

@@ -4,6 +4,7 @@ mod fusion;
 pub mod preintegration;
 pub mod profile;
 pub(crate) mod readout;
+pub mod studio;
 
 pub use fusion::{AttitudeTrack, FusionDiagnostics, FusionOptions};
 pub use readout::{FrameMotion, ReadoutDirection, ReadoutPoseTable};
@@ -14,7 +15,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use crate::container::{ImuRange, InsvMetadata, VideoPtsMapType};
-use crate::types::Stabilization;
+use crate::types::{MotionMode, Stabilization};
 use crate::{Error, Result};
 
 const NORM_EPSILON: f64 = 1.0e-12;
@@ -444,7 +445,7 @@ impl MotionSample {
 /// Integrated relative camera orientations with a selected stabilization mode.
 #[derive(Clone, Debug)]
 pub struct Stabilizer {
-    mode: Stabilization,
+    mode: MotionMode,
     orientations: Vec<(Duration, Orientation)>,
     direction_anchor: Orientation,
 }
@@ -464,6 +465,7 @@ impl Stabilizer {
         mode: Stabilization,
         initial: Orientation,
     ) -> Result<Self> {
+        let mode = mode.motion_mode()?;
         let initial = initial.validate()?;
         if samples.is_empty() {
             return Err(Error::InvalidMedia(
@@ -536,7 +538,11 @@ impl Stabilizer {
 
     /// Returns the selected stabilization mode.
     pub fn mode(&self) -> Stabilization {
-        self.mode
+        match self.mode {
+            MotionMode::Off => Stabilization::Off,
+            MotionMode::FlowState => Stabilization::FlowState,
+            MotionMode::DirectionLock => Stabilization::DirectionLock,
+        }
     }
 
     /// Interpolates the integrated camera orientation at a media timestamp.
@@ -561,9 +567,9 @@ impl Stabilizer {
     pub fn correction_at(&self, timestamp: Duration) -> Orientation {
         let camera = self.orientation_at(timestamp);
         match self.mode {
-            Stabilization::Off => Orientation::IDENTITY,
-            Stabilization::DirectionLock => self.direction_anchor * camera.inverse(),
-            Stabilization::FlowState => {
+            MotionMode::Off => Orientation::IDENTITY,
+            MotionMode::DirectionLock => self.direction_anchor * camera.inverse(),
+            MotionMode::FlowState => {
                 let yaw = Orientation::from_axis_angle([0.0, 1.0, 0.0], camera.yaw_radians())
                     .unwrap_or(Orientation::IDENTITY);
                 yaw * camera.inverse()

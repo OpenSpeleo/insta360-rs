@@ -30,8 +30,9 @@ pub use pipeline_impl::{
 };
 
 pub use stabilization::{
-    inspect_motion_support, inspect_motion_support_in_range, ChapterMotionMetadata,
-    MetadataCaptureTiming, MetadataMotionObservation, MetadataMotionSegment, MotionSupport,
+    inspect_motion_support, inspect_motion_support_for, inspect_motion_support_in_range,
+    ChapterMotionMetadata, MetadataCaptureTiming, MetadataMotionObservation, MetadataMotionSegment,
+    MotionSelection, MotionSupport, MotionUnavailable,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +165,7 @@ pub struct Exporter {
 
 impl Exporter {
     pub fn new(inputs: InputSet, config: StitchConfig) -> Result<Self> {
+        config.stabilization.validate_capabilities()?;
         if let Some(projection) = config.projection {
             projection.validate()?;
         }

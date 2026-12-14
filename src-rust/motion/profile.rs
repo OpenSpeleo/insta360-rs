@@ -4,8 +4,11 @@
 //! into each calibrated lens and must not be applied to IMU measurements again.
 
 use super::readout::ReadoutDirection;
+use super::studio::StudioGyro;
 use super::MotionSample;
-use crate::container::{FileRotation, ImuRange, InsvMetadata, UnknownMetadataValue};
+use crate::container::{
+    CaptureOffsetVersion, FileRotation, ImuRange, InsvMetadata, UnknownMetadataValue,
+};
 use crate::profile::camera_profile_for_name;
 use crate::profile::recordings::{MotionRules, ReadoutPolicy};
 use crate::types::CameraModel;
@@ -28,6 +31,7 @@ pub struct CameraMotionProfile {
     factory_calibration: Option<RecordedImuCalibration>,
     rolling_readout_ms: Option<f64>,
     pub(crate) native_readout: bool,
+    pub(crate) transformed_tracks: bool,
     pub(crate) rules: MotionRules,
 }
 
@@ -80,7 +84,7 @@ impl CameraMotionProfile {
     /// Resolves a camera with a measured raw-to-projector basis and known IMU layout.
     pub fn from_metadata(metadata: &InsvMetadata) -> Result<Self> {
         let mut profile = Self::capture_profile(metadata)?;
-        profile.qualify_imu(metadata)?;
+        profile.qualify_imu(metadata, false)?;
         Ok(profile)
     }
 
@@ -110,13 +114,24 @@ impl CameraMotionProfile {
         Ok(Self {
             model,
             factory_calibration: None,
-            rolling_readout_ms: metadata.rolling_shutter_time,
+            rolling_readout_ms: metadata.rolling_shutter_time.filter(|_| {
+                !metadata
+                    .unknown_fields
+                    .iter()
+                    .any(|field| field.number == 25)
+            }),
             native_readout: false,
+            transformed_tracks: false,
             rules,
         })
     }
 
-    pub(crate) fn qualify_imu(&mut self, metadata: &InsvMetadata) -> Result<ImuRange> {
+    pub(crate) fn qualify_imu(
+        &mut self,
+        metadata: &InsvMetadata,
+        require_source: bool,
+    ) -> Result<ImuRange> {
+        self.qualify_source_offsets(metadata, require_source)?;
         if metadata
             .unknown_fields
             .iter()
@@ -132,6 +147,53 @@ impl CameraMotionProfile {
         super::validate_imu_range(range)?;
         self.factory_calibration = parse_factory_calibration(metadata)?;
         Ok(range)
+    }
+
+    // Native rendering also requires the measured mounting. An original
+    // calibration cannot supply a missing primary, and no alternate projector
+    // calibration may contradict the selected sensor convention.
+    fn qualify_source_offsets(&self, metadata: &InsvMetadata, require_source: bool) -> Result<()> {
+        let unavailable = || {
+            Error::MissingCapability(
+                "recorded lens calibration cannot establish the projector gyro basis".into(),
+            )
+        };
+        if matches!(
+            metadata.capture_offset_version,
+            Some(CaptureOffsetVersion::V8 | CaptureOffsetVersion::Other(_))
+        ) || metadata.unknown_fields.iter().any(|field| {
+            matches!(field.number, 5 | 17 | 111 | 112 | 136)
+                && !matches!(&field.value, UnknownMetadataValue::LengthDelimited(bytes)
+                        if field.number != 136 && bytes.is_empty())
+        }) {
+            return Err(unavailable());
+        }
+        if StudioGyro::primary_offset(metadata)?.is_none() {
+            // Only standalone normalization can omit all optical data. A
+            // partially specified file cannot select the camera's default.
+            if !require_source
+                && metadata.offsets.is_empty()
+                && metadata
+                    .unknown_fields
+                    .iter()
+                    .all(|field| field.number != 197)
+            {
+                return Ok(());
+            }
+            return Err(Error::MissingCapability(
+                "missing current source offset".into(),
+            ));
+        }
+        for offset in metadata
+            .offsets
+            .iter()
+            .filter(|o| matches!(o.version, 1 | 6))
+        {
+            if StudioGyro::from_offset(&self.model, offset)? != StudioGyro::QUALIFIED {
+                return Err(unavailable());
+            }
+        }
+        Ok(())
     }
 
     /// Rotates one observation into camera-body coordinates while preserving
@@ -181,6 +243,13 @@ impl CameraMotionProfile {
                 "rolling-shutter duration must be finite and nonnegative".into(),
             ));
         }
+        // Even a one-frame file has a finite representable camera clock.
+        // Each half of the sweep spans 500 microseconds per recorded ms.
+        if value > crate::timing::MAX_EXACT_CAMERA_MICROS as f64 / 500.0 {
+            return Err(Error::InvalidMedia(
+                "rolling-shutter duration exceeds the camera clock range".into(),
+            ));
+        }
         Ok(value / 1_000.0)
     }
 
@@ -203,6 +272,20 @@ impl CameraMotionProfile {
         &self,
         metadata: &InsvMetadata,
     ) -> Result<(ReadoutDirection, [f64; 2], f64)> {
+        // The public caller supplies the crop independently. Never combine
+        // this profile's sweep with another camera or source convention.
+        if metadata
+            .camera_profile()
+            .is_none_or(|p| p.camera != self.model)
+            || metadata.is_raw_gyro != Some(true)
+            || self.rolling_readout_ms != metadata.rolling_shutter_time
+            || metadata.unknown_fields.iter().any(|f| f.number == 25)
+        {
+            return Err(Error::MissingCapability(
+                "readout metadata does not match the motion profile".into(),
+            ));
+        }
+        self.qualify_source_offsets(metadata, false)?;
         let verified_unrotated = match self.rules.readout {
             ReadoutPolicy::Native(mode) => {
                 if !self.native_readout || !mode.matches_metadata(metadata) {
@@ -212,7 +295,14 @@ impl CameraMotionProfile {
                 }
                 matches!(metadata.file_rotation, None | Some(FileRotation::Degrees0))
             }
-            ReadoutPolicy::Recorded => metadata.file_rotation == Some(FileRotation::Degrees0),
+            ReadoutPolicy::Recorded => {
+                if self.transformed_tracks {
+                    return Err(Error::MissingCapability(
+                        "rolling-shutter correction requires identity track transforms".into(),
+                    ));
+                }
+                metadata.file_rotation == Some(FileRotation::Degrees0)
+            }
         };
         if !verified_unrotated
             || metadata
@@ -281,7 +371,7 @@ fn raw_to_body([x, y, z]: [f64; 3]) -> [f64; 3] {
     // that bridge reverses two axes of physical motion and amplifies camera
     // shake. Keep the two stages explicit; this is a discrete basis conversion,
     // not a fitted camera-specific correction.
-    let gyrostab = [-y, z, -x];
+    let gyrostab = super::studio::StudioGyro::QUALIFIED.rotate([x, y, z]);
     [-gyrostab[0], gyrostab[1], -gyrostab[2]]
 }
 
@@ -508,6 +598,72 @@ mod tests {
         assert!(X5MotionProfile::from_metadata(&value).is_err());
     }
 
+    fn source_offset(lens: u32, version: u8) -> crate::container::EmbeddedOffset {
+        let record = |x| {
+            format!(
+                "2_55_55_{x}_50_0_0_0_0_0_0_{}200_100_{lens}_",
+                "0_".repeat(13)
+            )
+        };
+        let word = (6u32 << 16) | (u32::from(version) << 8);
+        crate::container::EmbeddedOffset {
+            version: 6,
+            original: false,
+            value: format!("2_{}{}{word}", record(50), record(150)),
+        }
+    }
+
+    #[test]
+    fn source_gyro_basis_cannot_be_overridden_by_another_offset_copy() {
+        let mut value = metadata();
+        let mut profile = CameraMotionProfile::capture_profile(&value).unwrap();
+        assert!(profile.qualify_imu(&value, true).is_err());
+        value.offsets.push(source_offset(113, 4));
+        CameraMotionProfile::from_metadata(&value).unwrap();
+        let mut other = source_offset(113, 0);
+        other.original = true;
+        value.offsets.push(other);
+        for reverse in [false, true] {
+            if reverse {
+                value.offsets.reverse();
+            }
+            assert!(matches!(
+                CameraMotionProfile::from_metadata(&value),
+                Err(Error::MissingCapability(_))
+            ));
+        }
+        value.offsets = vec![source_offset(113, 4)];
+        value.offsets[0].value = value.offsets[0].value.replacen("_113_", "_131_", 1);
+        assert!(CameraMotionProfile::from_metadata(&value).is_err());
+        value.offsets = vec![source_offset(131, 4)];
+        assert!(CameraMotionProfile::from_metadata(&value).is_err());
+        value.offsets = vec![source_offset(113, 4)];
+        value.capture_offset_version = Some(CaptureOffsetVersion::V8);
+        assert!(CameraMotionProfile::from_metadata(&value).is_err());
+        value.capture_offset_version = None;
+        value.unknown_fields.push(UnknownMetadataField {
+            number: 111,
+            value: UnknownMetadataValue::LengthDelimited(b"malformed".to_vec()),
+        });
+        assert!(CameraMotionProfile::from_metadata(&value).is_err());
+    }
+
+    #[test]
+    fn air_aliases_cannot_inherit_a_projector_basis_from_raw_imu_or_offset_version() {
+        for name in ["Insta360 X4 Air", "X4AIR", "B2", "Insta360 B2"] {
+            let mut value = metadata();
+            value.camera_name = Some(name.into());
+            assert_eq!(value.camera_profile().unwrap().camera, CameraModel::X4Air);
+            assert!(CameraMotionProfile::from_metadata(&value).is_err());
+            for lens in [131, 142] {
+                for version in [0, 1, 2, 4] {
+                    value.offsets = vec![source_offset(lens, version)];
+                    assert!(CameraMotionProfile::from_metadata(&value).is_err());
+                }
+            }
+        }
+    }
+
     #[test]
     fn readout_uses_milliseconds_without_an_invented_default() {
         let mut metadata = metadata();
@@ -515,7 +671,13 @@ mod tests {
         assert!(
             (profile.rolling_readout_seconds().unwrap() - 0.011836874961853027).abs() < 1.0e-15
         );
-        for invalid in [None, Some(-1.0), Some(f64::NAN), Some(f64::INFINITY)] {
+        for invalid in [
+            None,
+            Some(-1.0),
+            Some(f64::NAN),
+            Some(f64::INFINITY),
+            Some(1e36),
+        ] {
             metadata.rolling_shutter_time = invalid;
             assert!(X5MotionProfile::from_metadata(&metadata)
                 .unwrap()
@@ -563,6 +725,53 @@ mod tests {
         assert!(profile.readout_profile(&metadata).is_err());
         metadata.crop_window.as_mut().unwrap().y_offset = 33;
         assert!(profile.readout_profile(&metadata).is_err());
+    }
+
+    #[test]
+    fn raw_profile_rejects_conflicting_or_non_panorama_metadata_without_offsets() {
+        let mut source = metadata();
+        source.ambiguous_metadata = true;
+        assert!(CameraMotionProfile::from_metadata(&source).is_err());
+        source.ambiguous_metadata = false;
+        source.file_category = Some(crate::container::FileCategory::Plane);
+        assert!(CameraMotionProfile::from_metadata(&source).is_err());
+    }
+
+    #[test]
+    fn readout_profile_cannot_lend_x5_timing_to_another_source() {
+        let mut source = metadata();
+        source.file_rotation = Some(FileRotation::Degrees0);
+        source.crop_window = Some(CropWindow {
+            source_width: 16,
+            source_height: 16,
+            destination_width: 16,
+            destination_height: 16,
+            x_offset: 0,
+            y_offset: 0,
+            unknown_fields: Vec::new(),
+        });
+        source.offsets = vec![source_offset(113, 4)];
+        let profile = X5MotionProfile::from_metadata(&source).unwrap();
+        profile.readout_profile(&source).unwrap();
+        let mut other = source.clone();
+        other.camera_name = Some("B2".into());
+        other.offsets = vec![source_offset(131, 4)];
+        assert!(profile.readout_profile(&other).is_err());
+        let mut other = source.clone();
+        other.rolling_shutter_time = Some(8.0);
+        assert!(profile.readout_profile(&other).is_err());
+        let mut other = source.clone();
+        other.offsets = vec![source_offset(113, 0)];
+        assert!(profile.readout_profile(&other).is_err());
+        source.unknown_fields.push(UnknownMetadataField {
+            number: 25,
+            value: UnknownMetadataValue::Varint(1),
+        });
+        assert!(profile.readout_profile(&source).is_err());
+        assert!(X5MotionProfile::from_metadata(&source)
+            .unwrap()
+            .rolling_readout_seconds()
+            .is_err());
     }
 
     #[test]

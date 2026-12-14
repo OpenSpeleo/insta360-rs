@@ -37,6 +37,24 @@ class StabilizationExports(ExportFixtureMixin, unittest.TestCase):
             rolling_shutter=api.RollingShutterCorrection.REQUIRED,
         )
 
+    def test_unqualified_studio_modes_reject_image_and_video_without_output(self):
+        source = self.moving_source()
+        for mode in (
+            api.Stabilization.STUDIO_FLOW_STATE,
+            api.Stabilization.STUDIO_DIRECTION_LOCK,
+        ):
+            with self.subTest(mode=mode):
+                self.assertTrue(mode.unavailable_reason())
+                config = self.config(mode)
+                frames = self.root / "no-frames"
+                video = self.root / "no-video.mp4"
+                with self.assertRaises(api.MissingCapabilityError):
+                    api.export_frames(source, frames, indices=[0], config=config)
+                with self.assertRaises(api.MissingCapabilityError):
+                    api.export_video(source, video, config=config)
+                self.assertFalse(frames.exists())
+                self.assertFalse(video.exists())
+
     def test_seek_and_full_decode_keep_identical_motion_anchor(self):
         source = self.moving_source()
         first_outputs = []

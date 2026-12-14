@@ -10,7 +10,9 @@ ENUM_MEMBERS = {
     "LensAccessory": "AUTO NONE CLIP_ON_LENS_GUARD ADHESIVE_SPHERE_LENS_GUARD PROTECTOR_A PROTECTOR_S PROTECTOR_AS ND16 ND32 ND64 ND128",
     "MountingAccessory": "AUTO NONE DIVE_BUDDY",
     "UnderwaterColorMode": "OFF AI",
-    "Stabilization": "OFF FLOW_STATE DIRECTION_LOCK",
+    "Stabilization": (
+        "OFF FLOW_STATE DIRECTION_LOCK STUDIO_FLOW_STATE STUDIO_DIRECTION_LOCK"
+    ),
     "RollingShutterCorrection": "AUTO OFF REQUIRED",
     "ProcessingBackend": "AUTO CPU GPU",
     "SeamMode": "FIXED DYNAMIC OPTICAL_FLOW AI",

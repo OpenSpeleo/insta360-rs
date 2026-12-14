@@ -29,6 +29,39 @@ fn yaw_samples() -> Vec<MotionSample> {
 }
 
 #[test]
+fn unqualified_studio_modes_round_trip_without_selecting_an_sdk_filter() {
+    let samples = yaw_samples();
+    for (mode, name) in [
+        (Stabilization::StudioFlowState, "StudioFlowState"),
+        (Stabilization::StudioDirectionLock, "StudioDirectionLock"),
+    ] {
+        let config = insta360_rs::StitchConfig {
+            stabilization: mode,
+            ..Default::default()
+        };
+        let encoded = serde_json::to_value(&config).unwrap();
+        assert_eq!(encoded["stabilization"], name);
+        assert_eq!(
+            serde_json::from_value::<insta360_rs::StitchConfig>(encoded).unwrap(),
+            config
+        );
+        let reason = mode.unavailable_reason().expect("unqualified algorithm");
+        assert!(matches!(
+            Stabilizer::new(&samples, mode),
+            Err(Error::MissingCapability(message)) if message == reason
+        ));
+    }
+    for mode in [
+        Stabilization::Off,
+        Stabilization::FlowState,
+        Stabilization::DirectionLock,
+    ] {
+        assert!(mode.unavailable_reason().is_none());
+        assert_eq!(Stabilizer::new(&samples, mode).unwrap().mode(), mode);
+    }
+}
+
+#[test]
 fn axis_angle_rotates_and_inverts_vectors() {
     let orientation =
         Orientation::from_axis_angle([0.0, 1.0, 0.0], FRAC_PI_2).expect("valid axis angle");

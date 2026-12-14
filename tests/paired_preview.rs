@@ -34,7 +34,7 @@ fn original_with_offset(
     missing_b: bool,
     offset: &str,
 ) -> PathBuf {
-    original_with_pattern(dir, name, b_frames, missing_b, offset, false)
+    original_with_pattern(dir, name, b_frames, missing_b, offset, false, "1")
 }
 
 fn original_with_pattern(
@@ -44,6 +44,7 @@ fn original_with_pattern(
     missing_b: bool,
     offset: &str,
     gaps: bool,
+    duration: &str,
 ) -> PathBuf {
     let path = dir.join(format!("{name}.insv"));
     let mut command = std::process::Command::new("ffmpeg");
@@ -53,11 +54,11 @@ fn original_with_pattern(
         "-f",
         "lavfi",
         "-i",
-        "testsrc2=size=64x64:rate=30:duration=1",
+        &format!("testsrc2=size=64x64:rate=30:duration={duration}"),
         "-f",
         "lavfi",
         "-i",
-        "testsrc2=size=64x64:rate=30:duration=1,hue=h=90",
+        &format!("testsrc2=size=64x64:rate=30:duration={duration},hue=h=90"),
     ]);
     if gaps {
         command.args([
@@ -179,6 +180,53 @@ fn random_access_preserves_every_native_pair_and_pixel_with_and_without_b_frames
 }
 
 #[test]
+fn fractional_chapter_seek_preserves_exact_eligibility() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = original_with_pattern(dir.path(), "first", false, false, "0", false, "0.96");
+    let second = original(dir.path(), "second", false, false);
+    let mut sequence = RecordingSequence::single(InputSet::new(vec![first]).unwrap()).unwrap();
+    let mut next = RecordingSequence::single(InputSet::new(vec![second]).unwrap())
+        .unwrap()
+        .chapters
+        .remove(0);
+    assert_eq!(sequence.duration, Duration::from_nanos(966_666_667));
+    next.timeline_start = sequence.duration;
+    sequence.duration += next.duration;
+    sequence.chapters.push(next);
+    let mut preview = PairedPreviewReader::new(&sequence, PreviewAcceleration::Software).unwrap();
+    // 29/30 + 1/30 seconds. Truncating the first chapter to micros and
+    // rounding the relative timestamp gives 999999, despite an eligible pair.
+    for ordinal in [1_i64, 2] {
+        let target = Duration::from_nanos(1_000_000_000 + (ordinal - 1) as u64);
+        let selected = preview.frame_at(target, cancel()).unwrap();
+        assert_eq!(selected.chapter_index, 1);
+        assert_eq!(
+            selected.a_pts * i64::from(selected.a_time_base.numerator()) * 30,
+            ordinal * i64::from(selected.a_time_base.denominator())
+        );
+        let serial = PairedReader::open(&sequence, target)
+            .unwrap()
+            .next_pair(&cancel())
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.identity(), serial.identity());
+        assert_eq!(selected.a.data(0), serial.a.data(0));
+        preview.prefetch_next(cancel()).unwrap();
+        let reopened = preview.seek_exact_pair(&selected, cancel()).unwrap();
+        assert_eq!(reopened.identity(), selected.identity());
+        let mut exact = PairedReader::open_at_pair(&sequence, selected.identity()).unwrap();
+        assert_eq!(
+            exact.next_pair(&cancel()).unwrap().unwrap().identity(),
+            selected.identity()
+        );
+        assert_eq!(
+            preview.next_pair(cancel()).unwrap().unwrap().identity(),
+            exact.next_pair(&cancel()).unwrap().unwrap().identity()
+        );
+    }
+}
+
+#[test]
 fn chapter_switches_and_reverse_track_order_keep_exact_camera_identity() {
     let dir = tempfile::tempdir().unwrap();
     let first = original(dir.path(), "first", true, false);
@@ -270,6 +318,25 @@ fn fractional_nonzero_origin_keeps_the_first_native_pair() {
                 Err(insta360_rs::Error::Cancelled)
             ));
         }
+    }
+    for (nanos, index) in [(33_333_200, 1), (33_333_333, 1), (33_333_334, 2)] {
+        let mut reader = PairedReader::open(&sequence, Duration::ZERO).unwrap();
+        let _ = reader.next_pair(&cancel()).unwrap().unwrap();
+        let pair = reader.next_pair(&cancel()).unwrap().unwrap();
+        let target = Duration::from_nanos(nanos);
+        assert_eq!(reader.pair_before_time(&pair, target).unwrap(), index == 2);
+        preview.frame_at(Duration::ZERO, cancel()).unwrap();
+        let next = preview
+            .next_selected_pair(
+                PreviewSelection {
+                    not_before: Some(target),
+                    ..Default::default()
+                },
+                cancel(),
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(next.a_pts, original_pts[index]);
     }
     // One nanosecond after the exact fractional first-frame interval must
     // select the following frame even though both requests truncate to 33333us.
@@ -523,12 +590,9 @@ fn exact_pair_reopening_rejects_invalid_native_identities() {
     let dir = tempfile::tempdir().unwrap();
     let path = original(dir.path(), "identity", false, false);
     let sequence = RecordingSequence::single(InputSet::new(vec![path]).unwrap()).unwrap();
-    let identity = PairedReader::open(&sequence, Duration::ZERO)
-        .unwrap()
-        .next_pair(&cancel())
-        .unwrap()
-        .unwrap()
-        .identity();
+    let mut preview = PairedPreviewReader::new(&sequence, PreviewAcceleration::Software).unwrap();
+    let mut pair = preview.frame_at(Duration::ZERO, cancel()).unwrap();
+    let identity = pair.identity();
     let mut invalid = identity;
     invalid.chapter_index = sequence.chapters.len();
     assert!(PairedReader::open_at_pair(&sequence, invalid).is_err());
@@ -536,7 +600,25 @@ fn exact_pair_reopening_rejects_invalid_native_identities() {
         invalid = identity;
         invalid.a_time_base = time_base.into();
         assert!(PairedReader::open_at_pair(&sequence, invalid).is_err());
+        pair.a_time_base = invalid.a_time_base;
+        assert!(preview.seek_exact_pair(&pair, cancel()).is_err());
     }
+    pair.a_time_base = identity.a_time_base;
+    for pts in [i64::MIN, identity.a_pts + 1] {
+        pair.a_pts = pts;
+        pair.b_pts = pts;
+        assert!(preview.seek_exact_pair(&pair, cancel()).is_err());
+    }
+    pair.a_pts = identity.a_pts;
+    pair.b_pts = identity.b_pts;
+    assert!(matches!(
+        preview.seek_exact_pair(&pair, Arc::new(AtomicBool::new(true))),
+        Err(insta360_rs::Error::Cancelled)
+    ));
+    assert_eq!(
+        preview.seek_exact_pair(&pair, cancel()).unwrap().identity(),
+        identity
+    );
     invalid = identity;
     invalid.b_pts += 1;
     assert!(PairedReader::open_at_pair(&sequence, invalid).is_err());
@@ -623,8 +705,15 @@ fn repeated_next_selection(
 fn selected_native_pairs_match_repeated_decoding_across_gaps_chapters_and_eof() {
     for b_frames in [false, true] {
         let dir = tempfile::tempdir().unwrap();
-        let first =
-            original_with_pattern(dir.path(), "selection-gap", b_frames, false, "0.067", true);
+        let first = original_with_pattern(
+            dir.path(),
+            "selection-gap",
+            b_frames,
+            false,
+            "0.067",
+            true,
+            "1",
+        );
         let second = original(dir.path(), "selection-next", b_frames, false);
         let mut sequence = RecordingSequence::single(InputSet::new(vec![first]).unwrap()).unwrap();
         let mut chapter = RecordingSequence::single(InputSet::new(vec![second]).unwrap())
@@ -695,7 +784,7 @@ fn selected_native_pairs_match_repeated_decoding_across_gaps_chapters_and_eof() 
 fn bounded_selection_preserves_pair_identity_through_a_clock_backlog_and_eof() {
     let dir = tempfile::tempdir().unwrap();
     // A real B-frame clip containing pictures 0..=4 and 16..=29 at 30 fps.
-    let path = original_with_pattern(dir.path(), "bounded-gap", true, false, "0", true);
+    let path = original_with_pattern(dir.path(), "bounded-gap", true, false, "0", true, "1");
     let sequence = RecordingSequence::single(InputSet::new(vec![path]).unwrap()).unwrap();
     let mut reference = PairedReader::open(&sequence, Duration::ZERO).unwrap();
     let mut reader = PairedPreviewReader::new(&sequence, PreviewAcceleration::Software).unwrap();

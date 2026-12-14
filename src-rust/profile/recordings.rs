@@ -54,7 +54,9 @@ pub(crate) struct MotionRules {
     pub capture: Option<NativeCapture>,
     pub readout: ReadoutPolicy,
     #[cfg(feature = "media")]
-    pub scoped_gravity_window_secs: Option<u8>,
+    pub recover_damaged_runs: bool,
+    #[cfg(feature = "media")]
+    pub gravity_fallback: Option<std::time::Duration>,
 }
 
 #[cfg(feature = "media")]
@@ -86,6 +88,9 @@ pub(crate) struct AuxiliaryLayout {
 #[derive(Default)]
 pub(crate) struct RecordingFormats {
     pub motion: Option<MotionRules>,
+    /// Sparse export can skip damaged pictures by seeking to a later GOP.
+    #[cfg(feature = "media")]
+    pub sparse_seeks: bool,
     #[cfg(feature = "media")]
     pub auxiliary: Option<AuxiliaryLayout>,
     #[cfg(feature = "media")]
@@ -103,7 +108,9 @@ const X4_MOTION: MotionRules = MotionRules {
         strict_layout: false,
     }),
     #[cfg(feature = "media")]
-    scoped_gravity_window_secs: Some(4),
+    recover_damaged_runs: true,
+    #[cfg(feature = "media")]
+    gravity_fallback: Some(std::time::Duration::from_secs(4)),
 };
 
 #[cfg(feature = "media")]
@@ -119,7 +126,9 @@ const X5_MOTION: MotionRules = MotionRules {
     capture: None,
     readout: ReadoutPolicy::Recorded,
     #[cfg(feature = "media")]
-    scoped_gravity_window_secs: None,
+    recover_damaged_runs: false,
+    #[cfg(feature = "media")]
+    gravity_fallback: None,
 };
 
 #[cfg(feature = "media")]
@@ -149,7 +158,9 @@ const X6_MOTION: MotionRules = MotionRules {
     capture: Some(X6_NATIVE),
     readout: ReadoutPolicy::Native(X6_NATIVE),
     #[cfg(feature = "media")]
-    scoped_gravity_window_secs: None,
+    recover_damaged_runs: false,
+    #[cfg(feature = "media")]
+    gravity_fallback: None,
 };
 
 #[cfg(feature = "media")]
@@ -180,6 +191,8 @@ impl CameraProfile {
             CameraModel::X4 => RecordingFormats {
                 motion: Some(X4_MOTION),
                 #[cfg(feature = "media")]
+                sparse_seeks: true,
+                #[cfg(feature = "media")]
                 auxiliary: Some(X4_AUXILIARY),
                 #[cfg(feature = "media")]
                 ilog_rec709_lut: None,
@@ -187,12 +200,16 @@ impl CameraProfile {
             CameraModel::X5 => RecordingFormats {
                 motion: Some(X5_MOTION),
                 #[cfg(feature = "media")]
+                sparse_seeks: false,
+                #[cfg(feature = "media")]
                 auxiliary: Some(X5_AUXILIARY),
                 #[cfg(feature = "media")]
                 ilog_rec709_lut: Some("studio-i-log-x5-rec709"),
             },
             CameraModel::X6 => RecordingFormats {
                 motion: Some(X6_MOTION),
+                #[cfg(feature = "media")]
+                sparse_seeks: false,
                 #[cfg(feature = "media")]
                 auxiliary: Some(X6_AUXILIARY),
                 #[cfg(feature = "media")]

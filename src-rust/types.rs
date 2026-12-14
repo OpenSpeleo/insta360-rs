@@ -192,11 +192,55 @@ pub enum CalibrationPolicy {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
 pub enum Stabilization {
+    /// Bypass motion correction.
     Off,
+    /// Level the horizon while preserving the measured heading.
     FlowState,
+    /// Level the horizon and hold the initial heading.
     #[default]
     DirectionLock,
+    /// Request Studio's smoothing pipeline. Currently unavailable.
+    StudioFlowState,
+    /// Request Studio's fixed-heading pipeline. Currently unavailable.
+    StudioDirectionLock,
+}
+
+/// Only implemented modes can reach a pose calculation.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum MotionMode {
+    Off,
+    FlowState,
+    DirectionLock,
+}
+
+impl Stabilization {
+    fn resolve(self) -> Result<MotionMode, &'static str> {
+        match self {
+            Self::Off => Ok(MotionMode::Off),
+            Self::FlowState => Ok(MotionMode::FlowState),
+            Self::DirectionLock => Ok(MotionMode::DirectionLock),
+            Self::StudioFlowState | Self::StudioDirectionLock => {
+                Err("Studio stabilization has no qualified filter and projection pipeline")
+            }
+        }
+    }
+
+    /// Returns a mode limitation before inspecting source telemetry or render resources.
+    pub fn unavailable_reason(self) -> Option<&'static str> {
+        self.resolve().err()
+    }
+
+    /// Rejects algorithms without a qualified implementation, independent of the recording.
+    pub fn validate_capabilities(self) -> crate::Result<()> {
+        self.motion_mode().map(|_| ())
+    }
+
+    pub(crate) fn motion_mode(self) -> crate::Result<MotionMode> {
+        self.resolve()
+            .map_err(|reason| crate::Error::MissingCapability(reason.into()))
+    }
 }
 
 /// Whether to correct rotation during each sensor's frame readout.

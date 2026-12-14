@@ -1,6 +1,9 @@
 //! File-level camera-clock alignment and gravity-referenced stabilization.
 
 mod metadata_runs;
+mod selection;
+use crate::container::PresentationTrack;
+pub use selection::MotionSelection;
 
 use std::io::{Read, Seek};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,7 +17,7 @@ use crate::motion::{
     acceleration_norm_range, decode_motion_record, AttitudeTrack, FrameMotion, FusionOptions,
     MotionSample, ReadoutDirection, ReadoutPoseTable, DEFAULT_ACCELERATION_TOLERANCE_G,
 };
-use crate::profile::recordings::{NativeCapture, ReadoutPolicy};
+use crate::profile::recordings::{NativeCapture, ReadoutPolicy, RecordingFormats};
 use crate::telemetry::CameraExposureSample;
 use crate::timing::exposure::{unique_record, ExposureTracks};
 use crate::timing::{gyro_adjustment_micros, validate_camera_timestamp, ExposureTimeline};
@@ -30,23 +33,87 @@ const GRAVITY_SUPPORT_WINDOW: Duration = Duration::from_millis(250);
 pub struct MotionSupport {
     pub stabilization_error: Option<String>,
     pub rolling_shutter_error: Option<String>,
+    /// Auto can omit unavailable readout, but cannot mask corrupt timing.
+    pub automatic_readout_error: Option<String>,
+}
+
+/// Which requirement prevents the requested processing on this selection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MotionUnavailable {
+    Algorithm,
+    Telemetry,
+    Readout,
+    Disabled,
+}
+
+impl MotionSupport {
+    /// Resolve any number of modes without reopening the recording.
+    pub fn check(
+        &self,
+        mode: Stabilization,
+        readout: RollingShutterCorrection,
+    ) -> std::result::Result<(), MotionUnavailable> {
+        if mode.unavailable_reason().is_some() {
+            return Err(MotionUnavailable::Algorithm);
+        }
+        if mode == Stabilization::Off {
+            return if readout == RollingShutterCorrection::Required {
+                Err(MotionUnavailable::Disabled)
+            } else {
+                Ok(())
+            };
+        }
+        if self.stabilization_error.is_some() {
+            return Err(MotionUnavailable::Telemetry);
+        }
+        if match readout {
+            RollingShutterCorrection::Required => self.rolling_shutter_error.is_some(),
+            RollingShutterCorrection::Auto => self.automatic_readout_error.is_some(),
+            RollingShutterCorrection::Off => false,
+        } {
+            return Err(MotionUnavailable::Readout);
+        }
+        Ok(())
+    }
+
+    /// Modes available for global motion. Readout has a separate qualification.
+    pub fn available_modes(&self) -> impl Iterator<Item = Stabilization> + '_ {
+        [
+            Stabilization::Off,
+            Stabilization::DirectionLock,
+            Stabilization::FlowState,
+            Stabilization::StudioDirectionLock,
+            Stabilization::StudioFlowState,
+        ]
+        .into_iter()
+        .filter(|&mode| self.check(mode, RollingShutterCorrection::Off).is_ok())
+    }
 }
 
 impl crate::RecordingSequence {
     /// Whether a requested interval can qualify a continuous part of a damaged
     /// IMU record independently. This metadata-only check does not read the file.
     pub fn supports_scoped_motion(&self) -> bool {
+        self.single_chapter_formats()
+            .motion
+            .is_some_and(|motion| motion.recover_damaged_runs)
+    }
+
+    pub(super) fn supports_sparse_seeks(&self) -> bool {
+        self.single_chapter_formats().sparse_seeks
+    }
+
+    fn single_chapter_formats(&self) -> RecordingFormats {
         let [chapter] = self.chapters.as_slice() else {
-            return false;
+            return RecordingFormats::default();
         };
         chapter
             .inspection
             .metadata
-            .camera_name
-            .as_deref()
-            .and_then(crate::profile::camera_profile_for_name)
-            .and_then(|profile| profile.recording_formats().motion)
-            .is_some_and(|motion| motion.scoped_gravity_window_secs.is_some())
+            .camera_profile()
+            .map(|profile| profile.recording_formats())
+            .unwrap_or_default()
     }
 }
 
@@ -62,7 +129,7 @@ pub fn inspect_motion_support(
     sequence: &crate::RecordingSequence,
     cancel: &AtomicBool,
 ) -> Result<MotionSupport> {
-    inspect_motion_support_scoped(sequence, cancel, None)
+    inspect_motion_support_for(sequence, cancel, MotionSelection::Recording)
 }
 
 /// Checks the requested inclusive recording-relative motion interval. A point
@@ -74,24 +141,21 @@ pub fn inspect_motion_support_in_range(
     start: Duration,
     end: Duration,
 ) -> Result<MotionSupport> {
-    if start > end {
-        return Err(Error::InvalidMedia(
-            "motion interval ends before its start".into(),
-        ));
-    }
-    let range = sequence.supports_scoped_motion().then_some((start, end));
-    inspect_motion_support_scoped(sequence, cancel, range)
+    inspect_motion_support_for(sequence, cancel, MotionSelection::Inclusive { start, end })
 }
 
-fn inspect_motion_support_scoped(
+/// Inspects an exact source selection. Only qualified single-chapter profiles
+/// may recover an intact interval of otherwise damaged telemetry.
+pub fn inspect_motion_support_for(
     sequence: &crate::RecordingSequence,
     cancel: &AtomicBool,
-    range: Option<(Duration, Duration)>,
+    selection: MotionSelection,
 ) -> Result<MotionSupport> {
+    selection.validate(sequence)?;
     fn prepare(
         sequence: &crate::RecordingSequence,
         cancel: &AtomicBool,
-        range: Option<(Duration, Duration)>,
+        range: MotionSelection,
         rolling_shutter: RollingShutterCorrection,
     ) -> Result<()> {
         if cancel.load(Ordering::Relaxed) {
@@ -106,7 +170,7 @@ fn inspect_motion_support_scoped(
             ..StitchConfig::default()
         };
         let mut previous = None;
-        for chapter in &sequence.chapters {
+        for (index, chapter) in sequence.chapters.iter().enumerate() {
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
@@ -114,12 +178,13 @@ fn inspect_motion_support_scoped(
             let file =
                 std::fs::File::open(path).map_err(|error| crate::error::io_error(path, error))?;
             let mut reader = InsvReader::new(file)?;
-            let next = FileStabilizer::from_reader_in_range(
+            let next = FileStabilizer::from_reader_selected(
                 &mut reader,
                 &chapter.inspection,
                 &config,
                 previous.as_ref(),
-                range,
+                range.for_chapter(sequence, index),
+                sequence.chapters.len() == 1,
             );
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
@@ -128,24 +193,41 @@ fn inspect_motion_support_scoped(
         }
         Ok(())
     }
-    let rolling_shutter_error =
-        match prepare(sequence, cancel, range, RollingShutterCorrection::Required) {
-            Ok(()) => {
-                return Ok(MotionSupport {
-                    stabilization_error: None,
-                    rolling_shutter_error: None,
-                })
-            }
-            Err(Error::Cancelled) => return Err(Error::Cancelled),
-            Err(error) => Some(error.to_string()),
-        };
-    let stabilization_error = match prepare(sequence, cancel, range, RollingShutterCorrection::Off)
-    {
-        Ok(()) => None,
+    let rolling_shutter_error = match prepare(
+        sequence,
+        cancel,
+        selection,
+        RollingShutterCorrection::Required,
+    ) {
+        Ok(()) => {
+            return Ok(MotionSupport {
+                stabilization_error: None,
+                rolling_shutter_error: None,
+                automatic_readout_error: None,
+            })
+        }
         Err(Error::Cancelled) => return Err(Error::Cancelled),
         Err(error) => Some(error.to_string()),
     };
+    let stabilization_error =
+        match prepare(sequence, cancel, selection, RollingShutterCorrection::Off) {
+            Ok(()) => None,
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(error) => Some(error.to_string()),
+        };
+    let automatic_readout_error = if stabilization_error.is_some() {
+        stabilization_error.clone()
+    } else {
+        // A later chapter can have corrupt timing even when Required stopped
+        // on an earlier chapter with no readout metadata.
+        match prepare(sequence, cancel, selection, RollingShutterCorrection::Auto) {
+            Ok(()) => None,
+            Err(Error::Cancelled) => return Err(Error::Cancelled),
+            Err(error) => Some(error.to_string()),
+        }
+    };
     Ok(MotionSupport {
+        automatic_readout_error,
         stabilization_error,
         rolling_shutter_error,
     })
@@ -315,6 +397,55 @@ struct SensorReadout {
     sensor_fraction: [f64; 2],
 }
 
+impl SensorReadout {
+    /// Check the complete recording before selecting a subrange. A point
+    /// selection alone cannot establish the interval for either lens.
+    fn resolve(
+        profile: &CameraMotionProfile,
+        metadata: &InsvMetadata,
+        minimum_interval: Option<f64>,
+        options: FusionOptions,
+    ) -> Result<Self> {
+        let seconds = profile.rolling_readout_seconds()?;
+        if minimum_interval.is_some_and(|interval| seconds > interval + 0.000002) {
+            return Err(Error::InvalidMedia(
+                "sensor readout duration exceeds the recorded exposure frame interval".into(),
+            ));
+        }
+        if seconds * (options.max_angular_speed_rad_s + options.gravity_gain)
+            / (READOUT_POSES - 1) as f64
+            >= std::f64::consts::FRAC_PI_2
+        {
+            return Err(Error::MissingCapability(
+                "sensor readout cannot preserve angular winding within the bounded pose table"
+                    .into(),
+            ));
+        }
+        let (direction, sensor_fraction, _) = profile.readout_profile(metadata)?;
+        Ok(Self {
+            seconds,
+            direction,
+            sensor_fraction,
+        })
+    }
+
+    fn half_micros(self) -> f64 {
+        self.seconds * 500_000.0
+    }
+}
+
+/// Rebase rounded interval endpoints without losing sub-microsecond coverage
+/// at large camera epochs. Reject invalid offsets before the float-to-int cast.
+fn coverage_endpoint(origin: i64, offset: f64) -> Result<i128> {
+    let overflow = || Error::InvalidMedia("readout interval exceeds the camera clock".into());
+    if !(i64::MIN as f64..-(i64::MIN as f64)).contains(&offset) {
+        return Err(overflow());
+    }
+    let timestamp = origin.checked_add(offset as i64).ok_or_else(overflow)?;
+    validate_camera_timestamp(timestamp)?;
+    Ok(i128::from(timestamp))
+}
+
 pub(super) struct FileStabilizer {
     attitude: AttitudeTrack,
     // Only adjacent chapters are retained while preparing the next one. Keeping
@@ -350,6 +481,7 @@ impl FileStabilizer {
         Self::from_reader_in_range(reader, inspection, config, previous, None)
     }
 
+    #[cfg(test)]
     pub(super) fn from_reader_in_range<R: Read + Seek>(
         reader: &mut InsvReader<R>,
         inspection: &InsvInspection,
@@ -357,6 +489,25 @@ impl FileStabilizer {
         previous: Option<&Self>,
         range: Option<(Duration, Duration)>,
     ) -> Result<Option<Self>> {
+        Self::from_reader_selected(
+            reader,
+            inspection,
+            config,
+            previous,
+            range.map_or(MotionSelection::Recording, Into::into),
+            true,
+        )
+    }
+
+    pub(super) fn from_reader_selected<R: Read + Seek>(
+        reader: &mut InsvReader<R>,
+        inspection: &InsvInspection,
+        config: &StitchConfig,
+        previous: Option<&Self>,
+        range: MotionSelection,
+        single_chapter: bool,
+    ) -> Result<Option<Self>> {
+        config.stabilization.validate_capabilities()?;
         if config.stabilization == Stabilization::Off {
             if config.rolling_shutter == RollingShutterCorrection::Required {
                 return Err(Error::InvalidMedia(
@@ -367,7 +518,8 @@ impl FileStabilizer {
             return Ok(None);
         }
         // Validate the camera convention before reading large telemetry payloads.
-        let mut profile = CameraMotionProfile::from_metadata(&inspection.metadata)?;
+        let mut profile = CameraMotionProfile::capture_profile(&inspection.metadata)?;
+        profile.qualify_imu(&inspection.metadata, true)?;
         validate_timing_metadata(&inspection.metadata)?;
         if inspection
             .records
@@ -388,10 +540,22 @@ impl FileStabilizer {
             inspection.records.iter().any(|record| record.id == 12),
             config.rolling_shutter != RollingShutterCorrection::Off,
         )?;
+        // Every requested interval must contain a sample even when motion
+        // recovery is disabled. Heading continuity still uses full telemetry.
+        let range = if single_chapter {
+            range
+        } else {
+            if range != MotionSelection::Recording {
+                for track in &presentation {
+                    range.resolve(track)?;
+                }
+            }
+            MotionSelection::Recording
+        };
         let gyro_payload = reader.read_record_payload(gyro, MAX_GYRO_BYTES)?;
         let exposures =
             ExposureTracks::read(reader, &inspection.records, &inspection.metadata, true)?;
-        Self::from_payloads_scoped(
+        Self::from_payloads_selected(
             profile,
             &inspection.metadata,
             config,
@@ -451,6 +615,7 @@ impl FileStabilizer {
         )
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn from_payloads_scoped(
         profile: CameraMotionProfile,
@@ -458,10 +623,45 @@ impl FileStabilizer {
         config: &StitchConfig,
         gyro_payload: &[u8],
         exposures: ExposureTracks,
-        mut presentation: Vec<Vec<i64>>,
+        presentation: Vec<Vec<i64>>,
         previous: Option<&Self>,
         range: Option<(Duration, Duration)>,
     ) -> Result<Self> {
+        Self::from_payloads_selected(
+            profile,
+            metadata,
+            config,
+            gyro_payload,
+            exposures,
+            presentation
+                .into_iter()
+                .map(|times| PresentationTrack::from_ticks(times, 1_000_000))
+                .collect(),
+            previous,
+            range.map_or(MotionSelection::Recording, Into::into),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn from_payloads_selected(
+        profile: CameraMotionProfile,
+        metadata: &InsvMetadata,
+        config: &StitchConfig,
+        gyro_payload: &[u8],
+        exposures: ExposureTracks,
+        tracks: Vec<PresentationTrack>,
+        previous: Option<&Self>,
+        range: MotionSelection,
+    ) -> Result<Self> {
+        let mut selected = if range != MotionSelection::Recording {
+            tracks
+                .iter()
+                .map(|track| range.resolve(track))
+                .collect::<Result<Vec<_>>>()?
+        } else {
+            Vec::new()
+        };
+        let mut presentation: Vec<_> = tracks.into_iter().map(|track| track.micros).collect();
         validate_timing_metadata(metadata)?;
         if presentation.is_empty()
             || presentation.len() > 2
@@ -518,7 +718,31 @@ impl FileStabilizer {
             exposure_mapping,
             metadata.reverse_video_track_order == Some(true),
         )?;
-        let minimum_camera_interval = minimum_camera_interval(&clocks, &presentation);
+        let mut options = FusionOptions {
+            max_angular_speed_rad_s: metadata
+                .imu_range
+                .unwrap()
+                .gyroscope_degrees_per_second
+                .to_radians()
+                * 3.0_f64.sqrt(),
+            ..FusionOptions::default()
+        };
+        let readout = if config.rolling_shutter == RollingShutterCorrection::Off {
+            None
+        } else {
+            let interval = minimum_camera_interval(&clocks, &presentation);
+            match SensorReadout::resolve(&profile, metadata, interval, options) {
+                Ok(readout) => Some(readout),
+                Err(error @ (Error::MissingCalibration(_) | Error::MissingCapability(_)))
+                    if config.rolling_shutter == RollingShutterCorrection::Auto =>
+                {
+                    warnings.push(format!("rolling-shutter correction omitted: {error}"));
+                    None
+                }
+                Err(error) => return Err(error),
+            }
+        };
+        let half_readout = readout.map_or(0.0, SensorReadout::half_micros);
         // Build exposure clocks from the complete sample tables first so trimming the
         // requested presentation interval never moves its frame-to-exposure anchor.
         let recording_bounds = CaptureBounds::new(
@@ -528,25 +752,14 @@ impl FileStabilizer {
             gyro_adjust_micros,
         )?;
         let mut bounded_camera_interval = None;
-        if let Some((start, end)) = range
-            .filter(|_| previous.is_none() && profile.rules.scoped_gravity_window_secs.is_some())
-        {
+        if !selected.is_empty() && previous.is_none() && profile.rules.recover_damaged_runs {
+            if metadata.reverse_video_track_order == Some(true) {
+                selected.reverse();
+            }
             let mut first = f64::INFINITY;
             let mut last = f64::NEG_INFINITY;
             for (lens, pts) in presentation.iter_mut().enumerate() {
-                let origin = pts[0];
-                let relative = |value: i64| i128::from(value) - i128::from(origin);
-                let lo = pts.partition_point(|&value| relative(value) < start.as_micros() as i128);
-                let hi = pts.partition_point(|&value| relative(value) <= end.as_micros() as i128);
-                // Point seeks present the first source frame at or after the cursor.
-                let hi = if start == end && lo < pts.len() {
-                    hi.max(lo + 1)
-                } else {
-                    hi
-                };
-                let selected = pts.get(lo..hi).filter(|s| !s.is_empty()).ok_or_else(|| {
-                    Error::InvalidMedia("selected motion interval contains no source frames".into())
-                })?;
+                let selected = &pts[selected[lens.min(selected.len() - 1)].clone()];
                 for &timestamp in selected {
                     let (clock, shutter) =
                         clocks[lens].exposure_at(timestamp, first_frame_micros)?;
@@ -556,16 +769,9 @@ impl FileStabilizer {
                 }
                 *pts = selected.to_vec();
             }
-            let readout_margin = if config.rolling_shutter == RollingShutterCorrection::Off {
-                0.0
-            } else {
-                profile
-                    .readout_profile(metadata)
-                    .map_or(0.0, |(_, _, seconds)| seconds * 500_000.0)
-            };
             bounded_camera_interval = Some((
-                i128::from(first_frame_micros) + (first - readout_margin).floor() as i128,
-                i128::from(first_frame_micros) + (last + readout_margin).ceil() as i128,
+                coverage_endpoint(first_frame_micros, (first - half_readout).floor())?,
+                coverage_endpoint(first_frame_micros, (last + half_readout).ceil())?,
             ));
         }
         let capture_bounds = if bounded_camera_interval.is_some() {
@@ -602,36 +808,22 @@ impl FileStabilizer {
             // File stabilizers require complete endpoints for both lenses.
             capture_bounds.can_continue_after(&previous.capture_bounds)?;
         }
-        // Scoped X4 rendering establishes heading independently of the seek position.
-        let missing_first_capture = recording_bounds.first.iter().all(Option::is_none);
-        let initialization_window = if previous.is_some()
-            || selected_gyro.as_ptr() != gyro_payload.as_ptr()
-            || missing_first_capture
-        {
-            FusionOptions::default().initialization_window
-        } else {
-            recording_bounds.initialization_window(camera_origin_micros)?
-        };
-        // X4 can start without a full gravity pre-roll. First try the shortest
-        // qualified initial window, then extend the search within the same run.
-        let extended_initialization = profile
-            .rules
-            .scoped_gravity_window_secs
-            .map(|seconds| Duration::from_secs(u64::from(seconds)));
-        let options = FusionOptions {
-            initialization_window: if extended_initialization.is_some() {
-                initialization_window.max(FusionOptions::default().minimum_initialization_duration)
+        // Heading belongs to the physical run. A discarded prefix must not
+        // affect initialization, and a later seek must not move the anchor.
+        let extended_initialization = profile.rules.gravity_fallback;
+        if previous.is_none() {
+            let pre_roll = recording_bounds.initialization_window(camera_origin_micros);
+            options.initialization_window = if bounded_camera_interval.is_some() {
+                pre_roll.unwrap_or(options.initialization_window)
             } else {
-                initialization_window
-            },
-            max_angular_speed_rad_s: metadata
-                .imu_range
-                .unwrap()
-                .gyroscope_degrees_per_second
-                .to_radians()
-                * 3.0_f64.sqrt(),
-            ..FusionOptions::default()
-        };
+                pre_roll?
+            };
+            if extended_initialization.is_some() {
+                options.initialization_window = options
+                    .initialization_window
+                    .max(options.minimum_initialization_duration);
+            }
+        }
         let attitude = if let Some(previous) = previous {
             previous.continue_attitude(&mut samples, camera_origin_micros, options)?
         } else {
@@ -640,41 +832,6 @@ impl FileStabilizer {
                 options,
                 extended_initialization,
             )?
-        };
-        let readout = if config.rolling_shutter == RollingShutterCorrection::Off {
-            None
-        } else {
-            let resolved = (|| {
-                let seconds = profile.rolling_readout_seconds()?;
-                if minimum_camera_interval.is_some_and(|interval| seconds > interval + 0.000002) {
-                    return Err(Error::InvalidMedia(
-                        "sensor readout duration exceeds the recorded exposure frame interval"
-                            .into(),
-                    ));
-                }
-                if seconds * (options.max_angular_speed_rad_s + options.gravity_gain)
-                    / (READOUT_POSES - 1) as f64
-                    >= std::f64::consts::FRAC_PI_2
-                {
-                    return Err(Error::MissingCapability("sensor readout cannot preserve angular winding within the bounded pose table".into()));
-                }
-                let (direction, sensor_fraction, _) = profile.readout_profile(metadata)?;
-                Ok(SensorReadout {
-                    seconds,
-                    direction,
-                    sensor_fraction,
-                })
-            })();
-            match resolved {
-                Ok(readout) => Some(readout),
-                Err(error @ (Error::MissingCalibration(_) | Error::MissingCapability(_)))
-                    if config.rolling_shutter == RollingShutterCorrection::Auto =>
-                {
-                    warnings.push(format!("rolling-shutter correction omitted: {error}"));
-                    None
-                }
-                Err(error) => return Err(error),
-            }
         };
         if profile.factory_calibration().is_some() {
             warnings.push("recorded IMU calibration is retained but its undocumented bias layout is not applied".into());
@@ -704,7 +861,6 @@ impl FileStabilizer {
         // Fail during preparation if any frame/readout lies outside telemetry,
         // rather than extrapolating or discovering a missing tail after export.
         let (start, end) = stabilizer.attitude.coverage();
-        let half_readout = readout.map_or(0.0, |readout| readout.seconds * 500_000.0);
         for (lens, pts) in presentation.iter().enumerate() {
             for &timestamp in pts {
                 let center = stabilizer.frame_center_micros(lens, timestamp)?;
@@ -866,7 +1022,7 @@ fn qualified_frame_times<R: Read + Seek>(
     profile: &mut CameraMotionProfile,
     has_secondary_exposure: bool,
     qualify_sensor_readout: bool,
-) -> Result<Vec<Vec<i64>>> {
+) -> Result<Vec<PresentationTrack>> {
     let qualify_readout = match profile.rules.readout {
         ReadoutPolicy::Native(mode) => {
             qualify_sensor_readout
@@ -876,22 +1032,18 @@ fn qualified_frame_times<R: Read + Seek>(
         _ => false,
     };
     let (presentation, identity_display) =
-        reader.video_timing(qualify_readout || profile.rules.capture.is_some())?;
+        reader.video_timing(qualify_sensor_readout || profile.rules.capture.is_some())?;
+    profile.transformed_tracks = qualify_sensor_readout && !identity_display;
     let native_dual_30fps = identity_display
         && presentation.len() == 2
-        && presentation.iter().all(|track| {
-            track.len() > 1
-                && track
-                    .windows(2)
-                    .all(|pair| matches!(pair[1].checked_sub(pair[0]), Some(33_366 | 33_367)))
-        });
+        && presentation[0].has_cadence(30_000, 1001)
+        && presentation[0].same_samples(&presentation[1]);
     profile.native_readout = qualify_readout && native_dual_30fps;
     if let Some(mode) = profile.rules.capture {
         if !(native_dual_30fps
             && has_secondary_exposure
             && !inspection.records.iter().any(|record| record.id == 15)
-            && native_tracks(inspection, mode)
-            && synchronized_presentation(&presentation))
+            && native_tracks(inspection, mode))
         {
             return Err(Error::MissingCapability(format!(
                 "{:?} stabilization requires synchronized dual {}-square HEVC tracks at 30000/1001 fps, with identity track transforms, one IMU and both exposure records",
@@ -899,10 +1051,6 @@ fn qualified_frame_times<R: Read + Seek>(
         }
     }
     Ok(presentation)
-}
-
-fn synchronized_presentation(presentation: &[Vec<i64>]) -> bool {
-    matches!(presentation, [a, b] if a == b)
 }
 
 fn native_tracks(inspection: &InsvInspection, mode: NativeCapture) -> bool {
@@ -1181,7 +1329,10 @@ impl ChapterMotionMetadata {
             &mut profile,
             exposures.secondary.is_some(),
             true,
-        )?;
+        )?
+        .into_iter()
+        .map(|t| t.micros)
+        .collect::<Vec<_>>();
         if presentation.is_empty()
             || presentation.len() > 2
             || presentation
@@ -1216,12 +1367,9 @@ impl ChapterMotionMetadata {
             reverse_tracks,
         )?;
         let min_interval = minimum_camera_interval(&clocks, &presentation);
-        let fallback = profile
-            .rules
-            .scoped_gravity_window_secs
-            .map(|secs| Duration::from_secs(u64::from(secs)));
+        let fallback = profile.rules.gravity_fallback;
         let mut options = FusionOptions::default();
-        let gyro = profile.qualify_imu(metadata).and_then(|range| {
+        let gyro = profile.qualify_imu(metadata, true).and_then(|range| {
             options.max_angular_speed_rad_s =
                 range.gyroscope_degrees_per_second.to_radians() * 3.0_f64.sqrt();
             unique_record(&inspection.records, 3)?
@@ -1232,7 +1380,7 @@ impl ChapterMotionMetadata {
             Ok(payload) => (payload.unwrap_or_default(), None),
             Err(error) => (Vec::new(), Some(error.to_string())),
         };
-        let run_result = metadata_runs::unique_runs(&gyro, fallback.is_some());
+        let run_result = metadata_runs::unique_runs(&gyro, profile.rules.recover_damaged_runs);
         let source_error =
             read_error.or_else(|| run_result.as_ref().err().map(ToString::to_string));
         let runs = run_result.unwrap_or_default();
@@ -1284,11 +1432,9 @@ impl ChapterMotionMetadata {
                 .map(u64::from)
                 .unwrap_or(chapter.timeline_start.as_micros() as u64),
         )?;
-        result.readout = profile
-            .readout_profile(metadata)
+        result.readout = SensorReadout::resolve(&profile, metadata, min_interval, options)
             .ok()
-            .filter(|(_, _, seconds)| min_interval.is_none_or(|dt| *seconds <= dt + 0.000002))
-            .map(|(direction, _, seconds)| (direction, seconds));
+            .map(|readout| (readout.direction, readout.seconds));
         result.source_coverage_complete = source_coverage_complete;
         result.source_error = source_error.or_else(|| {
             result
@@ -2509,6 +2655,7 @@ mod tests {
         for view in [late, first] {
             assert!(view.readout().iter().all(Option::is_some));
         }
+        verify_transformed_track("x5", 74_931_227, Duration::from_millis(350));
     }
 
     #[test]
@@ -2622,10 +2769,18 @@ mod tests {
         for pts in &mut shifted[1] {
             *pts += 1000;
         }
-        assert!(!synchronized_presentation(&shifted));
+        assert!(
+            !PresentationTrack::from_ticks(shifted[0].clone(), 1_000_000).same_samples(
+                &PresentationTrack::from_ticks(shifted[1].clone(), 1_000_000)
+            )
+        );
         let mut shorter = times;
         shorter[1].pop();
-        assert!(!synchronized_presentation(&shorter));
+        assert!(
+            !PresentationTrack::from_ticks(shorter[0].clone(), 1_000_000).same_samples(
+                &PresentationTrack::from_ticks(shorter[1].clone(), 1_000_000)
+            )
+        );
         let mut altered = inspection;
         altered.records.retain(|record| record.id != 12);
         assert!(matches!(
@@ -2638,6 +2793,31 @@ mod tests {
     #[ignore = "real camera qualification"]
     fn lfs_x4_motion_preserves_discontinuities_and_matches_image_rotations() {
         let path = crate::recording_corpus::recording_path("x4");
+        // Use the qualified native layout so a huge finite tag 25 reaches
+        // the exact scoped code path that constructs both gyro margins.
+        let mut sequence =
+            crate::RecordingSequence::single(crate::InputSet::new(vec![path.clone()]).unwrap())
+                .unwrap();
+        sequence.chapters[0]
+            .inspection
+            .metadata
+            .rolling_shutter_time = Some(1e36);
+        let seek = Duration::from_millis(10_110);
+        let support =
+            inspect_motion_support_in_range(&sequence, &AtomicBool::new(false), seek, seek)
+                .unwrap();
+        assert!(support
+            .check(Stabilization::DirectionLock, RollingShutterCorrection::Off)
+            .is_ok());
+        for policy in [
+            RollingShutterCorrection::Auto,
+            RollingShutterCorrection::Required,
+        ] {
+            assert_eq!(
+                support.check(Stabilization::DirectionLock, policy),
+                Err(MotionUnavailable::Readout)
+            );
+        }
         let mut reader = InsvReader::new(std::fs::File::open(path).unwrap()).unwrap();
         let inspection = reader.inspect().unwrap();
         let times = reader.video_presentation_timestamps().unwrap();
@@ -2763,9 +2943,13 @@ mod tests {
     #[test]
     #[ignore = "real camera qualification"]
     fn lfs_x4_altered_track_matrix_omits_auto_and_rejects_required_readout() {
+        verify_transformed_track("x4", 171_728_237, Duration::from_millis(10_110));
+    }
+
+    fn verify_transformed_track(camera: &str, matrix_offset: u64, start: Duration) {
         use std::io::{SeekFrom, Write};
 
-        let path = crate::recording_corpus::recording_path("x4");
+        let path = crate::recording_corpus::recording_path(camera);
         // Keep the real box layout, sample tables and trailer. Motion reads no
         // compressed packets, so the large mdat payload can remain a sparse hole.
         let mut source = std::fs::File::open(path).unwrap();
@@ -2778,7 +2962,7 @@ mod tests {
         copy.seek(SeekFrom::Start(movie)).unwrap();
         std::io::copy(&mut source, &mut copy).unwrap();
         // Second video track, first column of the native tkhd display matrix.
-        copy.seek(SeekFrom::Start(171_728_237)).unwrap();
+        copy.seek(SeekFrom::Start(matrix_offset)).unwrap();
         let mut word = [0; 4];
         copy.read_exact(&mut word).unwrap();
         assert_eq!(i32::from_be_bytes(word), 1 << 16);
@@ -2787,7 +2971,6 @@ mod tests {
         copy.rewind().unwrap();
         let mut reader = InsvReader::new(copy).unwrap();
         let inspection = reader.inspect().unwrap();
-        let start = Duration::from_millis(10_110);
         for policy in [
             RollingShutterCorrection::Auto,
             RollingShutterCorrection::Off,
@@ -2824,6 +3007,124 @@ mod tests {
                     policy == RollingShutterCorrection::Auto
                 );
             }
+        }
+    }
+
+    #[test]
+    fn scoped_gravity_uses_the_covered_run_regardless_of_a_discarded_prefix() {
+        let mut metadata = metadata();
+        metadata.camera_name = Some("Insta360 X4".into());
+        let config = StitchConfig {
+            rolling_shutter: RollingShutterCorrection::Off,
+            ..StitchConfig::default()
+        };
+        let prepare = |samples: &[u8], range| {
+            let mut profile = CameraMotionProfile::from_metadata(&metadata).unwrap();
+            // Scope recovery is independent of the optional extended search.
+            profile.rules.gravity_fallback = None;
+            FileStabilizer::from_payloads_scoped(
+                profile,
+                &metadata,
+                &config,
+                samples,
+                ExposureTracks {
+                    primary: exposures(0),
+                    ..ExposureTracks::default()
+                },
+                vec![vec![0, 33_333, 66_667]; 2],
+                None,
+                range,
+            )
+        };
+        let mut rows = gyro();
+        // The first center at +97 ms precedes this run. +130 and +162 ms are covered.
+        rows[109 * 20 + 14..109 * 20 + 16].copy_from_slice(&0u16.to_le_bytes());
+        let early = Duration::from_micros(33_333);
+        let later = Duration::from_micros(66_667);
+        for bytes in [&rows[110 * 20..], &rows[109 * 20..], &rows[..]] {
+            assert!(prepare(bytes, None).is_err());
+            let run = prepare(bytes, Some((early, later))).unwrap();
+            let point = prepare(bytes, Some((later, later))).unwrap();
+            assert_eq!(run.camera_origin_micros, ORIGIN + 110_000);
+            assert_eq!(
+                run.attitude.diagnostics().initialization_end,
+                FusionOptions::default().initialization_window
+            );
+            assert_eq!(
+                run.frame_motion(66_667).unwrap().correction(),
+                point.frame_motion(66_667).unwrap().correction()
+            );
+            assert_yaw(
+                run.frame_motion(66_667).unwrap().correction(),
+                yaw_rate() * 0.052,
+            );
+        }
+    }
+
+    #[test]
+    fn scoped_readout_rejects_oversized_sweeps_before_range_arithmetic() {
+        let mut metadata = metadata();
+        metadata.camera_name = Some("Insta360 X4".into());
+        let check = |metadata: &InsvMetadata, policy, pts: &[i64]| {
+            FileStabilizer::from_payloads_scoped(
+                CameraMotionProfile::from_metadata(metadata).unwrap(),
+                metadata,
+                &StitchConfig {
+                    rolling_shutter: policy,
+                    ..StitchConfig::default()
+                },
+                &gyro(),
+                ExposureTracks {
+                    primary: exposures(0),
+                    ..ExposureTracks::default()
+                },
+                vec![pts.to_vec(); 2],
+                None,
+                Some((Duration::ZERO, Duration::ZERO)),
+            )
+        };
+        for ms in [1e36, f64::MAX] {
+            metadata.rolling_shutter_time = Some(ms);
+            for pts in [&[0][..], &[0, 33_333, 66_667]] {
+                for policy in [
+                    RollingShutterCorrection::Auto,
+                    RollingShutterCorrection::Required,
+                ] {
+                    assert!(matches!(
+                        check(&metadata, policy, pts),
+                        Err(Error::InvalidMedia(_))
+                    ));
+                }
+                check(&metadata, RollingShutterCorrection::Off, pts).unwrap();
+            }
+        }
+        let limit = crate::timing::MAX_EXACT_CAMERA_MICROS;
+        for (origin, offset) in [
+            (limit, 1.0),
+            (-limit, -1.0),
+            (limit, f64::MAX),
+            (0, f64::NAN),
+        ] {
+            assert!(coverage_endpoint(origin, offset).is_err());
+        }
+    }
+
+    #[test]
+    fn readout_interval_uses_the_shorter_physical_clock_with_two_microseconds_allowance() {
+        let mut metadata = metadata();
+        let mut secondary = exposures(0);
+        secondary[2].timestamp_micros = FFT + 9_998;
+        for reverse in [false, true] {
+            metadata.reverse_video_track_order = Some(reverse);
+            metadata.rolling_shutter_time = Some(10.0);
+            let supported =
+                prepare(&metadata, &StitchConfig::default(), Some(secondary.clone())).unwrap();
+            assert!(supported.readout.is_some());
+            metadata.rolling_shutter_time = Some(10.001);
+            assert!(matches!(
+                prepare(&metadata, &StitchConfig::default(), Some(secondary.clone())),
+                Err(Error::InvalidMedia(_))
+            ));
         }
     }
 

@@ -64,7 +64,9 @@ feature enables AI seam inference. Stitched images use 8-bit color. Explicit
 HDR/PQ/HLG/Dolby stitched input is rejected until tone mapping is supported.
 Qualified X4, X5 and X6 recordings support gravity-referenced stabilization. The
 recorded sensor modes of all three cameras also support rolling-shutter
-correction. See [stabilization](docs/stabilization.md).
+correction. X4 Air supports stitching with motion off. The measured
+[Studio processing stages](docs/studio-reference.md) are available separately
+from [file stabilization](docs/stabilization.md).
 
 ## Camera support
 
@@ -450,7 +452,7 @@ Shared stitch options:
 | `--mounting-accessory`                        | `auto`, `none`, `dive-buddy`                                                                               | `auto`           | Independent mount selection; incompatible combinations fail.                                                                                         |
 | `--underwater-color`                          | `off`, `ai`                                                                                                | `off`            | Explicit color restoration after stitching.                                                                                                          |
 | `--underwater-strength`, `--underwater-style` | Strength 0–1 and style 0–3                                                                                 | Mode-specific    | AI defaults to full strength and style 0.                                                                                                            |
-| `--stabilization`                             | `off`, `flow-state`, `direction-lock`                                                                      | `direction-lock` | Gravity-referenced correction with validated exposure/video timing.                                                                                  |
+| `--stabilization`                             | `off`, `flow-state`, `direction-lock` (Studio variants unavailable)                                        | `direction-lock` | Gravity-referenced correction with validated exposure/video timing.                                                                                  |
 | `--rolling-shutter`                           | `auto`, `off`, `required`                                                                                  | `auto`           | Source-sensor motion correction; requires an enabled stabilization mode.                                                                             |
 | `--backend`                                   | `auto`, `cpu`, `gpu`                                                                                       | `auto`           | Stitch renderer. `auto` attempts GPU and may restart the whole job on CPU. Explicit choices are strict.                                              |
 | `--color-conversion`                          | `auto`, `preserve`, `i-log-to-rec709`                                                                      | `auto`           | Converts identified X5 or X6 I-Log to Rec.709 with the matching LUT, preserves encoded values, or explicitly requests conversion for unmarked I-Log. |

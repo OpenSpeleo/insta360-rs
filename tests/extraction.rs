@@ -125,6 +125,7 @@ fn append_records(path: &Path, records: &[(u8, u8, Vec<u8>)]) -> Vec<u8> {
 fn split_file_sequence(
     directory: &Path,
     gyro_range: Option<u64>,
+    with_offset: bool,
     configure: impl Fn(&mut [(u8, u8, Vec<u8>)]),
 ) -> RecordingSequence {
     let a = directory.join("VID_fixture_00_001.insv");
@@ -156,6 +157,14 @@ fn split_file_sequence(
     fs::copy(&a, &b).unwrap();
     for (file, origin) in [(&a, 1_000_000), (&b, 2_000_000)] {
         let mut records = telemetry_records("Insta360 X5", origin, 0, 1, gyro_range);
+        if with_offset {
+            // V1 two-lens camera canvas, X5 lens 113, version 4.
+            let offset = b"2_23_24_24_0_0_0_23_72_24_0_0_0_96_48_1137";
+            let metadata = &mut records[0].2;
+            protobuf_varint(metadata, 5 * 8 + 2);
+            protobuf_varint(metadata, offset.len() as u64);
+            metadata.extend(offset);
+        }
         configure(&mut records);
         let metadata = &mut records[0].2;
         protobuf_integer(metadata, 130, 1); // Unrotated.
@@ -173,7 +182,7 @@ fn split_file_sequence(
 fn split_file_metadata_never_assigns_the_primary_clock_to_the_companion_lens() {
     use insta360_rs::media::ChapterMotionMetadata;
     let dir = tempdir().unwrap();
-    let sequence = split_file_sequence(dir.path(), Some(2_000), |_| {});
+    let sequence = split_file_sequence(dir.path(), Some(2_000), true, |_| {});
     let chapter = ChapterMotionMetadata::open(&sequence.chapters[0], None).unwrap();
     let primary = chapter.capture_timing(0, 50_000).unwrap();
     assert_eq!(primary.exposure_timestamp_us, "1050000");
@@ -209,13 +218,14 @@ fn split_file_metadata_never_assigns_the_primary_clock_to_the_companion_lens() {
 #[test]
 fn unusable_imu_calibration_preserves_independent_exposure_timing() {
     use insta360_rs::media::ChapterMotionMetadata;
-    for (range, malformed_factory, expected_error) in [
-        (None, false, "ranges are missing"),
-        (Some(0), false, "IMU range metadata"),
-        (Some(2_000), true, "calibration layout"),
+    for (range, malformed_factory, with_offset, expected_error) in [
+        (None, false, true, "ranges are missing"),
+        (Some(0), false, true, "IMU range metadata"),
+        (Some(2_000), true, true, "calibration layout"),
+        (Some(2_000), false, false, "missing current source offset"),
     ] {
         let dir = tempdir().unwrap();
-        let sequence = split_file_sequence(dir.path(), range, |records| {
+        let sequence = split_file_sequence(dir.path(), range, with_offset, |records| {
             if malformed_factory {
                 let metadata = &mut records[0].2;
                 protobuf_varint(metadata, 31 * 8 + 2);
@@ -237,7 +247,7 @@ fn unusable_imu_calibration_preserves_independent_exposure_timing() {
 fn incomplete_decoder_shutters_preserve_covered_frames_and_source_imu() {
     use insta360_rs::media::ChapterMotionMetadata;
     let dir = tempdir().unwrap();
-    let sequence = split_file_sequence(dir.path(), Some(2_000), |records| {
+    let sequence = split_file_sequence(dir.path(), Some(2_000), true, |records| {
         let shutter = &mut records.iter_mut().find(|r| r.0 == 4).unwrap().2;
         shutter.truncate(2 * 16); // Last shutter at +50 ms, final picture at +100 ms.
     });
@@ -1155,7 +1165,7 @@ fn non_realtime_capture_clocks_preserve_originals_without_assigning_video_time()
 #[test]
 fn a_companion_interval_prevents_ordinary_motion_mapping_on_both_lenses() {
     let temp = tempdir().unwrap();
-    let sequence = split_file_sequence(temp.path(), Some(2_000), |records| {
+    let sequence = split_file_sequence(temp.path(), Some(2_000), true, |records| {
         // The companion starts 20 ms before its 2 s anchor.
         if records[1].2.starts_with(&1_980_000_i64.to_le_bytes()) {
             protobuf_integer(&mut records[0].2, 133, 1000);
