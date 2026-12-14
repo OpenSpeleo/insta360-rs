@@ -60,6 +60,11 @@ constructor table at `0x4f142f8` maps One2 to ONE X, Akiko to ONE R, OneXS to
 ONE X2, X4Air to X4 Air and C9 to X6. The registry also accepts B2 for X4 Air
 and A3 for X5.
 
+Alias matching ignores punctuation and spacing and folds ASCII case. It keeps
+letters and digits from other scripts. Dropping them could silently turn a name
+like `Insta360 X4 Ａｉｒ` into X4 and admit the wrong motion profile. An
+unrecognized spelling remains unsupported. This rule adds no camera aliases.
+
 `profile::inspection_camera` exposes additional identities from a declared
 camera name. `profile::camera_references` lists the evidence, including Nano,
 Nano S, Air, 4K, Lite, ONE H, PC, DM and Antigravity A1. EVO requires tag 32 to

@@ -220,11 +220,18 @@ timeline times. No video decode or optical calibration is required.
 All raw packet PTS/DTS values remain unchanged. Continuous files use one
 video-based time origin shared with audio per input, then add the chapter's
 timeline start using rational timestamp rescaling. Repeated audio priming before
-subsequent chapters and audio packets beginning beyond the chapter's video
-duration are omitted from playable copies and counted in the manifest; complete
-packets remain in the shared archive. No packet is decoded or re-encoded.
-Boundary trimming is packet-granular, so the last retained audio packet may
-extend beyond the video boundary by less than one packet duration.
+subsequent chapters and audio packets starting at or after the video end are
+omitted from playable copies and counted in the manifest. Complete packets
+remain in the shared archive. Compare the packet start on its native clock to
+the video origin and exclusive end. Use the exact video track end when its
+duration accounts for the complete chapter. Otherwise use the declared chapter
+duration. This keeps the last eligible packet when an audio tick straddles the
+cut and excludes an exact tie even when the duration rounds up by a fraction of
+a nanosecond. A track with no retained packets produces a warning and no
+playable file. Two-chapter AAC tests in `tests/sequence_export.rs` exercise both
+boundaries and recoverable raw data. Boundary trimming is packet-granular, so
+the last retained audio packet may extend beyond the video boundary by less than
+one packet duration.
 
 Codec-configuration changes, missing timestamps/streams, and non-increasing
 decode timestamps make that continuous copy unavailable. Each continuous audio
@@ -275,16 +282,28 @@ checks identities before finalizing metadata, publishing or recursively removing
 the staging tree. At publication and cleanup it also lists the root and
 recording-wide metadata directories. An unexpected entry there prevents the move
 or deletion, even on cancellation before the job first tries to use that name.
-This inventory excludes temporary per-input contents. New metadata files require
+Each input has its own inventory. `InputArtifacts` creates each directory
+exclusively and retains its handle. For individual files it stores a fingerprint
+of the operating system's file identifier and creation time when available. This
+avoids holding an open descriptor for every box or telemetry record. Bundling
+and telemetry check the opened file before reading it. The SDK also checks the
+directory contents before the stream pass, publication and removal. The extra
+metadata lookups scale with the artifact count. Sequence extraction releases
+each inventory after bundling its input. If a progress callback unwinds during
+extraction, the incomplete inventory cannot authorize cleanup.
+
+These checks cannot detect in-place changes to a tracked output or distinguish a
+reused file identifier with the same creation time. New metadata files require
 vacant names. Regression tests substitute a different source with matching
 attributes, place a hard link at a metadata filename and redirect a category
 directory during finalization. If a path has been replaced, the job leaves the
 uncertain tree in place. Tests replace both the staging root and an input
-directory during extraction. The identity check and filesystem operation are
-separate, so a concurrent rename between them remains possible. Sequential
-processing releases each temporary input handle as its artifacts are bundled.
-`ExtractionReport` contains absolute output paths, input/stream/ record counts,
-generated files, and warnings.
+directory during extraction. They also replace a temporary tail, introduce an
+unrelated file and redirect the stream directory between extraction phases. The
+identity check and filesystem operation are separate, so a concurrent rename
+between them remains possible. Sequential processing releases each temporary
+input handle as its artifacts are bundled. `ExtractionReport` contains absolute
+output paths, input/stream/ record counts, generated files, and warnings.
 
 ## Single-input output structure
 

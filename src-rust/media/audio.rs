@@ -1,6 +1,9 @@
 //! Original audio packets in the same timestamp space as the stitched video.
 
-use crate::{stream::AudioRole, Error, RecordingSequence, Result};
+use crate::{
+    stream::{compare_stream_time, AudioRole},
+    Error, RecordingSequence, Result,
+};
 use ffmpeg::util::mathematics::rescale::Rescale;
 use ffmpeg_next as ffmpeg;
 use std::time::Duration;
@@ -231,8 +234,8 @@ pub(super) fn prepare_packet(
         .ok_or_else(|| Error::InvalidMedia("audio timestamp overflow".into()))?;
     let elapsed = end.saturating_sub(chapter.start).min(chapter.duration);
     if elapsed.is_zero()
-        || after(chapter.first_frame, (pts, track.time_base), Duration::ZERO)
-        || after((packet_end, track.time_base), chapter.video_origin, elapsed)
+        || compare_stream_time((pts, track.time_base), chapter.first_frame, Duration::ZERO).is_lt()
+        || compare_stream_time((packet_end, track.time_base), chapter.video_origin, elapsed).is_gt()
     {
         return Ok(false);
     }
@@ -261,22 +264,6 @@ pub(super) fn prepare_packet(
     packet.set_position(-1);
     packet.set_stream(output_index);
     Ok(true)
-}
-
-/// Compare two native clocks without rounding either endpoint. Split whole
-/// seconds from the fraction so even two i32 denominators fit in i128.
-fn after(
-    (pts, base): (i64, ffmpeg::Rational),
-    (origin, clock): (i64, ffmpeg::Rational),
-    elapsed: Duration,
-) -> bool {
-    let a = i128::from(base.denominator());
-    let b = i128::from(clock.denominator());
-    let delta = i128::from(pts) * i128::from(base.numerator()) * b
-        - i128::from(origin) * i128::from(clock.numerator()) * a;
-    let limit = i128::from(elapsed.as_secs()) * a * b
-        + i128::from(elapsed.subsec_nanos()) * a * b / 1_000_000_000;
-    delta > limit
 }
 
 #[cfg(test)]

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
-use super::{ComponentExtraction, ProgressTracker, StagingDirectory};
+use super::{ComponentExtraction, InputArtifacts, ProgressTracker, StagingDirectory};
 use crate::error::io_error;
 use crate::{Error, Result};
 
@@ -113,7 +113,7 @@ impl SequenceArchive {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn append(
         &mut self,
-        source_root: &Path,
+        source_root: &InputArtifacts,
         chapter_index: usize,
         input_index: usize,
         timeline_start: Duration,
@@ -150,8 +150,8 @@ impl SequenceArchive {
             let bundle = category
                 .and_then(|category| self.bundles.get_mut(category))
                 .ok_or_else(|| Error::InvalidMedia("unknown extracted artifact category".into()))?;
-            let source = source_root.join(relative);
-            let file = File::open(&source).map_err(|error| io_error(&source, error))?;
+            let source = source_root.root.join(relative);
+            let file = source_root.open(&source)?;
             let mut reader = BufReader::new(file);
             let offset = bundle.size;
             loop {
@@ -256,10 +256,11 @@ mod tests {
     use super::*;
     use tempfile::tempdir;
 
-    fn artifact(root: &Path, name: &str, bytes: &[u8]) -> PathBuf {
-        let path = root.join(name);
-        fs::create_dir_all(path.parent().expect("artifact directory")).expect("directory");
-        fs::write(path, bytes).expect("artifact");
+    fn artifact(root: &mut InputArtifacts, name: &str, bytes: &[u8]) -> PathBuf {
+        root.create(Path::new(name))
+            .unwrap()
+            .write_all(bytes)
+            .unwrap();
         PathBuf::from(name)
     }
 
@@ -276,19 +277,23 @@ mod tests {
         let temp = tempdir().expect("tempdir");
         let mut staging = StagingDirectory::create(&temp.path().join("output")).unwrap();
         let root = staging.path.clone();
-        let first = temp.path().join("first");
-        let second = temp.path().join("second");
+        let mut first = InputArtifacts::fixture(&temp.path().join("first"));
+        let mut second = InputArtifacts::fixture(&temp.path().join("second"));
         let first_packet = vec![0x5a; COPY_BUFFER_SIZE * 2 + 7];
         let first_files = vec![
-            artifact(&first, "streams/000/packets.bin", &first_packet),
-            artifact(&first, "calibration/profile.pb", b"original profile"),
-            artifact(&first, "container/moov.box", b"original container"),
-            artifact(&first, "extra-info/tail.bin", b"unknown proprietary bytes"),
-            artifact(&first, "metadata/decoded.json", br#"{"field":42}"#),
+            artifact(&mut first, "streams/000/packets.bin", &first_packet),
+            artifact(&mut first, "calibration/profile.pb", b"original profile"),
+            artifact(&mut first, "container/moov.box", b"original container"),
+            artifact(
+                &mut first,
+                "extra-info/tail.bin",
+                b"unknown proprietary bytes",
+            ),
+            artifact(&mut first, "metadata/decoded.json", br#"{"field":42}"#),
         ];
         let second_files = vec![
-            artifact(&second, "streams/000/packets.bin", b"next packets"),
-            artifact(&second, "calibration/profile.pb", b"changed profile"),
+            artifact(&mut second, "streams/000/packets.bin", b"next packets"),
+            artifact(&mut second, "calibration/profile.pb", b"changed profile"),
         ];
         let cancelled = AtomicBool::new(false);
         let mut callback = |_| {};
@@ -327,7 +332,7 @@ mod tests {
                 let reference = &references.0[file.to_str().expect("relative path")];
                 assert_eq!(
                     recover(&root, reference),
-                    fs::read(source.join(file)).expect("original")
+                    fs::read(source.root.join(file)).expect("original")
                 );
             }
         }
@@ -387,7 +392,7 @@ mod tests {
         let mut progress = ProgressTracker::new(&cancelled, &mut callback, 1, 0);
         assert!(matches!(
             archive.append(
-                temp.path(),
+                &InputArtifacts::fixture(temp.path()),
                 0,
                 0,
                 Duration::ZERO,

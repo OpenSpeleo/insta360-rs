@@ -225,18 +225,6 @@ impl CameraMotionProfile {
                     "rolling-shutter duration is missing or inconsistent".into(),
                 )
             })?;
-        if !value.is_finite() || value < 0.0 {
-            return Err(Error::InvalidMedia(
-                "rolling-shutter duration must be finite and nonnegative".into(),
-            ));
-        }
-        // Even a one-frame file has a finite representable camera clock.
-        // Each half of the sweep spans 500 microseconds per recorded ms.
-        if value > crate::timing::MAX_EXACT_CAMERA_MICROS as f64 / 500.0 {
-            return Err(Error::InvalidMedia(
-                "rolling-shutter duration exceeds the camera clock range".into(),
-            ));
-        }
         Ok(value / 1_000.0)
     }
 

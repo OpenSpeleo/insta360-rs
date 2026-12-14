@@ -6,7 +6,7 @@ mod recording_corpus;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -812,6 +812,115 @@ fn extraction_rejects_a_replaced_source_with_matching_length_and_time() {
         Err(insta360_rs::Error::InvalidMedia(reason)) if reason.contains("input changed")
     ));
     assert!(!output.exists());
+}
+
+#[test]
+fn extraction_refuses_displaced_input_artifacts_on_completion_and_cancellation() {
+    for sequence in [false, true] {
+        for cancel in [false, true] {
+            check_input_tree_change(sequence, cancel, |input, temp| {
+                let path = input.join("extra-info/tail.bin");
+                fs::rename(&path, temp.join("original-tail")).unwrap();
+                fs::write(&path, b"preserve").unwrap();
+                path
+            });
+        }
+    }
+}
+
+#[test]
+fn extraction_refuses_unexpected_files_in_input_directories() {
+    for sequence in [false, true] {
+        check_input_tree_change(sequence, false, |input, _| {
+            let path = input.join("extra-info/other");
+            fs::write(&path, b"preserve").unwrap();
+            path
+        });
+    }
+}
+
+#[cfg(panic = "unwind")]
+#[test]
+fn unwinding_progress_does_not_delete_an_unregistered_input() {
+    let temp = tempdir().unwrap();
+    let source = temp.path().join("recording.insv");
+    if fixture(&source).is_none() {
+        return;
+    }
+    let inputs = InputSet::new(vec![source]).unwrap();
+    let output = temp.path().join("output");
+    let result = std::panic::catch_unwind(|| {
+        extract_controlled(&inputs, &output, &AtomicBool::new(false), |progress| {
+            if progress.phase == ExtractionPhase::Streams {
+                let input = fs::read_dir(temp.path())
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path().join("input-00"))
+                    .find(|path| path.is_dir())
+                    .unwrap();
+                fs::write(input.join("other"), b"preserve").unwrap();
+                panic!("interrupted progress callback");
+            }
+        })
+    });
+    assert!(result.is_err());
+    assert!(!output.exists());
+    assert!(fs::read_dir(temp.path()).unwrap().any(|entry| {
+        fs::read(entry.unwrap().path().join("input-00/other"))
+            .is_ok_and(|bytes| bytes == b"preserve")
+    }));
+}
+
+#[cfg(unix)]
+#[test]
+fn extraction_never_writes_streams_through_an_inserted_directory_link() {
+    for sequence in [false, true] {
+        check_input_tree_change(sequence, false, |input, temp| {
+            let outside = temp.join("outside");
+            fs::create_dir(&outside).unwrap();
+            let path = outside.join("other");
+            fs::write(&path, b"preserve").unwrap();
+            std::os::unix::fs::symlink(&outside, input.join("streams")).unwrap();
+            path
+        });
+    }
+}
+
+fn check_input_tree_change(sequence: bool, cancel: bool, change: impl Fn(&Path, &Path) -> PathBuf) {
+    let temp = tempdir().unwrap();
+    let source = temp.path().join("recording.insv");
+    if fixture(&source).is_none() {
+        return;
+    }
+    let inputs = InputSet::new(vec![source]).unwrap();
+    let output = temp.path().join("output");
+    let cancelled = AtomicBool::new(false);
+    let mut replacement = None;
+    let callback = |progress: insta360_rs::extraction::ExtractionProgress| {
+        if progress.phase == ExtractionPhase::Streams && replacement.is_none() {
+            let name = if sequence { ".input" } else { "input-00" };
+            let input = fs::read_dir(temp.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path().join(name))
+                .find(|path| path.is_dir())
+                .unwrap();
+            replacement = Some(change(&input, temp.path()));
+            cancelled.store(cancel, Ordering::Relaxed);
+        }
+    };
+    let result = if sequence {
+        let recording = RecordingSequence::single(inputs).unwrap();
+        extract_sequence(&recording, &output, &cancelled, callback)
+    } else {
+        extract_controlled(&inputs, &output, &cancelled, callback)
+    };
+    assert!(!temp.path().join("outside/000").exists());
+    if cancel {
+        assert!(matches!(result, Err(insta360_rs::Error::Cancelled)));
+    } else {
+        assert!(result.is_err());
+    }
+    assert!(!output.exists());
+    assert_eq!(fs::read(replacement.unwrap()).unwrap(), b"preserve");
 }
 
 #[test]

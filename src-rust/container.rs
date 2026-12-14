@@ -1298,7 +1298,14 @@ impl InsvMetadata {
     // A missing companion declaration adds no constraint. A present but
     // undecodable value cannot establish the one sweep used for both eyes.
     fn recorded_readout_ms(&self) -> std::result::Result<Option<f64>, ()> {
-        if self.unknown_fields.iter().any(|field| field.number == 25) {
+        // Validate each lens before comparing durations. Otherwise a corrupt
+        // value can look like an ordinary mismatch that Auto may omit. Each
+        // half of the sweep spans 500 microseconds per recorded millisecond.
+        if self.unknown_fields.iter().any(|field| field.number == 25)
+            || self.rolling_shutter_time.is_some_and(|value| {
+                !(0.0..=crate::timing::MAX_EXACT_CAMERA_MICROS as f64 / 500.0).contains(&value)
+            })
+        {
             return Err(());
         }
         Ok(self.rolling_shutter_time)

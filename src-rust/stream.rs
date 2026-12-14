@@ -22,6 +22,27 @@ const MAX_SIDE_DATA_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SIDE_DATA_ENTRIES: usize = 1024;
 pub(crate) const MAX_FRAME_PIXELS: u64 = 128 * 1024 * 1024;
 
+/// Compare native PTS to a video origin plus an elapsed interval. Split whole
+/// seconds from the fraction so both positive i32 time bases fit in i128.
+pub(crate) fn compare_stream_time(
+    (pts, base): (i64, ffmpeg::Rational),
+    (origin, clock): (i64, ffmpeg::Rational),
+    elapsed: Duration,
+) -> std::cmp::Ordering {
+    let a = i128::from(base.denominator());
+    let b = i128::from(clock.denominator());
+    let delta = i128::from(pts) * i128::from(base.numerator()) * b
+        - i128::from(origin) * i128::from(clock.numerator()) * a;
+    let ticks = a * b;
+    delta
+        .div_euclid(ticks)
+        .cmp(&i128::from(elapsed.as_secs()))
+        .then_with(|| {
+            (delta.rem_euclid(ticks) * 1_000_000_000)
+                .cmp(&(i128::from(elapsed.subsec_nanos()) * ticks))
+        })
+}
+
 // A continuous output carries the first chapter's stream labels. Codec
 // compatibility alone cannot distinguish two AAC tracks with different roles.
 #[derive(Default, PartialEq, Eq)]
@@ -695,26 +716,43 @@ pub(crate) fn checked_video_decoder(
 // decoding, so a later path lookup cannot substitute a different input.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct SourceIdentity {
-    key: u64,
+    key: FileKey,
     length: u64,
     modified: Option<std::time::SystemTime>,
 }
 
-impl SourceIdentity {
-    pub(crate) fn read(file: &File, path: &Path) -> Result<Self> {
-        use std::hash::{DefaultHasher, Hash, Hasher};
+// A growing artifact changes length and modification time. Its OS identity
+// and creation time (where available) stay fixed across writes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct FileKey(u64, Option<std::time::SystemTime>);
 
+impl FileKey {
+    pub(crate) fn read(file: &File, path: &Path) -> Result<Self> {
         let metadata = file
             .metadata()
             .map_err(|error| crate::error::io_error(path, error))?;
+        Self::with_metadata(file, path, &metadata)
+    }
+
+    fn with_metadata(file: &File, path: &Path, metadata: &std::fs::Metadata) -> Result<Self> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
         let handle = file
             .try_clone()
             .and_then(same_file::Handle::from_file)
             .map_err(|error| crate::error::io_error(path, error))?;
         let mut key = DefaultHasher::new();
         handle.hash(&mut key);
+        Ok(Self(key.finish(), metadata.created().ok()))
+    }
+}
+
+impl SourceIdentity {
+    pub(crate) fn read(file: &File, path: &Path) -> Result<Self> {
+        let metadata = file
+            .metadata()
+            .map_err(|error| crate::error::io_error(path, error))?;
         Ok(Self {
-            key: key.finish(),
+            key: FileKey::with_metadata(file, path, &metadata)?,
             length: metadata.len(),
             modified: metadata.modified().ok(),
         })

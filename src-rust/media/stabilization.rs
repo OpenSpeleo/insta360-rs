@@ -1924,13 +1924,9 @@ fn gyro_decode_metadata(metadata: &InsvMetadata, origin: i64) -> InsvMetadata {
 }
 
 fn validate_timing_metadata(metadata: &InsvMetadata) -> Result<()> {
-    if let Some(tag) = metadata.malformed_clock_tag().or_else(|| {
-        metadata
-            .unknown_fields
-            .iter()
-            .find(|field| field.number == 25)
-            .map(|field| field.number)
-    }) {
+    // Tag 25 describes the sensor sweep only. SensorReadout::resolve checks
+    // both lenses whenever a sweep is requested, independently of this clock.
+    if let Some(tag) = metadata.malformed_clock_tag() {
         return Err(Error::InvalidMedia(format!(
             "stabilization timing metadata tag {tag} is malformed or unsupported"
         )));
@@ -1943,14 +1939,6 @@ fn validate_timing_metadata(metadata: &InsvMetadata) -> Result<()> {
     if !metadata.supports_realtime_clock() {
         return Err(Error::MissingCapability(
             "recording timing does not establish a real-time motion clock for all lenses".into(),
-        ));
-    }
-    if metadata
-        .rolling_shutter_time
-        .is_some_and(|value| !value.is_finite() || value < 0.0)
-    {
-        return Err(Error::InvalidMedia(
-            "rolling-shutter timing metadata is invalid".into(),
         ));
     }
     Ok(())

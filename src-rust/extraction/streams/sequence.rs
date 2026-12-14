@@ -6,7 +6,7 @@ use std::time::Duration;
 use ffmpeg::util::mathematics::rescale::Rescale;
 
 use super::*;
-use crate::stream::AudioRole;
+use crate::stream::{compare_stream_time, AudioRole};
 
 pub(in crate::extraction) struct SequenceInput<'a> {
     pub copies: &'a mut SequenceCopies,
@@ -32,8 +32,8 @@ struct TrackCopy {
     muxer: Option<Muxer>,
     time_base: ffmpeg::Rational,
     shift: i64,
-    origin: i64,
-    duration: i64,
+    origin: (i64, ffmpeg::Rational),
+    native_end: Option<i64>,
     audio: Option<AudioRole>,
     last_dts: Option<i64>,
     packet_count: u64,
@@ -66,6 +66,13 @@ impl SequenceCopies {
                     staging,
                     &mut self.warnings,
                     "stream is absent from one or more chapters",
+                )?;
+            } else if track.packet_count == 0 {
+                disable(
+                    &mut track,
+                    staging,
+                    &mut self.warnings,
+                    "no packets remain inside the video timeline",
                 )?;
             }
             let mut media_file = None;
@@ -169,8 +176,8 @@ impl SequenceInput<'_> {
                         muxer,
                         time_base: stream.time_base(),
                         shift: 0,
-                        origin: 0,
-                        duration: 0,
+                        origin: (0, stream.time_base()),
+                        native_end: None,
                         audio: (medium == ffmpeg::media::Type::Audio)
                             .then(|| AudioRole::read(&stream)),
                         last_dts: None,
@@ -227,13 +234,24 @@ impl SequenceInput<'_> {
             validate_time_base(track.time_base)?;
             validate_time_base(origin_tb)?;
             validate_time_base(muxer.time_base)?;
-            track.origin = origin.rescale(origin_tb, muxer.time_base);
+            track.origin = (origin, origin_tb);
+            // A video cut such as 2/30 s rounds up to a Duration, placing an
+            // exactly coincident AAC packet just inside. Retain the exact cut
+            // only when this stream describes the full chapter duration.
+            let ticks = origin_stream.duration();
+            track.native_end = if ticks > 0
+                && i64::try_from(self.duration.as_nanos())
+                    == Ok(ticks.rescale(origin_tb, (1, 1_000_000_000)))
+            {
+                origin.checked_add(ticks)
+            } else {
+                None
+            };
             track.shift = duration_ticks(self.timeline_start, muxer.time_base)?
-                .checked_sub(track.origin)
+                .checked_sub(origin.rescale(origin_tb, muxer.time_base))
                 .ok_or_else(|| {
                     Error::InvalidMedia("continuous stream timestamp overflow".into())
                 })?;
-            track.duration = duration_ticks(self.duration, muxer.time_base)?;
             track.parts.push(json!({
                 "chapter_index": self.chapter_index,
                 "timeline_start_ns": self.timeline_start.as_nanos().to_string(),
@@ -256,8 +274,10 @@ impl SequenceInput<'_> {
         let Some(muxer) = track.muxer.as_mut() else {
             return Ok(false);
         };
+        let original_pts = packet.pts();
         packet.rescale_ts(track.time_base, muxer.time_base);
-        let (Some(pts), Some(dts)) = (packet.pts(), packet.dts()) else {
+        let (Some(native_pts), Some(pts), Some(dts)) = (original_pts, packet.pts(), packet.dts())
+        else {
             disable(
                 track,
                 self.staging,
@@ -266,16 +286,21 @@ impl SequenceInput<'_> {
             )?;
             return Ok(false);
         };
-        let local = pts
-            .checked_sub(track.origin)
-            .ok_or_else(|| Error::InvalidMedia("packet timestamp overflow".into()))?;
         // Original bytes/indexes always retain these boundary packets. Only the
         // convenience audio copy omits repeated priming or audio beyond video.
-        if track.audio.is_some()
-            && ((self.chapter_index > 0 && local < 0) || local >= track.duration)
-        {
-            track.skipped_packets += 1;
-            return Ok(false);
+        if track.audio.is_some() {
+            let source_time = (native_pts, track.time_base);
+            let (end, offset) = match track.native_end {
+                Some(end) => ((end, track.origin.1), Duration::ZERO),
+                None => (track.origin, self.duration),
+            };
+            if (self.chapter_index > 0
+                && compare_stream_time(source_time, track.origin, Duration::ZERO).is_lt())
+                || compare_stream_time(source_time, end, offset).is_ge()
+            {
+                track.skipped_packets += 1;
+                return Ok(false);
+            }
         }
         let pts = pts
             .checked_add(track.shift)

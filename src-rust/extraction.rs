@@ -10,10 +10,12 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+use self::artifacts::InputArtifacts;
 use crate::error::io_error;
 use crate::{Error, InputSet, RecordingSequence, Result};
 
 mod archive;
+mod artifacts;
 mod container;
 mod metadata;
 mod streams;
@@ -300,40 +302,50 @@ fn extract_impl(
             };
             progress.phase(ExtractionPhase::Container, index)?;
             let destination = staging.create_directory(&directory)?;
-            let mut container = container::extract_container_controlled(
-                &input,
-                &destination,
-                &mut progress,
-                &mut metadata_budget,
-            )?;
-            progress.phase(ExtractionPhase::Streams, index)?;
-            staging.verify()?;
-            let mut media = streams::extract_streams_controlled(
-                input.reader()?,
-                &destination,
-                &mut progress,
-                continuous.as_mut().map(|copies| streams::SequenceInput {
-                    copies,
-                    chapter_index,
-                    input_index,
-                    timeline_start: *timeline_start,
-                    duration: sequence
-                        .map(|s| s.chapters[chapter_index].duration)
-                        .unwrap_or_default(),
-                    staging: &mut staging,
-                    expected_videos_per_file: if inputs.paths().len() == 2 { 1 } else { 2 },
-                    camera_order: if inputs.paths().len() == 2 {
-                        Some(false)
-                    } else {
-                        sequence.and_then(|s| {
-                            s.chapters[chapter_index]
-                                .inspection
-                                .metadata
-                                .reverse_video_track_order
-                        })
-                    },
-                }),
-            )?;
+            let mut artifacts = InputArtifacts::new(&destination)?;
+            // Record partial artifacts on every return, including cancellation.
+            let result = (|| -> Result<_> {
+                let container = container::extract_container_controlled(
+                    &input,
+                    &mut artifacts,
+                    &mut progress,
+                    &mut metadata_budget,
+                )?;
+                progress.phase(ExtractionPhase::Streams, index)?;
+                staging.verify()?;
+                artifacts.verify()?;
+                let media = streams::extract_streams_controlled(
+                    input.reader()?,
+                    &mut artifacts,
+                    &mut progress,
+                    continuous.as_mut().map(|copies| streams::SequenceInput {
+                        copies,
+                        chapter_index,
+                        input_index,
+                        timeline_start: *timeline_start,
+                        duration: sequence
+                            .map(|s| s.chapters[chapter_index].duration)
+                            .unwrap_or_default(),
+                        staging: &mut staging,
+                        expected_videos_per_file: if inputs.paths().len() == 2 { 1 } else { 2 },
+                        camera_order: if inputs.paths().len() == 2 {
+                            Some(false)
+                        } else {
+                            sequence.and_then(|s| {
+                                s.chapters[chapter_index]
+                                    .inspection
+                                    .metadata
+                                    .reverse_video_track_order
+                            })
+                        },
+                    }),
+                )?;
+
+                Ok((container, media))
+            })();
+            staging.inputs.push(artifacts);
+            let (mut container, mut media) = result?;
+            let artifacts = staging.inputs.last().expect("current input");
             let references = archive
                 .as_mut()
                 .map(|archive| {
@@ -344,7 +356,7 @@ fn extract_impl(
                         .cloned()
                         .collect::<Vec<_>>();
                     archive.append(
-                        &destination,
+                        artifacts,
                         chapter_index,
                         input_index,
                         *timeline_start,
@@ -372,7 +384,7 @@ fn extract_impl(
                     input_index,
                     &sequence.chapters[chapter_index],
                     &input,
-                    &destination,
+                    artifacts,
                     references,
                     &container.description,
                     &media.description,
@@ -566,6 +578,7 @@ struct StagingDirectory {
     // Fixed metadata, continuous copies and active input directories. Never
     // keep a handle per chapter, packet or extracted record.
     entries: BTreeMap<PathBuf, same_file::Handle>,
+    inputs: Vec<InputArtifacts>,
     cleanup_on_drop: bool,
 }
 
@@ -589,6 +602,7 @@ impl StagingDirectory {
                         path,
                         identity,
                         entries: BTreeMap::new(),
+                        inputs: Vec::new(),
                         cleanup_on_drop: true,
                     });
                 }
@@ -611,10 +625,13 @@ impl StagingDirectory {
 
     // A cancellation can arrive before exclusive creation discovers a name
     // collision. Check for additions as well as replacements before moving or
-    // deleting the tree. Inspect recording-wide directories only, leaving the
-    // potentially large contents of each input to the component extractors.
+    // deleting the tree. Check per-input contents separately from the fixed
+    // recording-wide directories and continuous stream copies.
     fn verify_output(&self) -> Result<()> {
         self.verify()?;
+        for input in &self.inputs {
+            input.verify()?;
+        }
         let directories = std::iter::once(self.path.as_path())
             .chain(self.entries.keys().filter_map(|path| path.parent()))
             .collect::<BTreeSet<_>>();
@@ -674,6 +691,9 @@ impl StagingDirectory {
 
     fn remove_sequence_input(&mut self, path: &Path) -> Result<()> {
         self.verify()?;
+        let input = self.inputs.last().expect("active sequence input");
+        input.verify()?;
+        self.inputs.pop();
         self.entries.remove(path).expect("active sequence input");
         fs::remove_dir_all(path).map_err(|error| io_error(path, error))
     }
@@ -686,7 +706,10 @@ impl StagingDirectory {
         }
         // Release child handles before moving their parent on Windows.
         #[cfg(windows)]
-        self.entries.clear();
+        {
+            self.inputs.clear();
+            self.entries.clear();
+        }
         fs::rename(&self.path, output).map_err(|error| io_error(output, error))?;
         self.cleanup_on_drop = false;
         Ok(())
@@ -695,7 +718,10 @@ impl StagingDirectory {
 
 impl Drop for StagingDirectory {
     fn drop(&mut self) {
-        if self.cleanup_on_drop && self.verify_output().is_ok() {
+        // A panicking progress callback may unwind before the active input
+        // inventory is registered. Its contents cannot be assumed to be ours.
+        if self.cleanup_on_drop && !std::thread::panicking() && self.verify_output().is_ok() {
+            self.inputs.clear();
             self.entries.clear();
             let _ = fs::remove_dir_all(&self.path);
         }

@@ -1,12 +1,14 @@
 //! Lossless, bounded extraction of container headers and proprietary tail data.
 
-use std::fs::{self, File, OpenOptions};
+#[cfg(test)]
+use std::fs;
+use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::{ComponentExtraction, ExtractionInput, ProgressTracker};
+use super::{ComponentExtraction, ExtractionInput, InputArtifacts, ProgressTracker};
 use crate::error::io_error;
 use crate::{Error, InsvReader, Result};
 
@@ -78,7 +80,7 @@ struct Tail {
 
 struct Extractor<'a, 'progress> {
     input: &'a Path,
-    output: &'a Path,
+    output: &'a mut InputArtifacts,
     file: File,
     file_size: u64,
     files: Vec<PathBuf>,
@@ -93,7 +95,7 @@ pub(super) fn extract_container(input: &Path, output_dir: &Path) -> Result<Compo
     let mut progress = ProgressTracker::new(&cancel, &mut callback, 1, 0);
     extract_container_controlled(
         &ExtractionInput::open(input)?,
-        output_dir,
+        &mut InputArtifacts::fixture(output_dir),
         &mut progress,
         &mut MetadataBudget::default(),
     )
@@ -101,7 +103,7 @@ pub(super) fn extract_container(input: &Path, output_dir: &Path) -> Result<Compo
 
 pub(super) fn extract_container_controlled(
     source: &ExtractionInput<'_>,
-    output_dir: &Path,
+    output_dir: &mut InputArtifacts,
     progress: &mut ProgressTracker<'_>,
     budget: &mut MetadataBudget,
 ) -> Result<ComponentExtraction> {
@@ -229,23 +231,11 @@ impl Extractor<'_, '_> {
         Ok(bytes)
     }
 
-    fn destination(&self, relative: &Path) -> Result<File> {
-        let path = self.output.join(relative);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
-        }
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-            .map_err(|error| io_error(path, error))
-    }
-
     fn copy_range(&mut self, offset: u64, size: u64, relative: &Path) -> Result<()> {
         if offset > self.file_size || size > self.file_size - offset {
             return Err(invalid("copy range exceeds the input file"));
         }
-        let mut destination = self.destination(relative)?;
+        let mut destination = self.output.create(relative)?;
         self.file
             .seek(SeekFrom::Start(offset))
             .map_err(|error| io_error(self.input, error))?;
@@ -259,7 +249,7 @@ impl Extractor<'_, '_> {
                 .map_err(|error| io_error(self.input, error))?;
             destination
                 .write_all(&buffer[..count])
-                .map_err(|error| io_error(self.output.join(relative), error))?;
+                .map_err(|error| io_error(self.output.root.join(relative), error))?;
             self.progress.copied(count)?;
             remaining -= count as u64;
         }
@@ -269,10 +259,10 @@ impl Extractor<'_, '_> {
 
     fn write_bytes(&mut self, relative: &Path, bytes: &[u8]) -> Result<()> {
         self.progress.copied(0)?;
-        let mut destination = self.destination(relative)?;
+        let mut destination = self.output.create(relative)?;
         destination
             .write_all(bytes)
-            .map_err(|error| io_error(self.output.join(relative), error))?;
+            .map_err(|error| io_error(self.output.root.join(relative), error))?;
         self.progress.copied(bytes.len())?;
         self.files.push(relative.to_path_buf());
         Ok(())
@@ -280,16 +270,16 @@ impl Extractor<'_, '_> {
 
     fn write_json(&mut self, relative: &Path, value: &Value) -> Result<()> {
         self.progress.copied(0)?;
-        let mut destination = self.destination(relative)?;
+        let mut destination = self.output.create(relative)?;
         serde_json::to_writer_pretty(&mut destination, value).map_err(|error| {
             Error::Media(format!(
                 "could not write {}: {error}",
-                self.output.join(relative).display()
+                self.output.root.join(relative).display()
             ))
         })?;
         destination
             .write_all(b"\n")
-            .map_err(|error| io_error(self.output.join(relative), error))?;
+            .map_err(|error| io_error(self.output.root.join(relative), error))?;
         self.files.push(relative.to_path_buf());
         Ok(())
     }
@@ -1013,7 +1003,7 @@ mod tests {
         let mut progress = ProgressTracker::new(&cancel, &mut callback, 1, bytes.len() as u64);
         let mut extractor = Extractor {
             input: &input,
-            output: &output,
+            output: &mut InputArtifacts::fixture(&output),
             file: File::open(&input).unwrap(),
             file_size: bytes.len() as u64,
             files: Vec::new(),
@@ -1192,9 +1182,13 @@ mod tests {
             };
             for eye in 0..2 {
                 let output = directory.path().join(format!("eye-{eye}-{files}"));
-                let result =
-                    extract_container_controlled(&input, &output, &mut progress, &mut budget)
-                        .unwrap();
+                let result = extract_container_controlled(
+                    &input,
+                    &mut InputArtifacts::fixture(&output),
+                    &mut progress,
+                    &mut budget,
+                )
+                .unwrap();
                 let records = result.description["records"].as_array().unwrap();
                 assert_eq!(records.len(), 2);
                 for (index, record) in records.iter().enumerate() {
@@ -1227,16 +1221,17 @@ mod tests {
         }
         cancel.store(true, Ordering::Relaxed);
         let output = directory.path().join("cancelled");
+        let mut artifacts = InputArtifacts::fixture(&output);
         assert!(matches!(
             extract_container_controlled(
                 &input,
-                &output,
+                &mut artifacts,
                 &mut progress,
                 &mut MetadataBudget::default()
             ),
             Err(Error::Cancelled)
         ));
-        assert!(!output.exists());
+        assert!(fs::read_dir(output).unwrap().next().is_none());
     }
 
     #[test]

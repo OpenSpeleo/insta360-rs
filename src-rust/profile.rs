@@ -1378,18 +1378,16 @@ pub fn lens_profiles_for_id(
 }
 
 fn has_normalized_char(name: &str) -> bool {
-    name.bytes().any(|byte| byte.is_ascii_alphanumeric())
+    name.chars().any(char::is_alphanumeric)
 }
 
 fn normalized_name_eq(left: &str, right: &str) -> bool {
-    let normalize = |value: u8| {
-        value
-            .is_ascii_alphanumeric()
-            .then(|| value.to_ascii_lowercase())
-    };
-    left.bytes()
+    // Preserve all letters and digits. Filtering UTF-8 bytes to ASCII would
+    // turn a name such as "X4 Ａｉｒ" into the registered X4 alias.
+    let normalize = |value: char| value.is_alphanumeric().then(|| value.to_ascii_lowercase());
+    left.chars()
         .filter_map(normalize)
-        .eq(right.bytes().filter_map(normalize))
+        .eq(right.chars().filter_map(normalize))
 }
 
 #[cfg(test)]

@@ -60,7 +60,7 @@ impl Extractor<'_, '_> {
             (9, 0) if record.size > 0 && record.size.is_multiple_of(48) => {
                 let path = PathBuf::from(format!("metadata/record-{index:04}-aaa.jsonl"));
                 let mut input = record_reader(&self.file, record);
-                let mut output = BufWriter::new(self.destination(&path)?);
+                let mut output = BufWriter::new(self.output.create(&path)?);
                 let mut row = [0; 48];
                 for _ in 0..record.size / 48 {
                     self.progress.copied(0)?;
@@ -84,11 +84,11 @@ impl Extractor<'_, '_> {
                         "additional_words": additional_words,
                     });
                     writeln!(output, "{sample}")
-                        .map_err(|e| io_error(self.output.join(&path), e))?;
+                        .map_err(|e| io_error(self.output.root.join(&path), e))?;
                 }
                 output
                     .flush()
-                    .map_err(|e| io_error(self.output.join(&path), e))?;
+                    .map_err(|e| io_error(self.output.root.join(&path), e))?;
                 self.files.push(path.clone());
                 Ok(Some((
                     "aaa",

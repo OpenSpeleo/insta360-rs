@@ -1,7 +1,7 @@
 //! Packet-preserving extraction and optional single-track remuxing.
 
 use std::ffi::CStr;
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
@@ -9,7 +9,7 @@ use ffmpeg::codec::packet::Ref;
 use ffmpeg_next as ffmpeg;
 use serde_json::{json, Value};
 
-use super::{ComponentExtraction, ProgressTracker, StagingDirectory};
+use super::{ComponentExtraction, InputArtifacts, ProgressTracker, StagingDirectory};
 use crate::{Error, Result};
 
 mod sequence;
@@ -30,7 +30,7 @@ pub(super) fn extract_streams(input: &Path, output_dir: &Path) -> Result<Compone
     let mut progress = ProgressTracker::new(&cancelled, &mut callback, 1, 0);
     extract_streams_controlled(
         File::open(input).map_err(|error| crate::error::io_error(input, error))?,
-        output_dir,
+        &mut InputArtifacts::fixture(output_dir),
         &mut progress,
         None,
     )
@@ -38,7 +38,7 @@ pub(super) fn extract_streams(input: &Path, output_dir: &Path) -> Result<Compone
 
 pub(super) fn extract_streams_controlled(
     file: File,
-    output_dir: &Path,
+    output_dir: &mut InputArtifacts,
     progress: &mut ProgressTracker<'_>,
     mut sequence: Option<SequenceInput<'_>>,
 ) -> Result<ComponentExtraction> {
@@ -176,18 +176,15 @@ impl StreamOutput {
     fn new(
         source: &ffmpeg::format::context::Input,
         stream: &ffmpeg::Stream<'_>,
-        output_dir: &Path,
+        output_dir: &mut InputArtifacts,
         metadata_budget: &mut usize,
         warnings: &mut Vec<String>,
         playable: bool,
     ) -> Result<Self> {
         let index = stream.index();
         let directory = format!("streams/{index:03}");
-        let absolute = output_dir.join(&directory);
-        std::fs::create_dir_all(&absolute)
-            .map_err(|error| crate::error::io_error(&absolute, error))?;
         // These names are published in JSON and must use archive separators on every host.
-        let create_artifact =
+        let mut create_artifact =
             |name: &str| OutputFile::new(output_dir, format!("{directory}/{name}").into());
         let payload = create_artifact("packets.bin")?;
         let packets = create_artifact("packets.jsonl")?;
@@ -278,7 +275,7 @@ impl StreamOutput {
         &mut self,
         packet: &mut ffmpeg::Packet,
         sequence: u64,
-        output_dir: &Path,
+        output_dir: &mut InputArtifacts,
         warnings: &mut Vec<String>,
     ) -> Result<()> {
         if packet.size() > MAX_PACKET_BYTES {
@@ -330,7 +327,7 @@ impl StreamOutput {
 
     fn finish(
         mut self,
-        output_dir: &Path,
+        output_dir: &mut InputArtifacts,
         warnings: &mut Vec<String>,
     ) -> Result<(Value, Vec<PathBuf>)> {
         self.payload.finish()?;
@@ -372,24 +369,21 @@ impl StreamOutput {
 }
 
 enum MuxDestination<'a> {
-    Input(&'a Path),
+    Input(&'a mut InputArtifacts),
     Continuous(&'a mut StagingDirectory),
 }
 
 impl MuxDestination<'_> {
     fn create(&mut self, relative: &Path) -> Result<File> {
         match self {
-            Self::Input(directory) => create_file(&directory.join(relative)),
+            Self::Input(directory) => directory.create(relative),
             Self::Continuous(staging) => staging.create_file(&staging.path.join(relative)),
         }
     }
 
     fn discard(&mut self, relative: &Path) -> Result<()> {
         match self {
-            Self::Input(directory) => {
-                let path = directory.join(relative);
-                std::fs::remove_file(&path).map_err(|error| crate::error::io_error(&path, error))
-            }
+            Self::Input(directory) => directory.discard(relative),
             Self::Continuous(staging) => staging.discard_file(&staging.path.join(relative)),
         }
     }
@@ -574,9 +568,9 @@ struct OutputFile {
 }
 
 impl OutputFile {
-    fn new(output_dir: &Path, relative: PathBuf) -> Result<Self> {
-        let absolute = output_dir.join(&relative);
-        let writer = BufWriter::new(create_file(&absolute)?);
+    fn new(output_dir: &mut InputArtifacts, relative: PathBuf) -> Result<Self> {
+        let absolute = output_dir.root.join(&relative);
+        let writer = BufWriter::new(output_dir.create(&relative)?);
         Ok(Self {
             relative,
             absolute,
@@ -608,14 +602,6 @@ impl OutputFile {
             .flush()
             .map_err(|error| crate::error::io_error(&self.absolute, error))
     }
-}
-
-fn create_file(path: &Path) -> Result<File> {
-    OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(path)
-        .map_err(|error| crate::error::io_error(path, error))
 }
 
 fn write_side_data<'a>(
@@ -770,10 +756,11 @@ mod tests {
     fn preserves_packet_bytes_timestamps_unknown_flags_and_side_data() {
         let directory = tempfile::tempdir().unwrap();
         let base = directory.path();
-        std::fs::create_dir_all(base.join("streams/000")).unwrap();
-        let payload = OutputFile::new(base, "streams/000/packets.bin".into()).unwrap();
-        let packets = OutputFile::new(base, "streams/000/packets.jsonl".into()).unwrap();
-        let side_data = OutputFile::new(base, "streams/000/side_data.bin".into()).unwrap();
+        let mut artifacts = InputArtifacts::fixture(base);
+        let payload = OutputFile::new(&mut artifacts, "streams/000/packets.bin".into()).unwrap();
+        let packets = OutputFile::new(&mut artifacts, "streams/000/packets.jsonl".into()).unwrap();
+        let side_data =
+            OutputFile::new(&mut artifacts, "streams/000/side_data.bin".into()).unwrap();
         let mut output = StreamOutput {
             description: json!({}),
             index: 0,
@@ -808,15 +795,15 @@ mod tests {
         }
         let mut warnings = Vec::new();
         output
-            .write_packet(&mut first, 7, base, &mut warnings)
+            .write_packet(&mut first, 7, &mut artifacts, &mut warnings)
             .unwrap();
         let mut second = ffmpeg::Packet::copy(&[3, 4]);
         second.set_pts(Some(0));
         second.set_dts(Some(0));
         output
-            .write_packet(&mut second, 9, base, &mut warnings)
+            .write_packet(&mut second, 9, &mut artifacts, &mut warnings)
             .unwrap();
-        let (description, files) = output.finish(base, &mut warnings).unwrap();
+        let (description, files) = output.finish(&mut artifacts, &mut warnings).unwrap();
         assert!(warnings.is_empty());
         assert!(files
             .iter()

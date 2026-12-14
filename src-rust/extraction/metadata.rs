@@ -1,6 +1,6 @@
 //! Recording-wide metadata beside continuous stream copies, retaining original records.
 
-use std::fs::{self, File};
+use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -8,7 +8,9 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 
 use super::archive::ArtifactReferences;
-use super::{ComponentExtraction, ExtractionInput, ProgressTracker, StagingDirectory};
+use super::{
+    ComponentExtraction, ExtractionInput, InputArtifacts, ProgressTracker, StagingDirectory,
+};
 use crate::container::{InsvMetadata, VideoPtsMapType};
 use crate::error::io_error;
 use crate::timing::exposure::ExposureTracks;
@@ -78,7 +80,7 @@ impl SequenceMetadata {
         input_index: usize,
         chapter: &crate::RecordingChapter,
         input: &ExtractionInput<'_>,
-        source_root: &Path,
+        source_root: &InputArtifacts,
         references: &ArtifactReferences,
         container: &Value,
         media: &Value,
@@ -139,8 +141,10 @@ impl SequenceMetadata {
             let Some(relative) = record["raw_path"].as_str() else {
                 continue;
             };
-            let path = source_root.join(relative);
-            let size = fs::metadata(&path)
+            let path = source_root.root.join(relative);
+            let file = source_root.open(&path)?;
+            let size = file
+                .metadata()
                 .map_err(|error| io_error(&path, error))?
                 .len();
             let mut record = record.clone();
@@ -161,6 +165,7 @@ impl SequenceMetadata {
                 continue;
             }
             self.telemetry(
+                file,
                 &path,
                 size,
                 chapter_index,
@@ -194,6 +199,7 @@ impl SequenceMetadata {
     #[allow(clippy::too_many_arguments)]
     fn telemetry(
         &mut self,
+        file: File,
         path: &Path,
         size: u64,
         chapter_index: usize,
@@ -246,7 +252,7 @@ impl SequenceMetadata {
             video_pts_map_type: Some(VideoPtsMapType::DecoderWithFirstFrameTimestamp),
             ..Default::default()
         };
-        let mut reader = BufReader::new(File::open(path).map_err(|error| io_error(path, error))?);
+        let mut reader = BufReader::new(file);
         let mut sample = [0_u8; 56];
         let mut decode_warning = false;
         let mut previous_timestamp = None;

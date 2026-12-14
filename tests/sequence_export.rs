@@ -343,8 +343,13 @@ fn source_motion_support_is_independent_of_rendering_and_preserves_readout_failu
         .metadata
         .rolling_shutter_time = Some(-1.0);
     let report = inspect_motion_support(&unavailable, &cancel).unwrap();
-    for error in [report.stabilization_error, report.rolling_shutter_error] {
-        assert!(error.unwrap().contains("timing metadata is invalid"));
+    // Field 25 belongs to readout. A bad duration must fail both readout
+    // policies without discarding an otherwise valid multi-chapter clock.
+    assert_eq!(report.stabilization_error, None);
+    for error in [report.rolling_shutter_error, report.automatic_readout_error] {
+        assert!(error
+            .unwrap()
+            .contains("malformed rolling-shutter duration (tag 25)"));
     }
     unavailable = sequence.clone();
     unavailable.chapters[1]
@@ -806,6 +811,134 @@ fn unpack_preserves_submillisecond_audio_offset_in_the_playable_copy() {
     let expected = packets(&input);
     assert_ne!(expected[0].0 % 1_000, 0);
     assert_audio_matches(&packets(&output.join("audio_001.m4a")), &expected);
+}
+
+fn unpack_delayed_audio(
+    directory: &Path,
+    rate: &str,
+    offset: i64,
+) -> insta360_rs::ExtractionReport {
+    let input = directory.join("first.insv");
+    let second = directory.join("second.insv");
+    let result = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            &format!("testsrc2=size=64x64:rate={rate}:duration=0.065"),
+            "-f",
+            "lavfi",
+            "-i",
+            "sine=frequency=512:sample_rate=48000:duration=0.15",
+            "-map",
+            "0:v",
+            "-map",
+            "0:v",
+            "-map",
+            "1:a",
+            "-af",
+            &format!("asetpts=PTS+{offset}"),
+            "-c:v",
+            "mpeg4",
+            "-g",
+            "1",
+            "-c:a",
+            "aac",
+            "-threads",
+            "1",
+            "-movie_timescale",
+            "48000",
+            "-f",
+            "mp4",
+        ])
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    fs::copy(&input, &second).unwrap();
+    let chapters = [input, second]
+        .into_iter()
+        .enumerate()
+        .map(|(index, path)| {
+            fs::OpenOptions::new()
+                .append(true)
+                .open(&path)
+                .unwrap()
+                .write_all(&tail(index as u32, 2))
+                .unwrap();
+            InputSet::discover(path).unwrap()
+        })
+        .collect();
+    let sequence = RecordingSequence::new(chapters).unwrap();
+    insta360_rs::extract_sequence(
+        &sequence,
+        directory.join("archive"),
+        &std::sync::atomic::AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap()
+}
+
+#[test]
+fn unpack_audio_starts_before_fractional_video_end_in_each_chapter() {
+    // Two frames at 30000/1001 Hz end at 3203.2 samples. At 30 Hz they end
+    // exactly at 3200 samples, even though Duration rounds up by 1/3 ns.
+    let packets = |path: &Path| {
+        let mut input = ffmpeg::format::input(path).unwrap();
+        input
+            .packets()
+            .filter(|(stream, _)| stream.parameters().medium() == ffmpeg::media::Type::Audio)
+            .map(|(stream, packet)| {
+                assert_eq!(stream.time_base(), ffmpeg::Rational(1, 48_000));
+                (packet.pts().unwrap(), packet.data().unwrap().to_vec())
+            })
+            .collect::<Vec<_>>()
+    };
+    for (rate, delay, boundary, keep) in [("30000/1001", 1155, 3203, 4), ("30", 1152, 3200, 3)] {
+        let dir = tempfile::tempdir().unwrap();
+        let report = unpack_delayed_audio(dir.path(), rate, delay);
+        let original = packets(&dir.path().join("first.insv"));
+        assert_eq!(original[3].0, boundary);
+        let expected = [0, boundary]
+            .into_iter()
+            .flat_map(|start| {
+                original
+                    .iter()
+                    .take(keep)
+                    .map(move |(pts, data)| (pts + start, data.clone()))
+            })
+            .collect::<Vec<_>>();
+        assert_audio_matches(
+            &packets(&report.output_dir.join("audio_001.m4a")),
+            &expected,
+        );
+    }
+}
+
+#[test]
+fn unpack_audio_entirely_after_video_has_no_empty_playable_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let report = unpack_delayed_audio(dir.path(), "30", 9600);
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(report.manifest_path).unwrap()).unwrap();
+    let copy = &manifest["continuous_streams"][2];
+    let originals = audio_packets(&dir.path().join("first.insv"));
+    assert!(!originals.is_empty());
+    assert_eq!(copy["packet_count"], 0);
+    assert_eq!(copy["boundary_packets_omitted"], 2 * originals.len());
+    assert!(copy["media_file"].is_null(), "{copy}");
+    assert!(!report.output_dir.join("audio_001.m4a").exists());
+    assert!(report.output_dir.join("camera_A.mp4").is_file());
+    assert!(report
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("audio_001.m4a")));
 }
 
 #[test]

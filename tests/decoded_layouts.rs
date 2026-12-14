@@ -1192,6 +1192,46 @@ fn paired_cooling_selection_uses_both_lenses_and_only_supported_cameras() {
 }
 
 #[test]
+fn camera_aliases_keep_unrecognized_letters_and_digits_out_of_known_profiles() {
+    use insta360_rs::calibration::OffsetSource::Current;
+    use insta360_rs::container::decode_metadata_record;
+    use insta360_rs::motion::profile::CameraMotionProfile;
+    use insta360_rs::profile::inspection_camera;
+    use insta360_rs::{CalibrationResolver, CameraModel, OpticalSelection};
+
+    let resolver = CalibrationResolver::default();
+    for (name, lens) in [
+        ("Insta360 X4 Ａｉｒ", 71),
+        ("A٣3", 113),
+        ("X6水", 193),
+        ("Nano水", 113),
+    ] {
+        let mut wire = motion_fields(4, Some(10.0));
+        bytes(&mut wire, 2, name.as_bytes());
+        let mut metadata = decode_metadata_record(&wire).unwrap();
+        assert!(
+            CameraMotionProfile::from_metadata(&metadata).is_err(),
+            "{name}"
+        );
+        assert!(metadata.camera_profile().is_none(), "{name}");
+        assert!(inspection_camera(&metadata).is_none(), "{name}");
+        bytes(&mut wire, 111, offset(lens, 6).as_bytes());
+        metadata = decode_metadata_record(&wire).unwrap();
+        assert!(matches!(
+            resolver.resolve_metadata(&metadata, &OpticalSelection::default(), Current),
+            Err(insta360_rs::Error::UnsupportedCamera(_))
+        ));
+    }
+    let mut wire = Vec::new();
+    bytes(&mut wire, 2, "Insta360™\u{a0}X4–Air".as_bytes());
+    let metadata = decode_metadata_record(&wire).unwrap();
+    assert_eq!(
+        metadata.camera_profile().unwrap().camera,
+        CameraModel::X4Air
+    );
+}
+
+#[test]
 fn malformed_camera_cannot_inherit_a_unique_lens_profile() {
     use insta360_rs::calibration::OffsetSource::Current;
     use insta360_rs::container::decode_metadata_record;
@@ -1422,6 +1462,59 @@ fn automatic_readout_distinguishes_missing_and_malformed_companion_durations() {
             auto,
             "{secondary:?}"
         );
+    }
+}
+
+#[test]
+fn split_malformed_readout_keeps_global_motion_and_exposure_observations() {
+    use insta360_rs::media::{
+        inspect_motion_support, ChapterMotionMetadata, RecordingFrameRenderer,
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let (gyro, exposures) = split_motion_records();
+    let records = [(3, gyro.as_slice()), (4, exposures.as_slice())];
+    let replace = split_lens_fixture_with_records(dir.path(), &records);
+    let mut valid = motion_fields(4, Some(10.0));
+    integer(&mut valid, 24, 1_100_000);
+    let cancel = AtomicBool::new(false);
+    let mut wrong_wire = motion_fields(4, None);
+    integer(&mut wrong_wire, 25, 10);
+    for mut bad in [
+        motion_fields(4, Some(1e36)),
+        motion_fields(4, Some(f64::NAN)),
+        motion_fields(4, Some(-1.0)),
+        wrong_wire,
+    ] {
+        integer(&mut bad, 24, 1_100_000);
+        for fields in [[&valid[..], &bad[..]], [&bad, &valid]] {
+            let sequence = replace("Insta360 X5", 113, fields);
+            let support = inspect_motion_support(&sequence, &cancel).unwrap();
+            assert_eq!(support.stabilization_error, None);
+            assert!(support.automatic_readout_error.is_some());
+            assert!(support.rolling_shutter_error.is_some());
+            let motion = ChapterMotionMetadata::open(&sequence.chapters[0], None).unwrap();
+            assert!(motion.readout_for_lens(0).is_none());
+            assert_eq!(
+                motion.observation(0, 0).unwrap().exposure_timestamp_us,
+                "1100000"
+            );
+            let settings = StitchConfig {
+                stabilization: Stabilization::DirectionLock,
+                rolling_shutter: RollingShutterCorrection::Off,
+                ..config()
+            };
+            RecordingFrameRenderer::preflight(&sequence, &settings, None, &cancel).unwrap();
+        }
+    }
+    // A damaged camera clock still prevents global motion on either lens.
+    let mut broken_clock = valid.clone();
+    bytes(&mut broken_clock, 28, &[0]);
+    for fields in [[&valid[..], &broken_clock[..]], [&broken_clock, &valid]] {
+        let sequence = replace("Insta360 X5", 113, fields);
+        let support = inspect_motion_support(&sequence, &cancel).unwrap();
+        assert!(support.stabilization_error.is_some());
+        assert!(ChapterMotionMetadata::open(&sequence.chapters[0], None).is_err());
     }
 }
 
