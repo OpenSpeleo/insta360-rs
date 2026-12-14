@@ -174,9 +174,7 @@ pub fn inspect_motion_support_for(
             if cancel.load(Ordering::Relaxed) {
                 return Err(Error::Cancelled);
             }
-            let path = &chapter.inputs.paths()[0];
-            let file =
-                std::fs::File::open(path).map_err(|error| crate::error::io_error(path, error))?;
+            let file = chapter.inputs.open_file(0)?;
             let mut reader = InsvReader::new(file)?;
             let next = FileStabilizer::from_reader_selected(
                 &mut reader,
@@ -1313,8 +1311,7 @@ impl ChapterMotionMetadata {
         // when the companion has an independent epoch and cannot be paired.
         crate::paired::DecodedLayout::physical_layout(chapter)?;
         let split_lenses = chapter.inputs.paths().len() == 2;
-        let path = &chapter.inputs.paths()[0];
-        let file = std::fs::File::open(path).map_err(|e| crate::error::io_error(path, e))?;
+        let file = chapter.inputs.open_file(0)?;
         let mut reader = InsvReader::new(file)?;
         let inspection = &chapter.inspection;
         let metadata = &inspection.metadata;

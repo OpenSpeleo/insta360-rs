@@ -7,7 +7,7 @@ use crate::{error::io_error, Error, Result};
 use serde_json::{json, Value};
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Seek, SeekFrom, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 fn word(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes(
@@ -59,7 +59,7 @@ impl Extractor<'_, '_> {
             }
             (9, 0) if record.size > 0 && record.size.is_multiple_of(48) => {
                 let path = PathBuf::from(format!("metadata/record-{index:04}-aaa.jsonl"));
-                let mut input = record_reader(self.input, record)?;
+                let mut input = record_reader(&self.file, record);
                 let mut output = BufWriter::new(self.destination(&path)?);
                 let mut row = [0; 48];
                 for _ in 0..record.size / 48 {
@@ -113,8 +113,8 @@ impl Extractor<'_, '_> {
                 else {
                     return Ok(None);
                 };
-                let mut analysis_rows = record_reader(self.input, aaa)?;
-                let mut simulation_rows = record_reader(self.input, record)?;
+                let mut analysis_rows = record_reader(&self.file, aaa);
+                let mut simulation_rows = record_reader(&self.file, record);
                 let mut sample = [0; 48];
                 let mut simulation = vec![0; stride as usize];
                 let mut first_counter = None;
@@ -198,7 +198,7 @@ impl Extractor<'_, '_> {
             }
             (27 | 28, 0) => self.isp_blocks(layout, record),
             (29, 0) if layout.ae_flicker && record.size > 0 && record.size.is_multiple_of(9) => {
-                let mut input = record_reader(self.input, record)?;
+                let mut input = record_reader(&self.file, record);
                 let mut row = [0; 9];
                 let mut first = None;
                 let mut last = None;
@@ -272,11 +272,28 @@ impl Extractor<'_, '_> {
     }
 }
 
-fn record_reader(path: &Path, record: &Record) -> Result<BufReader<File>> {
-    let mut file = File::open(path).map_err(|e| io_error(path, e))?;
-    file.seek(SeekFrom::Start(record.offset))
-        .map_err(|e| io_error(path, e))?;
-    Ok(BufReader::new(file))
+// AAA and simulation rows are interleaved by one extractor. Reposition the
+// original handle on each buffer refill, since cloned files share a cursor.
+struct RecordCursor<'a> {
+    file: &'a File,
+    offset: u64,
+}
+
+impl Read for RecordCursor<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        self.file.seek(SeekFrom::Start(self.offset))?;
+        let read = self.file.read(buffer)?;
+        self.offset += read as u64;
+        Ok(read)
+    }
+}
+
+fn record_reader<'a>(file: &'a File, record: &Record) -> impl Read + 'a {
+    let cursor = RecordCursor {
+        file,
+        offset: record.offset,
+    };
+    BufReader::new(cursor.take(record.size))
 }
 
 fn anchor_groups(bytes: &[u8]) -> Result<Option<Vec<Value>>> {

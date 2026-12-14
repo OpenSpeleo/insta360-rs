@@ -29,12 +29,7 @@ impl AudioLayout {
     pub fn inspect(sequence: &RecordingSequence) -> Result<Self> {
         let mut chapters: Vec<AudioChapter> = Vec::with_capacity(sequence.chapters.len());
         for chapter in &sequence.chapters {
-            let inputs = chapter
-                .inputs
-                .paths()
-                .iter()
-                .map(|path| crate::stream::open_input(path))
-                .collect::<Result<Vec<_>>>()?;
+            let inputs = chapter.inputs.open_media_inputs()?;
             let video = inputs[0]
                 .streams()
                 .find(|stream| stream.parameters().medium() == ffmpeg::media::Type::Video)

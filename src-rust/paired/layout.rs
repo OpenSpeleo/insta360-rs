@@ -145,6 +145,11 @@ impl DecodedLayout {
             .filter(|offset| !offset.original)
             .max_by_key(|offset| offset.version)
             .ok_or_else(|| missing("packed source requires a current two-lens calibration"))?;
+        if metadata.has_conflicting_offset(offset) {
+            return Err(missing(
+                "packed source has conflicting current calibration offsets",
+            ));
+        }
         let calibration = parse_offset(
             &CalibrationCandidate::new(offset.version, None, &offset.value),
             OffsetSource::Current,

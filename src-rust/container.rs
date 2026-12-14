@@ -198,12 +198,55 @@ fn round_timing_ratio(numerator: i128, denominator: i128) -> i128 {
 }
 
 /// A validated set of one or two files belonging to one Insta360 recording.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq)]
 pub struct InputSet {
     paths: Vec<PathBuf>,
+    #[cfg(feature = "media")]
+    sources: Vec<crate::stream::SourceIdentity>,
+}
+
+// InputSet equality describes the selection, independent of inspection state.
+impl PartialEq for InputSet {
+    fn eq(&self, other: &Self) -> bool {
+        self.paths == other.paths
+    }
 }
 
 impl InputSet {
+    fn ordered(paths: Vec<PathBuf>) -> Self {
+        Self {
+            paths,
+            #[cfg(feature = "media")]
+            sources: Vec::new(),
+        }
+    }
+
+    /// Opens the selected original. Media builds check the opened file against
+    /// the identity recorded during sequence inspection before returning it.
+    pub fn open_file(&self, index: usize) -> Result<File> {
+        let path = self
+            .paths
+            .get(index)
+            .ok_or_else(|| Error::InvalidMedia("input index is outside the recording".into()))?;
+        let file = File::open(path).map_err(|error| io_error(path, error))?;
+        #[cfg(feature = "media")]
+        self.verify_file(index, &file)?;
+        Ok(file)
+    }
+
+    #[cfg(feature = "media")]
+    pub(crate) fn same_sources(&self, other: &Self) -> bool {
+        self.paths == other.paths && self.sources == other.sources
+    }
+
+    #[cfg(feature = "media")]
+    pub(crate) fn verify_file(&self, index: usize, file: &File) -> Result<()> {
+        if let Some(source) = self.sources.get(index) {
+            source.verify(file, &self.paths[index])?;
+        }
+        Ok(())
+    }
+
     /// Creates an input set, validating paths, paired names or recorded lens ownership.
     pub fn new(paths: Vec<PathBuf>) -> Result<Self> {
         if paths.is_empty() || paths.len() > 2 {
@@ -217,7 +260,7 @@ impl InputSet {
         }
 
         if paths.len() == 1 {
-            return Ok(Self { paths });
+            return Ok(Self::ordered(paths));
         }
 
         let first = pair_identity(&paths[0]);
@@ -238,7 +281,7 @@ impl InputSet {
         if first_kind == PairKind::Secondary {
             ordered.swap(0, 1);
         }
-        Ok(Self { paths: ordered })
+        Ok(Self::ordered(ordered))
     }
 
     // A recording group alone describes multiple temporal chapters. Keep
@@ -281,19 +324,24 @@ impl InputSet {
             std::mem::swap(&mut a, &mut b);
             paths.swap(0, 1);
         }
-        let inputs = Self { paths };
+        let inputs = Self::ordered(paths);
         inputs.validate_pair(&a, &b)?;
         Ok(inputs)
     }
 
     // Revalidate the exact inspections used by this consumer. A path can
     // refer to different bytes after the picker first established ownership.
-    pub(crate) fn inspect(&self) -> Result<Vec<InsvInspection>> {
-        let mut inspections = self
-            .paths
-            .iter()
-            .map(|path| inspect_path(path))
-            .collect::<Result<Vec<_>>>()?;
+    pub(crate) fn inspect(&mut self) -> Result<Vec<InsvInspection>> {
+        let mut inspections = Vec::with_capacity(self.paths.len());
+        for (index, path) in self.paths.iter().enumerate() {
+            let file = self.open_file(index)?;
+            #[cfg(feature = "media")]
+            if self.sources.len() == index {
+                self.sources
+                    .push(crate::stream::SourceIdentity::read(&file, path)?);
+            }
+            inspections.push(inspect_file(file, path)?);
+        }
         if let [primary, secondary] = inspections.as_mut_slice() {
             primary.metadata.companion = Some(self.validate_pair(primary, secondary)?);
         }
@@ -1160,6 +1208,16 @@ impl InsvMetadata {
         local.chain(companion.copied())
     }
 
+    // Each source and generation owns one singular ExtraMetadata field.
+    // The parser's lexical deduplication order conveys no preference.
+    pub(crate) fn has_conflicting_offset(&self, selected: &EmbeddedOffset) -> bool {
+        let key = (selected.version, selected.original);
+        self.offsets
+            .iter()
+            .any(|other| (other.version, other.original) == key && other.value != selected.value)
+            || self.malformed_offsets().any(|other| other == key)
+    }
+
     pub(crate) fn unsupported_capture_offset(&self) -> bool {
         matches!(
             self.capture_offset_version,
@@ -1180,14 +1238,19 @@ impl InsvMetadata {
         Ok(self.rolling_shutter_time)
     }
 
-    pub(crate) fn shared_readout_ms(&self) -> Option<f64> {
-        let primary = self.recorded_readout_ms().ok()??;
+    // Auto may omit an unavailable sweep, but it cannot mask corrupt timing.
+    // Check both declarations even when the primary has no duration.
+    pub(crate) fn shared_readout_ms(&self) -> std::result::Result<Option<f64>, ()> {
+        let primary = self.recorded_readout_ms()?;
         if let Some(other) = &self.companion {
-            if other.readout_ms.ok()?.is_some_and(|value| value != primary) {
-                return None;
+            if other
+                .readout_ms?
+                .is_some_and(|value| Some(value) != primary)
+            {
+                return Ok(None);
             }
         }
-        Some(primary)
+        Ok(primary)
     }
 
     pub(crate) fn malformed_clock_tag(&self) -> Option<u32> {
@@ -2390,6 +2453,10 @@ impl<R: Read + Seek> InsvReader<R> {
 
 fn inspect_path(path: &Path) -> Result<InsvInspection> {
     let file = File::open(path).map_err(|error| io_error(path, error))?;
+    inspect_file(file, path)
+}
+
+fn inspect_file(file: File, path: &Path) -> Result<InsvInspection> {
     InsvReader::new(file)?
         .inspect()
         .map_err(|error| contextualize(path, error))
@@ -2397,7 +2464,7 @@ fn inspect_path(path: &Path) -> Result<InsvInspection> {
 
 /// Probes a validated recording input set.
 pub fn probe(inputs: &InputSet) -> Result<MediaInfo> {
-    let inspections = inputs.inspect()?;
+    let inspections = inputs.clone().inspect()?;
     let primary = inspections
         .first()
         .ok_or_else(|| Error::InvalidMedia("input set is empty".into()))?;

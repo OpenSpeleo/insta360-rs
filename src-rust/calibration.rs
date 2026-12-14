@@ -673,20 +673,14 @@ impl CalibrationResolver {
         };
         let mut errors = Vec::new();
         for version in versions {
-            // Each source and generation owns one singular ExtraMetadata field.
-            // The parser's lexical deduplication order conveys no preference.
-            let mut matching = metadata
+            let Some(first) = metadata
                 .offsets
                 .iter()
-                .filter(|offset| offset.version == version && source.matches(offset));
-            let Some(first) = matching.next() else {
+                .find(|offset| offset.version == version && source.matches(offset))
+            else {
                 continue;
             };
-            if matching.any(|other| other.value != first.value)
-                || metadata
-                    .malformed_offsets()
-                    .any(|key| key == (version, first.original))
-            {
+            if metadata.has_conflicting_offset(first) {
                 return Err(Error::MissingCalibration(format!(
                     "conflicting {} V{version} calibration offsets",
                     source.label()

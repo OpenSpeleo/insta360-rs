@@ -158,6 +158,16 @@ decoder. Export may use the single-demux `paired::PairedReader`; interactive
 continuous playback can keep the same `PairedPreviewReader` used for seeking.
 See [recording sequences](recording-sequences.md).
 
+With the media feature, sequence inspection records a fingerprint of each opened
+file's operating system identity, length and available modification time.
+`chapter.inputs.open_file(index)` checks that identity on the handle it returns.
+A newly constructed input set has no inspection history. Reinspect the source
+when replacing a file. The check also applies to reopening preview, export,
+motion and archive inputs. Stream readers check the file they inspected before
+opening new packet cursors. The SDK retains no idle chapter handles and performs
+no per-frame identity checks. This cannot detect every in-place edit or file
+identifier reuse. Originals must remain unchanged.
+
 `PairedReader::open_range(&sequence, start, end)` selects pairs on the recording
 timeline from the inclusive start to the exclusive end. Supply a positive
 interval with the start at or before the recording duration. The reader caps the
@@ -243,6 +253,12 @@ preview checks. Session scalers remain on their owning processing thread.
 explicit GPU is strict. `render_strict` exposes processing failures so batch
 hosts can roll back their owned outputs and restart the entire attempt. Existing
 `Exporter` jobs retain whole-attempt fallback.
+
+`render_with_stitch_plan` also checks that the recording has the same inspected
+files in the same chapter and lens order as the retained plan. Matching paths
+and presentation timestamps alone cannot qualify a replacement file. A fresh
+inspection of unchanged files can reuse the plan. The renderer shares the input
+identities across frames and performs the comparison in memory.
 
 `RecordingFrameRenderer::preflight` validates every chapter's layout, decoder,
 optics, motion, selected backend, output dimensions and required color assets

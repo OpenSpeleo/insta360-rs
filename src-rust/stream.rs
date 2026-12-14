@@ -149,10 +149,13 @@ impl MediaSource {
         for (input_index, path) in inputs.paths().iter().enumerate() {
             let path =
                 std::fs::canonicalize(path).map_err(|error| crate::error::io_error(path, error))?;
-            let input = open_input(&path)?;
+            let file = inputs.open_file(input_index)?;
+            let identity = SourceIdentity::read(&file, &path)?;
+            let input = open_file(file)?;
             for stream in input.streams() {
                 streams.push(MediaStream {
                     path: path.clone(),
+                    identity: identity.clone(),
                     info: Arc::new(stream_info(input_index, &stream)?),
                 });
             }
@@ -177,6 +180,7 @@ impl MediaSource {
 #[derive(Clone, Debug)]
 pub struct MediaStream {
     path: PathBuf,
+    identity: SourceIdentity,
     info: Arc<StreamInfo>,
 }
 
@@ -193,7 +197,10 @@ impl MediaStream {
 
     /// Opens an independent reader for original encoded packets of this stream.
     pub fn open_packets(&self) -> Result<PacketReader> {
-        let input = open_input(&self.path)?;
+        let file =
+            File::open(&self.path).map_err(|error| crate::error::io_error(&self.path, error))?;
+        self.identity.verify(&file, &self.path)?;
+        let input = open_file(file)?;
         let selected = input.stream(self.info.stream_index).ok_or_else(|| {
             Error::InvalidMedia("selected stream no longer exists in the input".into())
         })?;
@@ -653,9 +660,61 @@ pub(crate) fn checked_video_decoder(
     decoder
 }
 
-pub(crate) fn open_input(path: &Path) -> Result<ffmpeg::format::context::Input> {
+// Keep a process-local fingerprint of the OS file key, not thousands of
+// live chapter handles. Read the key from the file used for inspection or
+// decoding, so a later path lookup cannot substitute a different input.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct SourceIdentity {
+    key: u64,
+    length: u64,
+    modified: Option<std::time::SystemTime>,
+}
+
+impl SourceIdentity {
+    pub(crate) fn read(file: &File, path: &Path) -> Result<Self> {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+
+        let metadata = file
+            .metadata()
+            .map_err(|error| crate::error::io_error(path, error))?;
+        let handle = file
+            .try_clone()
+            .and_then(same_file::Handle::from_file)
+            .map_err(|error| crate::error::io_error(path, error))?;
+        let mut key = DefaultHasher::new();
+        handle.hash(&mut key);
+        Ok(Self {
+            key: key.finish(),
+            length: metadata.len(),
+            modified: metadata.modified().ok(),
+        })
+    }
+
+    pub(crate) fn verify(&self, file: &File, path: &Path) -> Result<()> {
+        if *self != Self::read(file, path)? {
+            return Err(Error::InvalidMedia(format!(
+                "recording input changed after inspection: {}",
+                path.display()
+            )));
+        }
+        Ok(())
+    }
+}
+
+impl InputSet {
+    pub(crate) fn open_media(&self, index: usize) -> Result<ffmpeg::format::context::Input> {
+        open_file(self.open_file(index)?)
+    }
+
+    pub(crate) fn open_media_inputs(&self) -> Result<Vec<ffmpeg::format::context::Input>> {
+        (0..self.paths().len())
+            .map(|index| self.open_media(index))
+            .collect()
+    }
+}
+
+pub(crate) fn open_file(file: File) -> Result<ffmpeg::format::context::Input> {
     ffmpeg::init().map_err(|error| media_error("initializing stream reader", error))?;
-    let file = File::open(path).map_err(|error| crate::error::io_error(path, error))?;
     let io = ffmpeg::format::context::StreamIo::from_read_seek(file)
         .map_err(|error| media_error("opening seekable input", error))?;
     let mut options = ffmpeg::Dictionary::new();

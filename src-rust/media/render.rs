@@ -121,7 +121,7 @@ pub struct RenderedFrame {
 /// Retaining this small plan does not retain an additional decoded image.
 pub struct FrameStitchPlan {
     identity: crate::FramePairIdentity,
-    inputs: Vec<PathBuf>,
+    inputs: Arc<[crate::InputSet]>,
     config: StitchConfig,
     prepared: Arc<PreparedStitchPlan>,
 }
@@ -148,11 +148,12 @@ impl FrameStitchPlan {
     fn matches(&self, pair: &FramePair, recording: &PreparedRecording) -> bool {
         self.identity == pair.identity()
             && self.config == plan_config(&recording.config)
-            && self.inputs.iter().eq(recording
-                .sequence
-                .chapters
+            && self.inputs.len() == recording.sequence.chapters.len()
+            && self
+                .inputs
                 .iter()
-                .flat_map(|chapter| chapter.inputs.paths()))
+                .zip(&recording.sequence.chapters)
+                .all(|(inputs, chapter)| inputs.same_sources(&chapter.inputs))
     }
 }
 
@@ -249,8 +250,7 @@ impl PreparedRecording {
             let chapter = &self.sequence.chapters[current_index];
             let color_lut =
                 resolve_color_lut(&chapter.inspection.metadata, self.config.color_conversion)?;
-            let file = File::open(&chapter.inputs.paths()[0])
-                .map_err(|error| crate::error::io_error(&chapter.inputs.paths()[0], error))?;
+            let file = chapter.inputs.open_file(0)?;
             let mut reader = crate::InsvReader::new(file)?;
             let stabilizer = FileStabilizer::from_reader_selected(
                 &mut reader,
@@ -285,6 +285,8 @@ impl PreparedRecording {
 /// photometrically from full-size stills and continuous video.
 pub struct RecordingFrameRenderer {
     prepared: PreparedRecording,
+    // Share the inspected source identities across all retained preview frames.
+    plan_inputs: Arc<[crate::InputSet]>,
     dimensions: Vec<FrameDimensions>,
     stitcher: StitchSession,
     enhancements: enhancements::Enhancements,
@@ -345,6 +347,11 @@ impl RecordingFrameRenderer {
         stitcher.set_seam_mode(config.seam_mode)?;
         Ok(Self {
             enhancements: enhancements::Enhancements::new(&config)?,
+            plan_inputs: sequence
+                .chapters
+                .iter()
+                .map(|chapter| chapter.inputs.clone())
+                .collect(),
             prepared: PreparedRecording::new(sequence, config),
             dimensions,
             stitcher,
@@ -583,14 +590,7 @@ impl RecordingFrameRenderer {
             self.stitcher.current_plan.as_ref().map(|prepared| {
                 Arc::new(FrameStitchPlan {
                     identity: pair.identity(),
-                    inputs: self
-                        .prepared
-                        .sequence
-                        .chapters
-                        .iter()
-                        .flat_map(|chapter| chapter.inputs.paths())
-                        .cloned()
-                        .collect(),
+                    inputs: Arc::clone(&self.plan_inputs),
                     config: plan_config(&self.prepared.config),
                     prepared: Arc::clone(prepared),
                 })

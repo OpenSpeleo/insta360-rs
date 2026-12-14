@@ -5,7 +5,6 @@
 //! concurrently without buffering an entire GOP of full-resolution frame pairs.
 
 use std::num::NonZeroU32;
-use std::path::PathBuf;
 use std::sync::{mpsc, Arc};
 use std::thread::{self, JoinHandle};
 
@@ -65,7 +64,7 @@ struct NativePair {
 #[derive(Clone)]
 struct Chapter {
     skip_damaged_gops: bool,
-    paths: Vec<PathBuf>,
+    inputs: crate::InputSet,
     layout: DecodedLayout,
     start: Duration,
     duration: Duration,
@@ -438,7 +437,7 @@ impl PairedPreviewReader {
             .map(|chapter| {
                 Ok(Chapter {
                     skip_damaged_gops,
-                    paths: chapter.inputs.paths().to_vec(),
+                    inputs: chapter.inputs.clone(),
                     layout: DecodedLayout::inspect(chapter)?,
                     start: chapter.timeline_start,
                     duration: chapter.duration,
@@ -904,12 +903,16 @@ struct LensReader {
 impl LensReader {
     fn open(chapter: &Chapter, camera: usize, acceleration: PreviewAcceleration) -> Result<Self> {
         let source = chapter.layout.lenses[camera];
-        let input = crate::stream::open_input(&chapter.paths[source.input])?;
+        let input = chapter.inputs.open_media(source.input)?;
         let tracks = input
             .streams()
             .filter(|stream| stream.parameters().medium() == ffmpeg::media::Type::Video)
             .collect::<Vec<_>>();
-        let expected = if chapter.paths.len() == 1 { 2 } else { 1 };
+        let expected = if chapter.inputs.paths().len() == 1 {
+            2
+        } else {
+            1
+        };
         if tracks.len() != expected {
             return Err(Error::MissingCapability(
                 "preview input differs from the declared lens layout".into(),
@@ -1316,7 +1319,7 @@ mod tests {
 
     fn two_track_media(dir: &std::path::Path) -> Arc<Vec<Chapter>> {
         ffmpeg::init().unwrap();
-        let path = dir.join("transfer-recovery.mp4");
+        let path = dir.join("transfer-recovery.insv");
         let output = std::process::Command::new("ffmpeg")
             .args([
                 "-v",
@@ -1356,7 +1359,7 @@ mod tests {
         );
         Arc::new(vec![Chapter {
             skip_damaged_gops: false,
-            paths: vec![path],
+            inputs: crate::InputSet::new(vec![path]).unwrap(),
             layout: DecodedLayout {
                 lenses: [
                     super::super::layout::LensSource { input: 0, video: 0 },

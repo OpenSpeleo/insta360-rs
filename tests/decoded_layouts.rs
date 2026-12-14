@@ -617,6 +617,51 @@ fn legacy_audio_stream_collisions_keep_both_original_packet_payloads() {
 }
 
 #[test]
+fn packed_layout_requires_an_unambiguous_current_offset() {
+    let dir = tempfile::tempdir().unwrap();
+    let camera = "Insta360 X5";
+    let inputs = fixture(dir.path(), camera, 113, 6, Layout::Packed, 6, "0", false);
+    let path = &inputs.paths()[0];
+    let size =
+        fs::metadata(path).unwrap().len() - trailer(camera, 113, 6, Layout::Packed).len() as u64;
+    let current = offset(113, 6);
+    // Put the cameras on opposite halves. The smaller focal length sorts
+    // this contradictory declaration before the fixture's current offset.
+    let reversed = current
+        .replacen("_26_", "_25_", 1)
+        .replacen("_96_32_", "_31_32_", 1)
+        .replacen("_32_32_", "_96_32_", 1);
+    for (tag, value, allowed) in [
+        (111, Some(&current), true),
+        (112, Some(&reversed), true),
+        (111, Some(&reversed), false),
+        (111, None, false),
+    ] {
+        let mut extra = Vec::new();
+        if let Some(value) = value {
+            bytes(&mut extra, tag, value.as_bytes());
+        } else {
+            integer(&mut extra, tag, 1);
+        }
+        let mut file = OpenOptions::new().append(true).open(path).unwrap();
+        file.set_len(size).unwrap();
+        file.write_all(&trailer_with_fields(camera, 113, 6, Layout::Packed, &extra))
+            .unwrap();
+        drop(file);
+        let sequence = RecordingSequence::single(inputs.clone()).unwrap();
+        assert_eq!(
+            PairedReader::open(&sequence, Duration::ZERO).is_ok(),
+            allowed,
+            "offset tag {tag}, value {value:?}"
+        );
+        assert_eq!(
+            PairedPreviewReader::new(&sequence, PreviewAcceleration::Software).is_ok(),
+            allowed
+        );
+    }
+}
+
+#[test]
 fn ambiguous_packed_geometry_and_legacy_metadata_mismatch_fail_before_output() {
     let directory = tempfile::tempdir().unwrap();
     let inputs = fixture(
@@ -1261,12 +1306,7 @@ fn motion_fields(offset_version: u64, readout_ms: Option<f64>) -> Vec<u8> {
     data
 }
 
-#[test]
-fn split_lens_motion_keeps_matching_exposure_clocks_through_gyro_decode() {
-    use insta360_rs::media::{
-        inspect_motion_support, ChapterMotionMetadata, RecordingFrameRenderer,
-    };
-    let dir = tempfile::tempdir().unwrap();
+fn split_motion_records() -> (Vec<u8>, Vec<u8>) {
     let mut gyro = Vec::new();
     for timestamp in (1_000_000_i64..=1_900_000).step_by(1000) {
         gyro.extend(timestamp.to_le_bytes());
@@ -1279,6 +1319,46 @@ fn split_lens_motion_keeps_matching_exposure_clocks_through_gyro_decode() {
         exposures.extend(timestamp.to_le_bytes());
         exposures.extend(0.01_f64.to_le_bytes());
     }
+    (gyro, exposures)
+}
+
+#[test]
+fn automatic_readout_distinguishes_missing_and_malformed_companion_durations() {
+    use insta360_rs::media::inspect_motion_support;
+
+    let dir = tempfile::tempdir().unwrap();
+    let (gyro, exposures) = split_motion_records();
+    let records = [(3, gyro.as_slice()), (4, exposures.as_slice())];
+    let replace = split_lens_fixture_with_records(dir.path(), &records);
+    for (primary, secondary, auto, required) in [
+        (Some(10.0), None, true, true),
+        (Some(10.0), Some(12.0), true, false),
+        (None, None, true, false),
+        (Some(10.0), Some(f64::NAN), false, false),
+        (None, Some(-1.0), false, false),
+    ] {
+        let mut a = motion_fields(4, primary);
+        integer(&mut a, 24, 1_100_000);
+        let b = motion_fields(4, secondary);
+        let sequence = replace("Insta360 X5", 113, [&a, &b]);
+        let support = inspect_motion_support(&sequence, &AtomicBool::new(false)).unwrap();
+        assert_eq!(support.stabilization_error, None);
+        assert_eq!(support.rolling_shutter_error.is_none(), required);
+        assert_eq!(
+            support.automatic_readout_error.is_none(),
+            auto,
+            "{secondary:?}"
+        );
+    }
+}
+
+#[test]
+fn split_lens_motion_keeps_matching_exposure_clocks_through_gyro_decode() {
+    use insta360_rs::media::{
+        inspect_motion_support, ChapterMotionMetadata, RecordingFrameRenderer,
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let (gyro, exposures) = split_motion_records();
     let records = [(3, gyro.as_slice()), (4, exposures.as_slice())];
     let replace = split_lens_fixture_with_records(dir.path(), &records);
     let fields = |mapping| {
@@ -2678,6 +2758,60 @@ fn failed_second_lens_resets_both_continuous_color_histories() {
             "a failed pair must reset lens {index}, including the already processed first lens"
         );
     }
+}
+
+#[test]
+fn retained_seam_geometry_rejects_reinspection_of_a_replaced_file() {
+    use insta360_rs::media::RecordingFrameRenderer;
+    let directory = tempfile::tempdir().unwrap();
+    let inputs = fixture(
+        directory.path(),
+        "Insta360 X5",
+        113,
+        6,
+        Layout::Tracks,
+        2,
+        "0",
+        false,
+    );
+    let cancel = AtomicBool::new(false);
+    let settings = StitchConfig {
+        seam_mode: insta360_rs::SeamMode::Dynamic,
+        ..config()
+    };
+    let projection = EquirectangularProjection {
+        width: 64,
+        height: 32,
+    };
+    let open = || {
+        let sequence = RecordingSequence::single(inputs.clone()).unwrap();
+        let mut reader = PairedReader::open(&sequence, Duration::ZERO).unwrap();
+        let pair = reader.next_pair(&cancel).unwrap().unwrap();
+        (
+            RecordingFrameRenderer::new(sequence, settings.clone()).unwrap(),
+            pair,
+        )
+    };
+    let (mut preview, pair) = open();
+    let plan = preview
+        .render(&pair, projection, &cancel)
+        .unwrap()
+        .stitch_plan
+        .unwrap();
+    let (mut same, first) = open();
+    same.render_with_stitch_plan(&first, projection, Arc::clone(&plan), &cancel)
+        .unwrap();
+
+    let path = &inputs.paths()[0];
+    let saved = path.with_extension("saved");
+    fs::rename(path, &saved).unwrap();
+    fs::copy(saved, path).unwrap();
+    let (mut replacement, first) = open();
+    assert_eq!(pair.identity(), first.identity());
+    assert!(matches!(
+        replacement.render_with_stitch_plan(&first, projection, plan, &cancel),
+        Err(insta360_rs::Error::InvalidMedia(_))
+    ));
 }
 
 #[test]

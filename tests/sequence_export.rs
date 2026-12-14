@@ -989,6 +989,59 @@ fn audio_tracks(path: &Path) -> Vec<AudioTrackSnapshot> {
 }
 
 #[test]
+fn audio_tail_does_not_collect_the_rest_of_a_longer_track() {
+    let dir = tempfile::tempdir().unwrap();
+    // The first track ends before the cut. The second continues for
+    // more than 65,536 AAC packets, enough to overflow the bounded queue.
+    let input = dir.path().join("unequal.insv");
+    let output = Command::new("ffmpeg")
+        .args([
+            "-v",
+            "error",
+            "-f",
+            "lavfi",
+            "-i",
+            "color=s=64x64:r=1:d=1400",
+        ])
+        .args(["-f", "lavfi", "-i", "sine=sample_rate=48000:duration=0.1"])
+        .args(["-f", "lavfi", "-i", "anullsrc=r=48000:d=1400"])
+        .args(["-map", "0:v", "-map", "0:v", "-map", "1:a", "-map", "2:a"])
+        .args(["-c:v", "mpeg4", "-g", "1", "-c:a", "aac", "-f", "mp4"])
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    fs::OpenOptions::new()
+        .append(true)
+        .open(&input)
+        .unwrap()
+        .write_all(&tail(0, 1))
+        .unwrap();
+    let sequence = RecordingSequence::single(InputSet::discover(&input).unwrap()).unwrap();
+    let export = exporter(sequence);
+    let options = VideoExportOptions {
+        duration: Some(Duration::from_millis(500)),
+        ..options(AudioPolicy::Copy)
+    };
+    let clipped = dir.path().join("clipped.mp4");
+    assert_eq!(run(&export, &clipped, options).0, 1);
+    let mut expected = audio_tracks(&input);
+    assert_eq!(expected.len(), 2);
+    for track in &mut expected {
+        track
+            .packets
+            .retain(|(pts, end, _)| *pts >= 0 && *end <= 500_000);
+    }
+    assert!(!expected[0].packets.is_empty());
+    assert!(expected[0].packets.len() < expected[1].packets.len());
+    assert_eq!(audio_tracks(&clipped), expected);
+}
+
+#[test]
 fn mixed_aac_alac_tracks_preserve_packets_tags_and_dispositions_after_nonframe_cut() {
     let directory = tempfile::tempdir().unwrap();
     let first = with_audio_tracks(directory.path(), 0, &["aac", "alac"]);

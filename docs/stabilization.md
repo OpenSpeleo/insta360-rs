@@ -24,10 +24,12 @@ declarations disqualify the motion basis. The decoder still exposes raw frames.
 A shared rolling-shutter duration requires a primary field 25 value. The other
 file may omit it, but if present it must decode and agree with the primary. A
 disagreement disables readout correction while leaving otherwise valid global
-motion available. The SDK applies this rule again when a caller reuses a
-profile. Generated X5 recordings in `tests/decoded_layouts.rs` exercise both
-file orders. These checks enforce consistency between SDK inputs. The Studio
-descriptor establishes the field types only.
+motion available. A corrupt companion duration is an input error for both
+automatic and required correction. With correction off, valid primary timing
+still supports global stabilization. The SDK applies this rule again when a
+caller reuses a profile. Generated X5 recordings in `tests/decoded_layouts.rs`
+exercise both file orders. These checks enforce consistency between SDK inputs.
+The Studio descriptor establishes the field types only.
 
 The native FlowState and Direction Lock modes use the measured type 145 mounting
 for qualified X4, X5 and X6 captures. Air identifiers including B2 resolve to X4

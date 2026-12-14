@@ -27,7 +27,7 @@ pub struct RecordedImuCalibration {
 pub struct CameraMotionProfile {
     pub(crate) model: CameraModel,
     factory_calibration: Option<RecordedImuCalibration>,
-    rolling_readout_ms: Option<f64>,
+    rolling_readout_ms: std::result::Result<Option<f64>, ()>,
     pub(crate) native_readout: bool,
     pub(crate) transformed_tracks: bool,
     pub(crate) rules: MotionRules,
@@ -215,9 +215,16 @@ impl CameraMotionProfile {
     /// Tag 25 is milliseconds in the qualified camera modes. This value alone does not specify scan
     /// direction or the anchor of the frame's exposure timestamp.
     pub fn rolling_readout_seconds(&self) -> Result<f64> {
-        let value = self.rolling_readout_ms.ok_or_else(|| {
-            Error::MissingCalibration("rolling-shutter duration is missing or inconsistent".into())
-        })?;
+        let value = self
+            .rolling_readout_ms
+            .map_err(|()| {
+                Error::InvalidMedia("malformed rolling-shutter duration (tag 25)".into())
+            })?
+            .ok_or_else(|| {
+                Error::MissingCalibration(
+                    "rolling-shutter duration is missing or inconsistent".into(),
+                )
+            })?;
         if !value.is_finite() || value < 0.0 {
             return Err(Error::InvalidMedia(
                 "rolling-shutter duration must be finite and nonnegative".into(),

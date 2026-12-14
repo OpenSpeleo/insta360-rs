@@ -258,6 +258,13 @@ the open handle with the current path and checks length and modification time.
 This detects replacement even if the new file preserves both attributes. It does
 not detect an in-place edit that preserves them.
 
+The auxiliary AAA, simulation and flicker readers also use the open original.
+Each record has a bounded buffer and its own offset. A refill seeks to that
+offset so interleaved readers can compare records without disturbing each other.
+The regression in `tests/extraction.rs` swaps the path during the container pass
+and restores it before packet extraction. The raw bytes and decoded rows must
+come from the same original throughout.
+
 The job retains open handles to the staging root, active input directories and
 the recording-wide metadata tree, including all five categories. It verifies
 their identities before finalizing metadata, publishing or recursively removing

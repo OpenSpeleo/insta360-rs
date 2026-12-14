@@ -655,6 +655,51 @@ fn prefetched_mismatched_lenses_are_drained_before_recovery() {
 }
 
 #[test]
+fn inspected_inputs_reject_replacements_with_matching_timestamps_and_size() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = original(dir.path(), "identity", false, false);
+    let inputs = InputSet::new(vec![path.clone()]).unwrap();
+    let sequence = RecordingSequence::single(inputs.clone()).unwrap();
+    let mut preview = PairedPreviewReader::new(&sequence, PreviewAcceleration::Software).unwrap();
+    let streams = insta360_rs::MediaSource::open(inputs.clone()).unwrap();
+    assert_eq!(inputs, sequence.chapters[0].inputs);
+    assert!(sequence.chapters[0].inputs.open_file(1).is_err());
+    let original_time = path.metadata().unwrap().modified().unwrap();
+    let saved = dir.path().join("saved.insv");
+    std::fs::rename(&path, &saved).unwrap();
+    std::fs::copy(&saved, &path).unwrap();
+    OpenOptions::new()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(original_time)
+        .unwrap();
+    assert_eq!(path.metadata().unwrap().modified().unwrap(), original_time);
+
+    let range = PairedReader::open_range(&sequence, Duration::ZERO, Duration::from_millis(300));
+    let error = range.err().expect("a new file requires new inspection");
+    assert!(error.to_string().contains("input changed"), "{error}");
+    let error = preview
+        .frame_at(Duration::ZERO, cancel())
+        .err()
+        .expect("preview must check the same source");
+    assert!(error.to_string().contains("input changed"), "{error}");
+    let error = streams
+        .video_streams()
+        .next()
+        .unwrap()
+        .open_packets()
+        .expect_err("replaced packet source");
+    assert!(error.to_string().contains("input changed"), "{error}");
+    let output = dir.path().join("archive");
+    let error = insta360_rs::extraction::extract_sequence(&sequence, &output, &cancel(), |_| {})
+        .unwrap_err();
+    assert!(error.to_string().contains("input changed"), "{error}");
+    let fresh = RecordingSequence::single(inputs).unwrap();
+    assert!(PairedReader::open(&fresh, Duration::ZERO).is_ok());
+}
+
+#[test]
 fn exact_pair_reopening_rejects_invalid_native_identities() {
     let dir = tempfile::tempdir().unwrap();
     let path = original(dir.path(), "identity", false, false);

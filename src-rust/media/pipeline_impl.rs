@@ -507,8 +507,8 @@ fn validate_sdr_metadata(metadata: &InsvMetadata) -> Result<()> {
 
 fn validate_source_color(chapter: &crate::RecordingChapter) -> Result<()> {
     validate_sdr_metadata(&chapter.inspection.metadata)?;
-    for path in chapter.inputs.paths() {
-        let input = crate::stream::open_input(path)?;
+    for index in 0..chapter.inputs.paths().len() {
+        let input = chapter.inputs.open_media(index)?;
         for stream in input
             .streams()
             .filter(|stream| stream.parameters().medium() == ffmpeg::media::Type::Video)
@@ -4386,7 +4386,7 @@ mod tests {
             writer.write(&panorama, FrameTimestamp::Pts(0), 0).unwrap();
             writer.finish(&test_context()).unwrap();
             assert_eq!(std::fs::read(&unrelated).unwrap().as_slice(), b"untouched");
-            let mp4 = crate::stream::open_input(output).unwrap();
+            let mp4 = crate::stream::open_file(File::open(output).unwrap()).unwrap();
             assert_eq!(
                 mp4.streams()
                     .best(ffmpeg::media::Type::Video)

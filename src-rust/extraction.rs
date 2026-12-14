@@ -297,6 +297,7 @@ fn extract_impl(
             let source = fs::canonicalize(path).map_err(|error| io_error(path, error))?;
             let source_name = manifest_source(&source)?;
             let input = ExtractionInput::open(&source)?;
+            inputs.verify_file(input_index, input.handle.as_file())?;
             let before = input.metadata()?;
             let directory = if sequence.is_some() {
                 PathBuf::from(".input")

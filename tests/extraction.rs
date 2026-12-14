@@ -553,6 +553,72 @@ fn extraction_rejects_a_redirected_recording_metadata_directory() {
 }
 
 #[test]
+fn auxiliary_rows_use_the_open_original_during_a_temporary_path_replacement() {
+    let temp = tempdir().unwrap();
+    let source = temp.path().join("recording.insv");
+    let saved = temp.path().join("saved.insv");
+    let replacement = temp.path().join("replacement.insv");
+    let records = |base: u32| {
+        // Force independent AAA and simulation buffer refills on the same file.
+        let mut aaa = vec![0; 200 * 48];
+        let mut simulation = vec![0; 200 * 2048];
+        let mut flicker = Vec::new();
+        for row in 0..200 {
+            let timestamp = base + row as u32;
+            aaa[row * 48..][..4].copy_from_slice(&timestamp.to_le_bytes());
+            simulation[row * 2048 + 45..][..4].copy_from_slice(&timestamp.to_le_bytes());
+            flicker.extend(u64::from(timestamp).to_le_bytes());
+            flicker.push(1);
+        }
+        [
+            (1, 1, b"\x12\x0bInsta360 X6".to_vec()),
+            (9, 0, aaa),
+            (11, 0, simulation),
+            (29, 0, flicker),
+        ]
+    };
+    let original = records(1000);
+    let Some(tail) = fixture_with_records(&source, &original) else {
+        return;
+    };
+    fs::copy(&source, &replacement).unwrap();
+    let size = replacement.metadata().unwrap().len();
+    fs::File::options()
+        .write(true)
+        .open(&replacement)
+        .unwrap()
+        .set_len(size - tail.len() as u64)
+        .unwrap();
+    append_records(&replacement, &records(9000));
+    let inputs = InputSet::new(vec![source.clone()]).unwrap();
+    let output = temp.path().join("output");
+    let mut restored = false;
+    let report = extract_controlled(&inputs, &output, &AtomicBool::new(false), |progress| {
+        if progress.phase == ExtractionPhase::Container && !saved.exists() {
+            fs::rename(&source, &saved).unwrap();
+            fs::rename(&replacement, &source).unwrap();
+        }
+        if progress.phase == ExtractionPhase::Streams && saved.exists() {
+            fs::rename(&source, &replacement).unwrap();
+            fs::rename(&saved, &source).unwrap();
+            restored = true;
+        }
+    })
+    .unwrap();
+    assert!(restored);
+    let manifest: Value = serde_json::from_slice(&fs::read(report.manifest_path).unwrap()).unwrap();
+    let records = &manifest["inputs"][0]["container"]["records"];
+    let base = output.join("input-00");
+    let raw = base.join(records[1]["raw_path"].as_str().unwrap());
+    assert_eq!(fs::read(raw).unwrap(), original[1].2);
+    let rows = json_lines(&base.join(records[1]["decoded"]["path"].as_str().unwrap()));
+    assert_eq!(rows[0]["timestamp"], 1000);
+    assert_eq!(rows[199]["timestamp"], 1199);
+    assert_eq!(records[2]["decoded"]["first_counter"], 1000);
+    assert_eq!(records[3]["decoded"]["last_timestamp"], 1199);
+}
+
+#[test]
 fn extraction_rejects_a_replaced_source_with_matching_length_and_time() {
     let temp = tempdir().unwrap();
     let source = temp.path().join("recording.insv");

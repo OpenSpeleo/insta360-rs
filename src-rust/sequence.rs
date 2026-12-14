@@ -503,7 +503,7 @@ pub(crate) fn validate_companion(
     Ok(companion)
 }
 
-fn inspect_chapter(inputs: InputSet) -> Result<RecordingChapter> {
+fn inspect_chapter(mut inputs: InputSet) -> Result<RecordingChapter> {
     let mut inspections = inputs.inspect()?;
     let audio_track_count = inspections.iter().map(|item| item.audio_track_count).sum();
     let inspection = inspections.remove(0);

@@ -142,10 +142,9 @@ starting at or after the cut and drains each lens once its packet decode and
 presentation timestamps both reach the boundary. It checks the decoded
 presentation time separately. A later picture required as a reference for an
 earlier B-frame must still decode successfully. The final demuxers remain open
-to drain any interleaved audio. This bounds work without scanning ahead or
-caching extra pictures. Regression tests compare both lens images on reordered
-streams and the compressed audio packets across cuts just before a damaged
-picture.
+to drain any interleaved audio. This bounds video decoding and picture
+retention. Regression tests compare both lens images on reordered streams and
+the compressed audio packets across cuts just before a damaged picture.
 
 At each chapter boundary, calibration and color settings are refreshed. Motion
 continues on the recorded camera clock from the preceding pose, unwrapped
@@ -203,8 +202,13 @@ nanosecond apart on either side of the same packet boundary. A cut can omit a
 partial compressed packet on each side of a chapter boundary, so the combined
 gap can span two packet durations. Packet timestamps/durations must be present
 and valid, and output DTS must increase. The reader drains the final audio tail
-without further video decoding when a clip ends. Missing timing, corrupt packets
-and overlapping output timestamps fail rather than being guessed.
+without further video decoding when a clip ends. Each audio track stops
+contributing packets to the buffer once it passes the cut. If another track ends
+early, the demuxer can still read to the end of the file to establish that the
+track has no more packets. A two-track AAC test compares the retained packets
+and their timestamps when only one track reaches the cut. Missing timing,
+corrupt packets and overlapping output timestamps fail rather than being
+guessed.
 
 ## Publication and verification
 

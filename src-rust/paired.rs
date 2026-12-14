@@ -207,9 +207,8 @@ impl PairedReader {
         };
         let chapter = &self.sequence.chapters[self.chapter_index];
         let mut primary: Option<crate::container::PresentationTrack> = None;
-        for path in chapter.inputs.paths() {
-            let file =
-                std::fs::File::open(path).map_err(|error| crate::error::io_error(path, error))?;
+        for index in 0..chapter.inputs.paths().len() {
+            let file = chapter.inputs.open_file(index)?;
             let mut reader = crate::InsvReader::new(file)?;
             let tracks = match reader.video_timing(false) {
                 Ok((tracks, _)) => tracks,
@@ -333,7 +332,10 @@ impl PairedReader {
                     current.input_eof[input_index] = true;
                     break;
                 };
-                if !current.audio_streams[input_index].contains(&packet.stream()) {
+                // A shorter track may reach physical EOF before its next
+                // packet reaches the cut. Never buffer the remaining recording
+                // from tracks that have already passed it.
+                if !pending.contains(&packet.stream()) {
                     continue;
                 }
                 let stream = input
@@ -631,12 +633,7 @@ struct ChapterReader {
 impl ChapterReader {
     fn open(chapter: &crate::RecordingChapter, local: Duration) -> Result<Self> {
         let layout = DecodedLayout::inspect(chapter)?;
-        let inputs = chapter
-            .inputs
-            .paths()
-            .iter()
-            .map(|path| crate::stream::open_input(path))
-            .collect::<Result<Vec<_>>>()?;
+        let inputs = chapter.inputs.open_media_inputs()?;
         for (input_index, input) in inputs.iter().enumerate() {
             let expected = if inputs.len() == 1 && layout.packed.is_none() {
                 2

@@ -117,8 +117,11 @@ generation. During selection, the SDK accepts identical copies and keeps
 different generations independent. It rejects conflicting strings or a valid
 value accompanied by a malformed copy of the same field. Lexical order cannot
 establish which calibration applies. Empty offset strings still mean absence.
-The motion profile and Studio gyro reader share the malformed-field check across
-both files of a lens pair.
+Packed fisheye preview and extraction require the same agreement before using
+the current offset to identify the left and right halves. Contradictory
+assignments could otherwise exchange camera A and camera B. The original offset
+remains an independent field. The motion profile and Studio gyro reader share
+the malformed-field check across both files of a lens pair.
 
 Automatic optics also checks both lenses. An undecodable offset state or lens
 accessory cannot establish bare optics. A fully specified optical correction can
