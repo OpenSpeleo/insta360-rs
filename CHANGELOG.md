@@ -40,7 +40,8 @@ details are intentionally omitted.
 
 - Keep renamed 360° lens pairs together when both originals are selected.
   d98eacd
-- Improve lens guard stitching and motion alignment on trimmed clips. 7f94fd8
+- Improve lens guard stitching and keep stabilization aligned with the selected
+  frames on trimmed clips.
 - Keep time-lapse chapters together and detect HDR on either lens. 7f94fd8
 
 - Open, stabilize and stitch supported Insta360 X6 footage with rolling-shutter
