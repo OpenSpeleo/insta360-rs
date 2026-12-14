@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
-use super::{ComponentExtraction, ProgressTracker};
+use super::{ComponentExtraction, ExtractionInput, ProgressTracker};
 use crate::error::io_error;
 use crate::{Error, InsvReader, Result};
 
@@ -92,7 +92,7 @@ pub(super) fn extract_container(input: &Path, output_dir: &Path) -> Result<Compo
     let mut callback = |_| {};
     let mut progress = ProgressTracker::new(&cancel, &mut callback, 1, 0);
     extract_container_controlled(
-        input,
+        &ExtractionInput::open(input)?,
         output_dir,
         &mut progress,
         &mut MetadataBudget::default(),
@@ -100,17 +100,15 @@ pub(super) fn extract_container(input: &Path, output_dir: &Path) -> Result<Compo
 }
 
 pub(super) fn extract_container_controlled(
-    input: &Path,
+    source: &ExtractionInput<'_>,
     output_dir: &Path,
     progress: &mut ProgressTracker<'_>,
     budget: &mut MetadataBudget,
 ) -> Result<ComponentExtraction> {
     progress.copied(0)?;
-    let file = File::open(input).map_err(|error| io_error(input, error))?;
-    let file_size = file
-        .metadata()
-        .map_err(|error| io_error(input, error))?
-        .len();
+    let file = source.reader()?;
+    let input = source.path;
+    let file_size = source.metadata()?.len();
     let mut extractor = Extractor {
         input,
         output: output_dir,
@@ -1185,6 +1183,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let mut callback = |_| {};
         let mut progress = ProgressTracker::new(&cancel, &mut callback, 2, bytes.len() as u64);
+        let input = ExtractionInput::open(&input).unwrap();
         for (bytes, files) in [(wire.len() as u64, 20), (1024, 4)] {
             let mut budget = MetadataBudget {
                 bytes,

@@ -6,9 +6,7 @@
 use super::readout::ReadoutDirection;
 use super::studio::StudioGyro;
 use super::MotionSample;
-use crate::container::{
-    CaptureOffsetVersion, FileRotation, ImuRange, InsvMetadata, UnknownMetadataValue,
-};
+use crate::container::{FileRotation, ImuRange, InsvMetadata, UnknownMetadataValue};
 use crate::profile::camera_profile_for_name;
 use crate::profile::recordings::{MotionRules, ReadoutPolicy};
 use crate::types::CameraModel;
@@ -114,12 +112,7 @@ impl CameraMotionProfile {
         Ok(Self {
             model,
             factory_calibration: None,
-            rolling_readout_ms: metadata.rolling_shutter_time.filter(|_| {
-                !metadata
-                    .unknown_fields
-                    .iter()
-                    .any(|field| field.number == 25)
-            }),
+            rolling_readout_ms: metadata.shared_readout_ms(),
             native_readout: false,
             transformed_tracks: false,
             rules,
@@ -148,13 +141,7 @@ impl CameraMotionProfile {
                 "recorded lens calibration cannot establish the projector gyro basis".into(),
             )
         };
-        if matches!(
-            metadata.capture_offset_version,
-            Some(CaptureOffsetVersion::V8 | CaptureOffsetVersion::Other(_))
-        ) || metadata
-            .unknown_fields
-            .iter()
-            .any(|field| field.number == 136)
+        if metadata.unsupported_capture_offset()
             || metadata
                 .malformed_offsets()
                 .any(|(version, _)| matches!(version, 1 | 6))
@@ -229,7 +216,7 @@ impl CameraMotionProfile {
     /// direction or the anchor of the frame's exposure timestamp.
     pub fn rolling_readout_seconds(&self) -> Result<f64> {
         let value = self.rolling_readout_ms.ok_or_else(|| {
-            Error::MissingCalibration("rolling-shutter duration is missing".into())
+            Error::MissingCalibration("rolling-shutter duration is missing or inconsistent".into())
         })?;
         if !value.is_finite() || value < 0.0 {
             return Err(Error::InvalidMedia(
@@ -271,8 +258,7 @@ impl CameraMotionProfile {
             .camera_profile()
             .is_none_or(|p| p.camera != self.model)
             || metadata.is_raw_gyro != Some(true)
-            || self.rolling_readout_ms != metadata.rolling_shutter_time
-            || metadata.unknown_fields.iter().any(|f| f.number == 25)
+            || self.rolling_readout_ms != metadata.shared_readout_ms()
         {
             return Err(Error::MissingCapability(
                 "readout metadata does not match the motion profile".into(),
@@ -413,7 +399,7 @@ fn parse_factory_calibration(metadata: &InsvMetadata) -> Result<Option<RecordedI
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::container::{CropWindow, ImuRange, UnknownMetadataField};
+    use crate::container::{CaptureOffsetVersion, CropWindow, ImuRange, UnknownMetadataField};
     use crate::motion::Orientation;
     use std::time::Duration;
 

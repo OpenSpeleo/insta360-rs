@@ -18,6 +18,17 @@ Standalone normalization of raw samples can still use an explicit camera profile
 without a file. See the
 [source selector and worker measurements](studio-reference.md).
 
+For a simultaneous two-file recording, native motion qualification checks the
+capture-offset version (field 136) on both lenses. Unsupported or malformed
+declarations disqualify the motion basis. The decoder still exposes raw frames.
+A shared rolling-shutter duration requires a primary field 25 value. The other
+file may omit it, but if present it must decode and agree with the primary. A
+disagreement disables readout correction while leaving otherwise valid global
+motion available. The SDK applies this rule again when a caller reuses a
+profile. Generated X5 recordings in `tests/decoded_layouts.rs` exercise both
+file orders. These checks enforce consistency between SDK inputs. The Studio
+descriptor establishes the field types only.
+
 The native FlowState and Direction Lock modes use the measured type 145 mounting
 for qualified X4, X5 and X6 captures. Air identifiers including B2 resolve to X4
 Air. Both lens suppliers (131 and 142) select gyro type 147 at lens version 0

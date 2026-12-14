@@ -1,7 +1,7 @@
 //! Lossless encoded-stream and metadata extraction without decoding or stitching.
 
 use std::fs::{self, File};
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -205,6 +205,41 @@ pub fn extract_sequence(
     )
 }
 
+/// The container, packet and telemetry passes must observe the same original.
+/// Each pass finishes before the next one rewinds the shared file cursor.
+struct ExtractionInput<'a> {
+    path: &'a Path,
+    handle: same_file::Handle,
+}
+
+impl<'a> ExtractionInput<'a> {
+    fn open(path: &'a Path) -> Result<Self> {
+        let handle = File::open(path)
+            .and_then(same_file::Handle::from_file)
+            .map_err(|error| io_error(path, error))?;
+        Ok(Self { path, handle })
+    }
+
+    fn reader(&self) -> Result<File> {
+        let mut reader = self
+            .handle
+            .as_file()
+            .try_clone()
+            .map_err(|error| io_error(self.path, error))?;
+        reader
+            .rewind()
+            .map_err(|error| io_error(self.path, error))?;
+        Ok(reader)
+    }
+
+    fn metadata(&self) -> Result<fs::Metadata> {
+        self.handle
+            .as_file()
+            .metadata()
+            .map_err(|error| io_error(self.path, error))
+    }
+}
+
 fn extract_impl(
     chapters: &[(&InputSet, Duration)],
     sequence: Option<&RecordingSequence>,
@@ -245,6 +280,13 @@ fn extract_impl(
     let mut archive = sequence
         .map(|_| archive::SequenceArchive::new(&staging.path))
         .transpose()?;
+    if archive.is_some() {
+        let metadata_root = staging.path.join("metadata");
+        staging.track_directory(metadata_root.clone())?;
+        for category in archive::CATEGORIES {
+            staging.track_directory(metadata_root.join(category))?;
+        }
+    }
     let mut continuous = sequence.map(|_| streams::SequenceCopies::new());
     let mut metadata = sequence
         .map(|_| metadata::SequenceMetadata::new(&staging.path))
@@ -254,7 +296,8 @@ fn extract_impl(
         for (input_index, path) in inputs.paths().iter().enumerate() {
             let source = fs::canonicalize(path).map_err(|error| io_error(path, error))?;
             let source_name = manifest_source(&source)?;
-            let before = fs::metadata(&source).map_err(|error| io_error(&source, error))?;
+            let input = ExtractionInput::open(&source)?;
+            let before = input.metadata()?;
             let directory = if sequence.is_some() {
                 PathBuf::from(".input")
             } else {
@@ -263,7 +306,7 @@ fn extract_impl(
             progress.phase(ExtractionPhase::Container, index)?;
             let destination = staging.create_input(&directory)?;
             let mut container = container::extract_container_controlled(
-                &source,
+                &input,
                 &destination,
                 &mut progress,
                 &mut metadata_budget,
@@ -271,7 +314,7 @@ fn extract_impl(
             progress.phase(ExtractionPhase::Streams, index)?;
             staging.verify()?;
             let mut media = streams::extract_streams_controlled(
-                &source,
+                input.reader()?,
                 &destination,
                 &mut progress,
                 continuous.as_mut().map(|copies| streams::SequenceInput {
@@ -321,9 +364,7 @@ fn extract_impl(
             if let (Some(sequence), Some(metadata), Some(references)) =
                 (sequence, metadata.as_mut(), references.as_ref())
             {
-                let input_metadata = File::open(&source)
-                    .map_err(|error| io_error(&source, error))
-                    .and_then(crate::InsvReader::new)
+                let input_metadata = crate::InsvReader::new(input.reader()?)
                     .and_then(|mut reader| reader.metadata())
                     .unwrap_or_else(|error| {
                         warnings.push(format!(
@@ -335,7 +376,7 @@ fn extract_impl(
                     chapter_index,
                     input_index,
                     &sequence.chapters[chapter_index],
-                    &source,
+                    &input,
                     &destination,
                     references,
                     &container.description,
@@ -344,8 +385,13 @@ fn extract_impl(
                     &mut progress,
                 )?;
             }
-            let after = fs::metadata(&source).map_err(|error| io_error(&source, error))?;
-            if before.len() != after.len() || before.modified().ok() != after.modified().ok() {
+            let after = input.metadata()?;
+            if before.len() != after.len()
+                || before.modified().ok() != after.modified().ok()
+                || same_file::Handle::from_path(&source)
+                    .map_err(|error| io_error(&source, error))?
+                    != input.handle
+            {
                 return Err(Error::InvalidMedia(format!(
                     "input changed during extraction: {}",
                     source.display()
@@ -522,8 +568,9 @@ fn prepare_output(path: &Path) -> Result<PathBuf> {
 struct StagingDirectory {
     path: PathBuf,
     identity: same_file::Handle,
-    // At most two single-recording inputs or one reused sequence input.
-    inputs: Vec<(PathBuf, same_file::Handle)>,
+    // Either two input directories, or the fixed metadata tree followed by
+    // the single temporary input used for the current sequence chapter.
+    directories: Vec<(PathBuf, same_file::Handle)>,
     published: bool,
 }
 
@@ -546,7 +593,7 @@ impl StagingDirectory {
                     return Ok(Self {
                         path,
                         identity,
-                        inputs: Vec::new(),
+                        directories: Vec::new(),
                         published: false,
                     });
                 }
@@ -561,7 +608,7 @@ impl StagingDirectory {
 
     fn verify(&self) -> Result<()> {
         crate::staging::verify(&self.path, &self.identity)?;
-        for (path, identity) in &self.inputs {
+        for (path, identity) in &self.directories {
             crate::staging::verify(path, identity)?;
         }
         Ok(())
@@ -571,15 +618,20 @@ impl StagingDirectory {
         self.verify()?;
         let path = self.path.join(directory);
         fs::create_dir(&path).map_err(|error| io_error(&path, error))?;
+        self.track_directory(path.clone())?;
+        Ok(path)
+    }
+
+    fn track_directory(&mut self, path: PathBuf) -> Result<()> {
         let identity =
             same_file::Handle::from_path(&path).map_err(|error| io_error(&path, error))?;
-        self.inputs.push((path.clone(), identity));
-        Ok(path)
+        self.directories.push((path, identity));
+        Ok(())
     }
 
     fn remove_sequence_input(&mut self) -> Result<()> {
         self.verify()?;
-        let (path, _) = self.inputs.pop().expect("active sequence input");
+        let (path, _) = self.directories.pop().expect("active sequence input");
         fs::remove_dir_all(&path).map_err(|error| io_error(&path, error))
     }
 
@@ -590,7 +642,7 @@ impl StagingDirectory {
             fs::remove_dir(output).map_err(|error| io_error(output, error))?;
         }
         // Release child directory handles before moving their parent on Windows.
-        self.inputs.clear();
+        self.directories.clear();
         fs::rename(&self.path, output).map_err(|error| io_error(output, error))?;
         self.published = true;
         Ok(())
@@ -600,7 +652,7 @@ impl StagingDirectory {
 impl Drop for StagingDirectory {
     fn drop(&mut self) {
         if !self.published && self.verify().is_ok() {
-            self.inputs.clear();
+            self.directories.clear();
             let _ = fs::remove_dir_all(&self.path);
         }
     }

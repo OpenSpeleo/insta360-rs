@@ -8,7 +8,7 @@ use std::time::Duration;
 use serde_json::{json, Map, Value};
 
 use super::archive::ArtifactReferences;
-use super::{ComponentExtraction, ProgressTracker};
+use super::{ComponentExtraction, ExtractionInput, ProgressTracker};
 use crate::container::{InsvMetadata, VideoPtsMapType};
 use crate::error::io_error;
 use crate::timing::exposure::ExposureTracks;
@@ -24,7 +24,9 @@ impl Artifact {
     fn new(root: &Path, relative: &str) -> Result<Self> {
         let path = root.join(relative);
         Ok(Self {
-            writer: BufWriter::new(File::create(&path).map_err(|error| io_error(&path, error))?),
+            writer: BufWriter::new(
+                File::create_new(&path).map_err(|error| io_error(&path, error))?,
+            ),
             path,
         })
     }
@@ -81,7 +83,7 @@ impl SequenceMetadata {
         chapter_index: usize,
         input_index: usize,
         chapter: &crate::RecordingChapter,
-        input_path: &Path,
+        input: &ExtractionInput<'_>,
         source_root: &Path,
         references: &ArtifactReferences,
         container: &Value,
@@ -125,7 +127,7 @@ impl SequenceMetadata {
             == Some(VideoPtsMapType::ReadingInExposureFile)
             && realtime_clock;
         let exposure_clocks = if uses_exposure_clock {
-            match archive_exposure_clocks(input_path, metadata) {
+            match archive_exposure_clocks(input.reader()?, metadata) {
                 Ok(clocks) => Some(clocks),
                 Err(error) => {
                     self.warnings.push(format!("Chapter {chapter_index} input {input_index}: exposure-clock mapping is unavailable: {error}"));
@@ -427,11 +429,10 @@ impl SequenceMetadata {
 /// Resolve the primary and optional secondary clocks in original track order,
 /// the same association used by file stabilization before optical lens reversal.
 fn archive_exposure_clocks(
-    path: &Path,
+    file: File,
     metadata: &InsvMetadata,
 ) -> Result<(ExposureTimeline, Option<ExposureTimeline>)> {
-    let mut reader =
-        crate::InsvReader::new(File::open(path).map_err(|error| io_error(path, error))?)?;
+    let mut reader = crate::InsvReader::new(file)?;
     let records = reader.records()?;
     let tracks = reader.video_presentation_timestamps()?;
     let first_pts = tracks
@@ -484,7 +485,7 @@ mod tests {
             .unwrap()
             .metadata()
             .unwrap();
-        let (clock, secondary) = archive_exposure_clocks(path, &meta).unwrap();
+        let (clock, secondary) = archive_exposure_clocks(File::open(path).unwrap(), &meta).unwrap();
         assert!(secondary.is_none());
         assert_eq!(clock.presentation_ns_at_camera_ns(2_187_147_000), None);
         assert_eq!(clock.presentation_ns_at_camera_ns(2_353_962_000), Some(0));

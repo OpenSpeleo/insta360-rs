@@ -28,18 +28,22 @@ pub(super) fn extract_streams(input: &Path, output_dir: &Path) -> Result<Compone
     let cancelled = std::sync::atomic::AtomicBool::new(false);
     let mut callback = |_| {};
     let mut progress = ProgressTracker::new(&cancelled, &mut callback, 1, 0);
-    extract_streams_controlled(input, output_dir, &mut progress, None)
+    extract_streams_controlled(
+        File::open(input).map_err(|error| crate::error::io_error(input, error))?,
+        output_dir,
+        &mut progress,
+        None,
+    )
 }
 
 pub(super) fn extract_streams_controlled(
-    input: &Path,
+    file: File,
     output_dir: &Path,
     progress: &mut ProgressTracker<'_>,
     mut sequence: Option<SequenceInput<'_>>,
 ) -> Result<ComponentExtraction> {
     progress.check()?;
     ffmpeg::init().map_err(|error| media_error("initializing stream extraction", error))?;
-    let file = File::open(input).map_err(|error| crate::error::io_error(input, error))?;
     let io = ffmpeg::format::context::StreamIo::from_read_seek(file)
         .map_err(|error| media_error("opening input stream", error))?;
     let mut options = ffmpeg::Dictionary::new();

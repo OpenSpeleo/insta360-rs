@@ -12,7 +12,7 @@ use super::{ComponentExtraction, ProgressTracker};
 use crate::error::io_error;
 use crate::{Error, Result};
 
-const CATEGORIES: [&str; 5] = [
+pub(super) const CATEGORIES: [&str; 5] = [
     "calibration",
     "container",
     "extra-info",

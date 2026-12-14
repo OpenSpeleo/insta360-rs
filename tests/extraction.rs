@@ -505,6 +505,97 @@ fn unpack_rejects_a_non_utf8_manifest_source_without_publishing() {
     assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
 }
 
+fn reject_metadata_redirect(redirect: impl Fn(&Path)) {
+    let temp = tempdir().unwrap();
+    let source = temp.path().join("recording.insv");
+    if fixture(&source).is_none() {
+        return;
+    }
+    let sequence = RecordingSequence::single(InputSet::new(vec![source]).unwrap()).unwrap();
+    let output = temp.path().join("output");
+    let mut redirected = false;
+    let result = extract_sequence(&sequence, &output, &AtomicBool::new(false), |progress| {
+        if progress.phase == ExtractionPhase::Finalizing && !redirected {
+            let metadata = fs::read_dir(temp.path())
+                .unwrap()
+                .map(|entry| entry.unwrap().path().join("metadata/metadata"))
+                .find(|path| path.is_dir())
+                .unwrap();
+            redirect(&metadata);
+            redirected = true;
+        }
+    });
+    assert!(redirected);
+    assert!(result.is_err());
+    assert!(!output.exists());
+}
+
+#[test]
+fn extraction_rejects_a_linked_recording_metadata_destination() {
+    let outside = tempdir().unwrap();
+    let unrelated = outside.path().join("unrelated");
+    fs::write(&unrelated, b"preserve").unwrap();
+    reject_metadata_redirect(|metadata| {
+        fs::hard_link(&unrelated, metadata.join("recording.json")).unwrap();
+    });
+    assert_eq!(fs::read(unrelated).unwrap(), b"preserve");
+}
+
+#[cfg(unix)]
+#[test]
+fn extraction_rejects_a_redirected_recording_metadata_directory() {
+    let outside = tempdir().unwrap();
+    reject_metadata_redirect(|metadata| {
+        fs::rename(metadata, outside.path().join("moved")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), metadata).unwrap();
+    });
+    assert!(!outside.path().join("recording.json").exists());
+}
+
+#[test]
+fn extraction_rejects_a_replaced_source_with_matching_length_and_time() {
+    let temp = tempdir().unwrap();
+    let source = temp.path().join("recording.insv");
+    if fixture(&source).is_none() {
+        return;
+    }
+    let inputs = InputSet::new(vec![source.clone()]).unwrap();
+    let output = temp.path().join("output");
+    let original = temp.path().join("original.insv");
+    let replacement = temp.path().join("replacement.insv");
+    let mut bytes = fs::read(&source).unwrap();
+    let marker = bytes
+        .windows(12)
+        .position(|window| window == b"opaque first")
+        .unwrap();
+    bytes[marker] = b'O';
+    fs::write(&replacement, bytes).unwrap();
+    let modified = fs::metadata(&source).unwrap().modified().unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&replacement)
+        .unwrap()
+        .set_modified(modified)
+        .unwrap();
+    assert_eq!(
+        fs::metadata(&replacement).unwrap().modified().unwrap(),
+        modified
+    );
+
+    let result = extract_controlled(&inputs, &output, &AtomicBool::new(false), |progress| {
+        if progress.phase == ExtractionPhase::Streams && !original.exists() {
+            fs::rename(&source, &original).unwrap();
+            fs::rename(&replacement, &source).unwrap();
+        }
+    });
+    assert!(original.exists() && source.exists());
+    assert!(matches!(
+        result,
+        Err(insta360_rs::Error::InvalidMedia(reason)) if reason.contains("input changed")
+    ));
+    assert!(!output.exists());
+}
+
 #[test]
 fn cancelling_extraction_preserves_replaced_input_directories() {
     let temp = tempdir().unwrap();

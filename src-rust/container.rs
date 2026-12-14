@@ -819,6 +819,8 @@ pub struct CompanionMetadata {
     pub(crate) offset_state: Option<OffsetState>,
     malformed_optical_tag: Option<u32>,
     malformed_offsets: BTreeSet<(u8, bool)>,
+    unsupported_capture_offset: bool,
+    readout_ms: std::result::Result<Option<f64>, ()>,
     pub(crate) guard_detected_type: Option<GuardDetectedType>,
     pub(crate) lens_accessory_type: Option<LensAccessoryType>,
     pub(crate) cooling_shell: crate::optics::CoolingShell,
@@ -840,6 +842,8 @@ impl From<&InsvInspection> for CompanionMetadata {
             offset_state: metadata.offset_state,
             malformed_optical_tag: metadata.malformed_optical_tag(),
             malformed_offsets: metadata.malformed_offsets().collect(),
+            unsupported_capture_offset: metadata.unsupported_capture_offset(),
+            readout_ms: metadata.recorded_readout_ms(),
             guard_detected_type: metadata.guard_detected_type,
             lens_accessory_type: metadata.lens_accessory_type,
             cooling_shell: crate::optics::CoolingShell::from_metadata(metadata),
@@ -1150,6 +1154,36 @@ impl InsvMetadata {
             .iter()
             .flat_map(|other| &other.malformed_offsets);
         local.chain(companion.copied())
+    }
+
+    pub(crate) fn unsupported_capture_offset(&self) -> bool {
+        matches!(
+            self.capture_offset_version,
+            Some(CaptureOffsetVersion::V8 | CaptureOffsetVersion::Other(_))
+        ) || self.unknown_fields.iter().any(|field| field.number == 136)
+            || self
+                .companion
+                .as_ref()
+                .is_some_and(|other| other.unsupported_capture_offset)
+    }
+
+    // A missing companion declaration adds no constraint. A present but
+    // undecodable value cannot establish the one sweep used for both eyes.
+    fn recorded_readout_ms(&self) -> std::result::Result<Option<f64>, ()> {
+        if self.unknown_fields.iter().any(|field| field.number == 25) {
+            return Err(());
+        }
+        Ok(self.rolling_shutter_time)
+    }
+
+    pub(crate) fn shared_readout_ms(&self) -> Option<f64> {
+        let primary = self.recorded_readout_ms().ok()??;
+        if let Some(other) = &self.companion {
+            if other.readout_ms.ok()?.is_some_and(|value| value != primary) {
+                return None;
+            }
+        }
+        Some(primary)
     }
 
     pub(crate) fn malformed_clock_tag(&self) -> Option<u32> {

@@ -1029,12 +1029,9 @@ fn ten_bit_video_preflight_rejects_upconversion_and_reports_downconversion() {
     assert_eq!(decoder.format(), ffmpeg_next::format::Pixel::YUV420P10LE);
 }
 
-#[test]
-fn paired_cooling_selection_uses_both_lenses_and_only_supported_cameras() {
-    use insta360_rs::media::resolve_chapter_calibration;
-    let dir = tempfile::tempdir().unwrap();
+fn split_lens_fixture(directory: &Path) -> impl Fn(&str, u32, [&[u8]; 2]) -> RecordingSequence {
     let inputs = fixture(
-        dir.path(),
+        directory,
         "Insta360 X5",
         113,
         6,
@@ -1049,14 +1046,24 @@ fn paired_cooling_selection_uses_both_lenses_and_only_supported_cameras() {
         .iter()
         .map(|path| fs::metadata(path).unwrap().len() - tail_len)
         .collect();
-    let resolve = |camera: &str, lens, fields: [&[u8]; 2]| {
+    move |camera: &str, lens, fields: [&[u8]; 2]| {
         for ((path, size), extra) in inputs.paths().iter().zip(&sizes).zip(fields) {
             let mut file = OpenOptions::new().append(true).open(path).unwrap();
             file.set_len(*size).unwrap();
             file.write_all(&trailer_with_fields(camera, lens, 6, Layout::Legacy, extra))
                 .unwrap();
         }
-        let sequence = RecordingSequence::single(inputs.clone()).unwrap();
+        RecordingSequence::single(inputs.clone()).unwrap()
+    }
+}
+
+#[test]
+fn paired_cooling_selection_uses_both_lenses_and_only_supported_cameras() {
+    use insta360_rs::media::resolve_chapter_calibration;
+    let dir = tempfile::tempdir().unwrap();
+    let replace = split_lens_fixture(dir.path());
+    let resolve = |camera: &str, lens, fields: [&[u8]; 2]| {
+        let sequence = replace(camera, lens, fields);
         resolve_chapter_calibration(&sequence.chapters[0], &config(), &AtomicBool::new(false))
             .map(|calibration| calibration.optical_resolution.unwrap().cooling_shell)
     };
@@ -1149,28 +1156,83 @@ fn duplicate_factory_offsets_cannot_select_a_calibration_by_sort_order() {
     }
 }
 
+fn motion_fields(offset_version: u64, readout_ms: Option<f64>) -> Vec<u8> {
+    let mut data = Vec::new();
+    integer(&mut data, 62, 1);
+    integer(&mut data, 136, offset_version);
+    bytes(&mut data, 65, &[8, 32, 16, 0xd0, 15]);
+    bytes(&mut data, 27, &[8, 64, 16, 64, 24, 64, 32, 64]);
+    if let Some(readout) = readout_ms {
+        varint(&mut data, 25 * 8 + 1);
+        data.extend(readout.to_le_bytes());
+    }
+    data
+}
+
+#[test]
+fn split_lens_motion_rejects_unsupported_capture_versions_on_either_lens() {
+    use insta360_rs::motion::profile::CameraMotionProfile;
+
+    let dir = tempfile::tempdir().unwrap();
+    let replace = split_lens_fixture(dir.path());
+    let valid = motion_fields(4, Some(10.0));
+    for version in [5, 99, (1 << 32) + 4] {
+        let invalid = motion_fields(version, Some(10.0));
+        for fields in [[&valid[..], &invalid[..]], [&invalid, &valid]] {
+            let sequence = replace("Insta360 X5", 113, fields);
+            let meta = &sequence.chapters[0].inspection.metadata;
+            assert!(
+                CameraMotionProfile::from_metadata(meta).is_err(),
+                "unqualified capture version {version} on either lens"
+            );
+            assert!(PairedReader::open(&sequence, Duration::ZERO)
+                .unwrap()
+                .next_pair(&AtomicBool::new(false))
+                .unwrap()
+                .is_some());
+        }
+    }
+}
+
+#[test]
+fn split_lens_motion_rejects_incompatible_readout_without_disabling_global_motion() {
+    use insta360_rs::motion::profile::CameraMotionProfile;
+
+    let dir = tempfile::tempdir().unwrap();
+    let replace = split_lens_fixture(dir.path());
+    let valid = motion_fields(4, Some(10.0));
+    let other = motion_fields(4, Some(12.0));
+    let malformed = motion_fields(4, Some(f64::NAN));
+    let omitted = motion_fields(4, None);
+    let matched = replace("Insta360 X5", 113, [&valid, &valid]);
+    let prepared =
+        CameraMotionProfile::from_metadata(&matched.chapters[0].inspection.metadata).unwrap();
+    for (fields, supported) in [
+        ([&valid[..], &valid[..]], true),
+        ([&valid, &omitted], true),
+        ([&omitted, &valid], false),
+        ([&valid, &other], false),
+        ([&other, &valid], false),
+        ([&valid, &malformed], false),
+        ([&malformed, &valid], false),
+    ] {
+        let sequence = replace("Insta360 X5", 113, fields);
+        let meta = &sequence.chapters[0].inspection.metadata;
+        let profile = CameraMotionProfile::from_metadata(meta).unwrap();
+        assert_eq!(profile.readout_profile(meta).is_ok(), supported);
+        assert_eq!(profile.rolling_readout_seconds().is_ok(), supported);
+        assert_eq!(prepared.readout_profile(meta).is_ok(), supported);
+    }
+}
+
 #[test]
 fn split_lens_processing_honors_evidence_on_either_input_without_changing_the_archive() {
     use insta360_rs::media::{NativeColorProcessor, RecordingFrameRenderer};
     use insta360_rs::ColorConversion;
     let dir = tempfile::tempdir().unwrap();
     let camera = "Insta360 X5";
-    let inputs = fixture(dir.path(), camera, 113, 6, Layout::Legacy, 6, "0", false);
-    let initial_tail = trailer(camera, 113, 6, Layout::Legacy);
-    let movie_sizes: Vec<_> = inputs
-        .paths()
-        .iter()
-        .map(|path| fs::metadata(path).unwrap().len() - initial_tail.len() as u64)
-        .collect();
-    let replace_trailers = |lens, fields: [&[u8]; 2]| {
-        for ((path, size), extra) in inputs.paths().iter().zip(&movie_sizes).zip(fields) {
-            let mut file = OpenOptions::new().append(true).open(path).unwrap();
-            file.set_len(*size).unwrap();
-            file.write_all(&trailer_with_fields(camera, lens, 6, Layout::Legacy, extra))
-                .unwrap();
-        }
-        RecordingSequence::single(inputs.clone()).unwrap()
-    };
+    let replace = split_lens_fixture(dir.path());
+    let replace_trailers = |lens, fields: [&[u8]; 2]| replace(camera, lens, fields);
     let settings = StitchConfig {
         color_conversion: ColorConversion::Preserve,
         ..config()
@@ -1283,7 +1345,9 @@ fn split_lens_processing_honors_evidence_on_either_input_without_changing_the_ar
                     .unwrap()
                     .is_some());
             } else {
-                let optics = insta360_rs::probe(&inputs).unwrap().optics;
+                let optics = insta360_rs::probe(&sequence.chapters[0].inputs)
+                    .unwrap()
+                    .optics;
                 assert!(optics.detected.is_none());
                 assert!(optics.ambiguity.unwrap().contains(reason));
                 if matches!(reason, "offset state" | "lens accessory" | "guard result") {
@@ -1341,9 +1405,9 @@ fn split_lens_processing_honors_evidence_on_either_input_without_changing_the_ar
         &[0xa2, 13, 4, 64, 3, 64, 1][..],
         &[0xe8, 12, 3, 0x80, 2, 1, 0xd0, 11, 17][..],
     ];
-    let _ = replace_trailers(113, fields);
+    let sequence = replace_trailers(113, fields);
     let archive = dir.path().join("archived");
-    insta360_rs::extract(&inputs, &archive).unwrap();
+    insta360_rs::extract(&sequence.chapters[0].inputs, &archive).unwrap();
     for (input, extra) in fields.iter().enumerate() {
         assert_eq!(
             fs::read(archive.join(format!("input-{input:02}/extra-info/tail.bin"))).unwrap(),
