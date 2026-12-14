@@ -38,15 +38,14 @@ details are intentionally omitted.
 
 ### Fixes
 
-- Protect unrelated files during exports and stop if an original recording is
-  replaced while extracting its streams.
+- Protect unrelated files during exports and stop when reopening a recording
+  that has been replaced.
 - Keep stabilization available when both lens files use matching exposure
   timing.
 - Allow trimmed video exports to finish when damaged frames beyond the cut can
   be skipped.
-- Keep audio within the selected trim when copying the original soundtrack.
-- Flag conflicting calibration and unreadable accessory details before
-  stitching.
+- Preserve trimmed audio when soundtrack lengths differ.
+- Flag conflicting lens assignments and unreadable calibration before rendering.
 - Preserve colors in 8-bit stitched videos when applying effects.
 - Keep renamed 360° lens pairs together when both originals are selected.
   d98eacd
