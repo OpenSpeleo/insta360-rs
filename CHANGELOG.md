@@ -38,8 +38,8 @@ details are intentionally omitted.
 
 ### Fixes
 
-- Protect unrelated files throughout extraction and stop when a recording or
-  export file has been replaced.
+- Protect unrelated files during interrupted exports and stop when a recording,
+  export file or destination folder is replaced.
 - Prevent unfamiliar camera names from selecting another model's stabilization.
 - Keep stabilization aligned with each lens on compatible split and packed
   recordings.
