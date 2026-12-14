@@ -82,6 +82,12 @@ and `ResolvedLensGeometry` so CPU and GPU consume identical angles without a
 per-pixel camera-ID switch. A valid positive `blendAngle` metadata value from
 tag 128 overrides the registry fallback.
 
+An undecodable sensor crop or blend angle in either simultaneous file blocks
+calibrated rendering. A nonzero blend angle on the companion must agree with the
+resolved primary lens geometry. For example, a companion declaring 180° cannot
+silently use a default 190° seam. These checks run only at calibration
+resolution, so the original streams and raw paired frames remain accessible.
+
 `ResolvedCalibration.raw_offset` retains the selected source text unless a
 housing conversion replaces it with the converted native V6 offset. Sensor-crop
 normalization and edits to public calibration fields do not synchronize that

@@ -253,6 +253,7 @@ fn extract_impl(
     for (chapter_index, (inputs, timeline_start)) in chapters.iter().enumerate() {
         for (input_index, path) in inputs.paths().iter().enumerate() {
             let source = fs::canonicalize(path).map_err(|error| io_error(path, error))?;
+            let source_name = manifest_source(&source)?;
             let before = fs::metadata(&source).map_err(|error| io_error(&source, error))?;
             let directory = if sequence.is_some() {
                 PathBuf::from(".input")
@@ -371,7 +372,7 @@ fn extract_impl(
                 fs::remove_dir_all(&destination).map_err(|error| io_error(&destination, error))?;
             }
             let mut description = json!({
-                "source": source,
+                "source": source_name,
                 "size": before.len(),
                 "chapter_index": chapter_index,
                 "input_index": input_index,
@@ -464,6 +465,14 @@ fn extract_impl(
         stream_count,
         record_count,
         warnings,
+    })
+}
+
+// Keep the schema's exact canonical source name. Serializing a non-UTF-8
+// Path inside json! would panic after the entire input had been copied.
+fn manifest_source(path: &Path) -> Result<&str> {
+    path.to_str().ok_or_else(|| {
+        Error::InvalidMedia("extraction manifest requires UTF-8 source paths".into())
     })
 }
 
@@ -566,6 +575,18 @@ impl Drop for StagingDirectory {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_non_utf8_source_is_a_manifest_error() {
+        use std::os::unix::ffi::OsStrExt;
+
+        let source = Path::new(std::ffi::OsStr::from_bytes(b"clip-\xff.insv"));
+        assert!(matches!(
+            manifest_source(source),
+            Err(Error::InvalidMedia(reason)) if reason.contains("UTF-8")
+        ));
+    }
 
     #[test]
     fn refuses_nonempty_targets_and_cleans_failed_attempts() {

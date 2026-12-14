@@ -284,8 +284,8 @@ fn export_frames_attempt(
                 started,
             );
             let output = output_dir.join(format!("frame_{output_key}.{extension}"));
-            write_image_atomically(&output, &panorama, &options, &context)?;
-            created_outputs.track(output.clone());
+            let identity = write_image_atomically(&output, &panorama, &options, &context)?;
+            created_outputs.track(output.clone(), identity);
             outputs.push(output);
         }
         if selection.is_complete() {
@@ -1652,14 +1652,18 @@ impl HevcWriter {
         let parent = final_path.parent().unwrap_or_else(|| Path::new("."));
         std::fs::create_dir_all(parent).map_err(|error| crate::error::io_error(parent, error))?;
         let temporary_path = temporary_output_path(final_path);
-        OpenOptions::new()
+        let file = OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temporary_path)
             .map_err(|error| crate::error::io_error(&temporary_path, error))?;
         let temporary = TempPath::try_from_path(temporary_path.clone())
             .map_err(|error| crate::error::io_error(&temporary_path, error))?;
-        let mut output = ffmpeg::format::output_as(&temporary_path, "mp4")
+        // Keep the exclusively created file open. Reopening a relative name
+        // such as "file:clip.mp4" through FFmpeg would parse it as a URL.
+        let io = ffmpeg::format::context::StreamIo::from_write_seek(file)
+            .map_err(|error| media_error("opening seekable MP4 output", error))?;
+        let mut output = ffmpeg::format::output_to_stream(io, None, Some("mp4"))
             .map_err(|error| media_error("creating the MP4 muxer", error))?;
         let global_header = output
             .format()
@@ -2199,7 +2203,7 @@ fn write_image_atomically(
     panorama: &crate::PanoramaFrame,
     options: &ImageExportOptions,
     context: &ExportContext,
-) -> Result<()> {
+) -> Result<ImageIdentity> {
     context.check_cancelled()?;
     if output.exists() {
         return Err(Error::InvalidMedia(format!(
@@ -2245,7 +2249,10 @@ fn write_image_atomically(
         .map_err(|error| crate::error::io_error(&temporary, error))?;
     drop(writer);
     context.check_cancelled()?;
-    publish_output(guard, output)
+    let identity = ImageIdentity::read(&temporary)
+        .map_err(|error| crate::error::io_error(&temporary, error))?;
+    publish_output(guard, output)?;
+    Ok(identity)
 }
 
 fn publish_output(temporary: TempPath, output: &Path) -> Result<()> {
@@ -2264,15 +2271,47 @@ fn publish_output(temporary: TempPath, output: &Path) -> Result<()> {
     })
 }
 
+// Snapshot the encoded file before publication. A later cancellation or
+// backend retry must leave user replacements and in-place edits alone.
+#[derive(PartialEq, Eq)]
+struct ImageIdentity {
+    #[cfg(unix)]
+    file: (u64, u64),
+    #[cfg(not(unix))]
+    created: std::time::SystemTime,
+    modified: std::time::SystemTime,
+    len: u64,
+}
+
+impl ImageIdentity {
+    fn read(path: &Path) -> std::io::Result<Self> {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+
+        let metadata = path.symlink_metadata()?;
+        if !metadata.is_file() {
+            return Err(std::io::Error::other("image path is no longer a file"));
+        }
+        Ok(Self {
+            #[cfg(unix)]
+            file: (metadata.dev(), metadata.ino()),
+            #[cfg(not(unix))]
+            created: metadata.created()?,
+            modified: metadata.modified()?,
+            len: metadata.len(),
+        })
+    }
+}
+
 #[derive(Default)]
 struct CreatedOutputs {
-    paths: Vec<PathBuf>,
+    paths: Vec<(PathBuf, ImageIdentity)>,
     committed: bool,
 }
 
 impl CreatedOutputs {
-    fn track(&mut self, path: PathBuf) {
-        self.paths.push(path);
+    fn track(&mut self, path: PathBuf, identity: ImageIdentity) {
+        self.paths.push((path, identity));
     }
 
     fn commit(&mut self) {
@@ -2283,8 +2322,10 @@ impl CreatedOutputs {
 impl Drop for CreatedOutputs {
     fn drop(&mut self) {
         if !self.committed {
-            for path in &self.paths {
-                let _ = std::fs::remove_file(path);
+            for (path, original) in &self.paths {
+                if ImageIdentity::read(path).is_ok_and(|current| current == *original) {
+                    let _ = std::fs::remove_file(path);
+                }
             }
         }
     }
@@ -4017,11 +4058,24 @@ mod tests {
 
         {
             let mut outputs = CreatedOutputs::default();
-            outputs.track(tracked.clone());
+            outputs.track(tracked.clone(), ImageIdentity::read(&tracked).unwrap());
         }
 
         assert!(!tracked.exists());
         assert_eq!(std::fs::read(unrelated).expect("unrelated file"), b"user");
+    }
+
+    #[test]
+    fn failed_frame_attempt_preserves_a_replacement_at_the_same_path() {
+        let directory = tempfile::tempdir().unwrap();
+        let tracked = directory.path().join("tracked.png");
+        std::fs::write(&tracked, b"attempt").unwrap();
+        let mut outputs = CreatedOutputs::default();
+        outputs.track(tracked.clone(), ImageIdentity::read(&tracked).unwrap());
+        std::fs::rename(&tracked, directory.path().join("original.png")).unwrap();
+        std::fs::write(&tracked, b"replace").unwrap();
+        drop(outputs);
+        assert_eq!(std::fs::read(&tracked).unwrap(), b"replace");
     }
 
     #[test]
@@ -4032,7 +4086,7 @@ mod tests {
 
         {
             let mut outputs = CreatedOutputs::default();
-            outputs.track(tracked.clone());
+            outputs.track(tracked.clone(), ImageIdentity::read(&tracked).unwrap());
             outputs.commit();
         }
 
@@ -4246,6 +4300,78 @@ mod tests {
 
         let full_resolution = quality_target_bitrate(5760, 2880, 30_000.0 / 1_001.0, 85);
         assert!((138_000_000..=141_000_000).contains(&full_resolution));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn hevc_writer_uses_the_reserved_file_for_literal_paths() {
+        #[cfg(target_os = "linux")]
+        use std::os::unix::ffi::OsStrExt;
+
+        ffmpeg::init().unwrap();
+        if hevc_encoder_candidates(MediaAcceleration::Software).is_empty() {
+            return;
+        }
+        const CHILD: &str = "INSTA360_RS_LITERAL_OUTPUT_CHILD";
+        if std::env::var_os(CHILD).is_none() {
+            // Isolate relative names without changing the other tests' working directory.
+            let dir = tempfile::tempdir().unwrap();
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "media::pipeline_impl::tests::hevc_writer_uses_the_reserved_file_for_literal_paths",
+                    "--nocapture",
+                ])
+                .current_dir(dir.path())
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            assert!(dir.path().join("file:clip.mp4").is_file());
+            return;
+        }
+
+        let unrelated = temporary_output_path(Path::new("clip.mp4"));
+        File::create_new(&unrelated)
+            .unwrap()
+            .write_all(b"untouched")
+            .unwrap();
+        let verify_output = |output: &Path| {
+            let mut writer = HevcWriter::new(
+                output,
+                128,
+                64,
+                30.0,
+                80,
+                HevcEncodingPolicy {
+                    bit_depth: VideoBitDepth::Eight,
+                    acceleration: MediaAcceleration::Software,
+                    direct_bt709_yuv: false,
+                    converted_rec709: false,
+                },
+            )
+            .unwrap();
+            let panorama = PanoramaFrame::new(128, 64, vec![96; 128 * 64 * RGB_CHANNELS]).unwrap();
+            writer.write(&panorama, FrameTimestamp::Pts(0), 0).unwrap();
+            writer.finish(&test_context()).unwrap();
+            assert_eq!(std::fs::read(&unrelated).unwrap().as_slice(), b"untouched");
+            let mp4 = crate::stream::open_input(output).unwrap();
+            assert_eq!(
+                mp4.streams()
+                    .best(ffmpeg::media::Type::Video)
+                    .unwrap()
+                    .frames(),
+                1
+            );
+            assert!(!temporary_output_path(output).exists());
+        };
+        verify_output(Path::new("file:clip.mp4"));
+        #[cfg(target_os = "linux")]
+        verify_output(Path::new(std::ffi::OsStr::from_bytes(b"clip-\xff.mp4")));
     }
 
     #[test]

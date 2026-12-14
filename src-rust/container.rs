@@ -824,6 +824,8 @@ pub struct CompanionMetadata {
     pub(crate) recorded_color_mode_invalid: bool,
     pub(crate) conflicting_streams: bool,
     pub(crate) conflicting_offsets: bool,
+    pub(crate) blend_angle: Option<i32>,
+    malformed_geometry_tag: Option<u32>,
     hdr: bool,
     unsupported_projection: bool,
     realtime_clock: bool,
@@ -841,6 +843,8 @@ impl From<&InsvInspection> for CompanionMetadata {
             recorded_color_mode_invalid: metadata.recorded_color_mode_invalid,
             conflicting_streams: false,
             conflicting_offsets: false,
+            blend_angle: metadata.blend_angle,
+            malformed_geometry_tag: metadata.malformed_geometry_tag(),
             hdr: metadata.has_hdr_declaration(),
             unsupported_projection: metadata.has_unsupported_projection(),
             realtime_clock: inspection.supports_realtime_clock(),
@@ -1108,6 +1112,15 @@ impl InsvMetadata {
                 // LiveStabilization groups TimeShift with moving and static time-lapse.
                 matches!(group.capture_type, 2 | 8 | 9)
             })
+    }
+
+    // A retained, undecodable crop or blend angle is not an omitted setting.
+    pub(crate) fn malformed_geometry_tag(&self) -> Option<u32> {
+        self.unknown_fields
+            .iter()
+            .map(|field| field.number)
+            .find(|tag| matches!(tag, 27 | 128))
+            .or_else(|| self.companion.as_ref()?.malformed_geometry_tag)
     }
 
     pub(crate) fn malformed_clock_tag(&self) -> Option<u32> {

@@ -1117,7 +1117,56 @@ fn split_lens_processing_honors_evidence_on_either_input_without_changing_the_ar
         ..config()
     };
     let cancel = AtomicBool::new(false);
+    let mut invalid_crop = Vec::new();
+    bytes(
+        &mut invalid_crop,
+        27,
+        &[8, 64, 16, 64, 24, 32, 32, 32, 8, 32],
+    );
+    let mut invalid_blend = Vec::new();
+    integer(&mut invalid_blend, 128, (1 << 32) + 183);
+    let mut negative = Vec::new();
+    integer(&mut negative, 128, u64::MAX);
+    let mut hard_seam = Vec::new();
+    integer(&mut hard_seam, 128, 180);
+    let mut overlap = Vec::new();
+    integer(&mut overlap, 128, 183);
+    let mut unspecified = Vec::new();
+    integer(&mut unspecified, 128, 0);
+    for fields in [
+        [&hard_seam[..], &[][..]],
+        [&hard_seam, &unspecified],
+        [&hard_seam, &hard_seam],
+    ] {
+        let sequence = replace_trailers(113, fields);
+        let calibration = insta360_rs::media::resolve_chapter_calibration(
+            &sequence.chapters[0],
+            &settings,
+            &cancel,
+        )
+        .unwrap();
+        for geometry in calibration.lens_geometry {
+            let geometry = geometry.unwrap();
+            assert!(geometry.blend_angle_recorded);
+            assert_eq!(geometry.blend_angle_degrees, 180.0);
+        }
+    }
+    // No rule establishes how a second lens can override the calibrated
+    // primary. A disagreement with its resolved fallback must be visible.
+    let sequence = replace_trailers(113, [&[], &hard_seam]);
+    assert!(insta360_rs::media::resolve_chapter_calibration(
+        &sequence.chapters[0],
+        &settings,
+        &cancel,
+    )
+    .unwrap_err()
+    .to_string()
+    .contains("blend angle"));
     for (extra, normal, reason) in [
+        (&invalid_crop[..], &[][..], "sensor crop"),
+        (&invalid_blend, &[], "blend angle"),
+        (&negative, &[], "blend angle"),
+        (&overlap, &hard_seam, "blend angle"),
         (&[0xe8, 12, 3][..], &[][..], "tone mapper"),
         (&[0xe8, 12, 4], &[], "tone mapper"),
         (&[0xa2, 13, 4, 64, 1, 64, 3], &[], "tone mapper"),
@@ -1154,6 +1203,13 @@ fn split_lens_processing_honors_evidence_on_either_input_without_changing_the_ar
                 assert!(
                     PairedPreviewReader::new(&sequence, PreviewAcceleration::Software).is_err()
                 );
+            } else if matches!(reason, "sensor crop" | "blend angle") {
+                // Missing stitch geometry does not prevent native frame access.
+                assert!(PairedReader::open(&sequence, Duration::ZERO)
+                    .unwrap()
+                    .next_pair(&cancel)
+                    .unwrap()
+                    .is_some());
             } else {
                 let optics = insta360_rs::probe(&inputs).unwrap().optics;
                 assert!(optics.detected.is_none());

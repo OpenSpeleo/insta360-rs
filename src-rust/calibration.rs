@@ -494,6 +494,16 @@ impl CalibrationResolver {
                 "ambiguous recording metadata".into(),
             ));
         }
+        if let Some(tag) = metadata.malformed_geometry_tag() {
+            let field = if tag == 27 {
+                "sensor crop"
+            } else {
+                "blend angle"
+            };
+            return Err(Error::MissingCalibration(format!(
+                "invalid recorded {field} declaration (tag {tag})"
+            )));
+        }
         if metadata
             .companion
             .as_ref()
@@ -554,6 +564,25 @@ impl CalibrationResolver {
         calibration.optical_resolution = Some(optical_resolution);
         calibration.camera_model = camera.map(|profile| profile.camera.clone());
         populate_render_geometry(&mut calibration, camera, metadata.blend_angle)?;
+        // A simultaneous file cannot silently replace the primary's seam or
+        // contradict the resolved lens defaults. Zero means unspecified.
+        if let Some(angle) = metadata
+            .companion
+            .as_ref()
+            .and_then(|other| other.blend_angle)
+            .filter(|angle| *angle != 0)
+        {
+            if calibration
+                .lens_geometry
+                .iter()
+                .flatten()
+                .any(|geometry| geometry.blend_angle_degrees != f64::from(angle))
+            {
+                return Err(Error::MissingCalibration(
+                    "simultaneous lens files disagree about the resolved blend angle".into(),
+                ));
+            }
+        }
         calibration.validate()?;
         Ok(calibration)
     }

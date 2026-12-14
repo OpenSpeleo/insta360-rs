@@ -168,6 +168,10 @@ the export root; offsets and sizes identify bytes within that category's shared
 payload. The manifest also describes the category indexes and continuous stream
 mapping. Consumers should use these references instead of inferring filenames.
 
+The manifest records each canonical source path as UTF-8. Extraction checks that
+the path can be represented before copying that input. An unrepresentable name
+returns an input error and leaves the original intact.
+
 Packet indexes remain byte-for-byte original artifacts. Their packet and
 side-data offsets are local to the corresponding packet-payload or side-data
 artifact slice, not absolute offsets into the shared bundle. Likewise, original

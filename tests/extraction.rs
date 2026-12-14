@@ -482,6 +482,29 @@ fn two_part_sequence(first: &Path, second: &Path) -> RecordingSequence {
     sequence
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn unpack_rejects_a_non_utf8_manifest_source_without_publishing() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let temp = tempdir().unwrap();
+    let source = temp
+        .path()
+        .join(std::ffi::OsStr::from_bytes(b"clip-\xff.insv"));
+    if fixture(&source).is_none() {
+        return;
+    }
+    let original = fs::read(&source).unwrap();
+    let inputs = InputSet::new(vec![source.clone()]).unwrap();
+    let output = temp.path().join("archive");
+    assert!(matches!(
+        extract(&inputs, &output),
+        Err(insta360_rs::Error::InvalidMedia(reason)) if reason.contains("UTF-8")
+    ));
+    assert_eq!(fs::read(source).unwrap(), original);
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+}
+
 #[test]
 fn controlled_unpack_reports_bytes_and_cancel_keeps_the_empty_target() {
     let temp = tempdir().expect("tempdir");
