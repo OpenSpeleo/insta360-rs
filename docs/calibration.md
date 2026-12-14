@@ -83,9 +83,12 @@ per-pixel camera-ID switch. A valid positive `blendAngle` metadata value from
 tag 128 overrides the registry fallback.
 
 An undecodable sensor crop or blend angle in either simultaneous file blocks
-calibrated rendering. A nonzero blend angle on the companion must agree with the
-resolved primary lens geometry. For example, a companion declaring 180° cannot
-silently use a default 190° seam. These checks run only at calibration
+calibrated rendering. Calibration and sensor readout both check the centered
+crop rectangle, including the signed offsets, against the full sensor extent.
+This check precedes the decision to skip rescaling when calibration already
+matches the destination. A nonzero blend angle on the companion must agree with
+the resolved primary lens geometry. For example, a companion declaring 180°
+cannot silently use a default 190° seam. These checks run only at calibration
 resolution, so the original streams and raw paired frames remain accessible.
 
 `ResolvedCalibration.raw_offset` retains the selected source text unless a
@@ -124,14 +127,16 @@ remains an independent field. The motion profile and Studio gyro reader share
 the malformed-field check across both files of a lens pair.
 
 Automatic optics also checks both lenses. An undecodable offset state or lens
-accessory cannot establish bare optics. A fully specified optical correction can
-resolve these ambiguities. On supported cameras, an explicit recorded
-cooling-shell selection takes precedence over automatic detection. Automatic
-selection rejects malformed shell declarations. Neither setting can repair a
-conflicting calibration. These are SDK safeguards for ambiguous input. Raw
-metadata remains available. Generated dual-file cases in
-`tests/decoded_layouts.rs` exercise selection, malformed wire values and
-independent overrides.
+accessory cannot establish bare optics or trigger a new image-based selection.
+An automatic offset state also requires any supplied guard result to be
+decodable. A missing or explicitly unknown result can still admit image
+analysis. A fully specified optical correction can resolve these ambiguities. On
+supported cameras, an explicit recorded cooling-shell selection takes precedence
+over automatic detection. Automatic selection rejects malformed shell
+declarations. Neither setting can repair a conflicting calibration. These are
+SDK safeguards for ambiguous input. Raw metadata remains available. Generated
+dual-file cases in `tests/decoded_layouts.rs` exercise selection, malformed wire
+values and independent overrides.
 
 The resolver accepts an already-encoded matching lens profile. Housing,
 environment, lens accessories and mounting are separate typed fields in

@@ -791,6 +791,62 @@ fn explicit_optics_override_unknown_detection_and_conflicts_are_typed() {
 }
 
 #[test]
+fn sensor_crop_must_fit_before_scaling_or_reusing_a_normalized_canvas() {
+    use insta360_rs::container::CropWindow;
+
+    let mut metadata = InsvMetadata {
+        camera_name: Some("Insta360 X5".into()),
+        offsets: vec![offset(6, false, v6_offset(55.0, 113))],
+        ..InsvMetadata::default()
+    };
+    let resolve = |metadata: &InsvMetadata| {
+        CalibrationResolver::default().resolve_metadata(
+            metadata,
+            &OpticalSelection::default(),
+            OffsetSource::Current,
+        )
+    };
+    assert!(resolve(&metadata).is_ok());
+    // The calibration is 100 pixels per eye. Validate the sensor rectangle
+    // even if it already matches the destination or needs a different scale.
+    let mut with_crop = |source, destination, x_offset, y_offset| {
+        metadata.crop_window = Some(CropWindow {
+            source_width: source,
+            source_height: source,
+            destination_width: destination,
+            destination_height: destination,
+            x_offset,
+            y_offset,
+            unknown_fields: vec![],
+        });
+        resolve(&metadata)
+    };
+    for (source, destination, margin) in
+        [(100, 100, 0), (120, 100, 10), (121, 100, 10), (120, 90, 15)]
+    {
+        for (x_offset, y_offset, valid) in [
+            (-margin, margin, true),
+            (margin, -margin, true),
+            (-margin - 1, 0, false),
+            (0, margin + 1, false),
+            (i32::MAX, i32::MIN, false),
+        ] {
+            assert_eq!(
+                with_crop(source, destination, x_offset, y_offset).is_ok(),
+                valid,
+                "{source} to {destination} at ({x_offset}, {y_offset})"
+            );
+        }
+    }
+    for (source, destination) in [(0, 100), (100, 0), (99, 100), (1, u32::MAX)] {
+        assert!(matches!(
+            with_crop(source, destination, 0, 0),
+            Err(Error::MissingCalibration(message)) if message.contains("sensor crop")
+        ));
+    }
+}
+
+#[test]
 fn sensor_crop_is_center_aware_and_does_not_crop_an_encoded_canvas_twice() {
     let original = CalibrationResolver::default()
         .resolve_embedded_offset(

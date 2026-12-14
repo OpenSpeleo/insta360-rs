@@ -227,11 +227,13 @@ Boundary trimming is packet-granular, so the last retained audio packet may
 extend beyond the video boundary by less than one packet duration.
 
 Codec-configuration changes, missing timestamps/streams, and non-increasing
-decode timestamps make that continuous copy unavailable. Extraction records a
-warning and preserves all original artifacts in the category bundles. A
-compatible copy never silently changes codecs to force a join. Camera-split
-discovery and exact frame pairing have their own validation contracts;
-convenience remuxing is not evidence of physical camera synchronization.
+decode timestamps make that continuous copy unavailable. Each continuous audio
+copy also requires consistent language and disposition across chapters. A change
+to either leaves other compatible copies available. Extraction records a warning
+and preserves all original artifacts in the category bundles. A compatible copy
+never silently changes codecs to force a join. Camera-split discovery and exact
+frame pairing have their own validation contracts; convenience remuxing is not
+evidence of physical camera synchronization.
 
 Sequence extraction demuxes each input once into temporary original artifacts
 and continuous copies, then appends the artifacts to the category bundles with

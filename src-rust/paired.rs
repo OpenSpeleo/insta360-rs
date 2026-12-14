@@ -55,6 +55,50 @@ pub struct FramePairIdentity {
 }
 
 impl FramePairIdentity {
+    /// Zero-based presentation index in the selected originals, including earlier
+    /// chapters. Reads the active primary file's timing tables, never its pixels.
+    /// Returns `None` when an edit or missing timing data prevents exact mapping.
+    pub fn recording_ordinal(self, sequence: &RecordingSequence) -> Result<Option<u64>> {
+        self.validate(sequence)?;
+        let (earlier, selected) = sequence.chapters.split_at(self.chapter_index);
+        let Some(start) = earlier.iter().try_fold(0u64, |total, chapter| {
+            total.checked_add(chapter.inputs.primary_samples?)
+        }) else {
+            return Ok(None);
+        };
+        let inputs = &selected[0].inputs;
+        let mut reader = crate::InsvReader::new(inputs.open_file(0)?)?;
+        let tracks = match reader.video_timing(false) {
+            Ok((tracks, _)) => tracks,
+            Err(Error::MissingCapability(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        // Both lenses have the same presentation time. The primary track
+        // supplies one ordinal for a packed picture, two tracks or two files.
+        let Some(track) = tracks.first() else {
+            return Ok(None);
+        };
+        let mut local = track.index_of(self.a_pts, self.a_time_base);
+        if local.is_none() {
+            // A leading empty edit may be fractional on the track clock.
+            // Compare native intervals from the same demux origin as the reader.
+            let input = inputs.open_media(0)?;
+            if let Some(video) = input
+                .streams()
+                .find(|stream| stream.parameters().medium() == ffmpeg::media::Type::Video)
+            {
+                let origin = video.start_time();
+                if origin != ffmpeg::ffi::AV_NOPTS_VALUE && video.time_base() == self.a_time_base {
+                    local = self
+                        .a_pts
+                        .checked_sub(origin)
+                        .and_then(|delta| track.index_from_origin(delta, self.a_time_base));
+                }
+            };
+        }
+        Ok(local.and_then(|index| start.checked_add(index as u64)))
+    }
+
     pub(crate) fn validate(self, sequence: &RecordingSequence) -> Result<()> {
         if self.chapter_index >= sequence.chapters.len() {
             return Err(invalid("pair chapter is outside the recording"));

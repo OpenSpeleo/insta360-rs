@@ -328,6 +328,15 @@ fn legacy_and_packed_pairs_keep_native_identity_nonzero_origins_and_repeated_see
         assert_eq!(identities.len(), 60);
         let mut preview =
             PairedPreviewReader::new(&sequence, PreviewAcceleration::Software).unwrap();
+        let last = preview
+            .seek_pair_or_last(sequence.duration, cancel.clone())
+            .unwrap();
+        assert_eq!(last.identity(), identities[59]);
+        assert_eq!(
+            last.identity().recording_ordinal(&sequence).unwrap(),
+            Some(59)
+        );
+        assert!(preview.next_pair(cancel.clone()).unwrap().is_none());
         for cycle in 0..3 {
             for index in [0, 59, 13, 1, 48, 31, 2, 58] {
                 let time = Duration::from_micros(index * 1_000_000 / 12);

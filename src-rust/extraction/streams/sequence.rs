@@ -7,6 +7,7 @@ use std::time::Duration;
 use ffmpeg::util::mathematics::rescale::Rescale;
 
 use super::*;
+use crate::stream::AudioRole;
 
 pub(in crate::extraction) struct SequenceInput<'a> {
     pub copies: &'a mut SequenceCopies,
@@ -34,7 +35,7 @@ struct TrackCopy {
     shift: i64,
     origin: i64,
     duration: i64,
-    audio: bool,
+    audio: Option<AudioRole>,
     last_dts: Option<i64>,
     packet_count: u64,
     skipped_packets: u64,
@@ -172,7 +173,8 @@ impl SequenceInput<'_> {
                         shift: 0,
                         origin: 0,
                         duration: 0,
-                        audio: medium == ffmpeg::media::Type::Audio,
+                        audio: (medium == ffmpeg::media::Type::Audio)
+                            .then(|| AudioRole::read(&stream)),
                         last_dts: None,
                         packet_count: 0,
                         skipped_packets: 0,
@@ -197,6 +199,18 @@ impl SequenceInput<'_> {
                     self.output_dir,
                     &mut self.copies.warnings,
                     "codec configuration changes between chapters",
+                )?;
+            } else if self.chapter_index > 0
+                && track
+                    .audio
+                    .as_ref()
+                    .is_some_and(|role| *role != AudioRole::read(&stream))
+            {
+                disable(
+                    track,
+                    self.output_dir,
+                    &mut self.copies.warnings,
+                    "audio track language or disposition changes between chapters",
                 )?;
             }
             track.time_base = stream.time_base();
@@ -259,7 +273,9 @@ impl SequenceInput<'_> {
             .ok_or_else(|| Error::InvalidMedia("packet timestamp overflow".into()))?;
         // Original bytes/indexes always retain these boundary packets. Only the
         // convenience audio copy omits repeated priming or audio beyond video.
-        if track.audio && ((self.chapter_index > 0 && local < 0) || local >= track.duration) {
+        if track.audio.is_some()
+            && ((self.chapter_index > 0 && local < 0) || local >= track.duration)
+        {
             track.skipped_packets += 1;
             return Ok(false);
         }

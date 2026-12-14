@@ -124,6 +124,21 @@ impl PresentationTrack {
         u64::try_from(delta * 1_000_000_000 / i128::from(self.timescale)).ok()
     }
 
+    /// Compare an exact interval measured on the demuxer's native clock.
+    pub(crate) fn index_from_origin(
+        &self,
+        delta: i64,
+        base: ffmpeg_next::Rational,
+    ) -> Option<usize> {
+        let target = i128::from(delta) * i128::from(base.numerator()) * i128::from(self.timescale);
+        self.ticks
+            .binary_search_by(|&tick| {
+                let elapsed = i128::from(tick) - i128::from(self.ticks[0]);
+                (elapsed * i128::from(base.denominator())).cmp(&target)
+            })
+            .ok()
+    }
+
     pub(crate) fn has_cadence(&self, numerator: u32, denominator: u32) -> bool {
         self.ticks.len() > 1
             && self.ticks.windows(2).all(|pair| {
@@ -201,6 +216,8 @@ fn round_timing_ratio(numerator: i128, denominator: i128) -> i128 {
 #[derive(Clone, Debug, Eq)]
 pub struct InputSet {
     paths: Vec<PathBuf>,
+    // Count the first video track once per chapter, never once per lens.
+    pub(crate) primary_samples: Option<u64>,
     #[cfg(feature = "media")]
     sources: Vec<crate::stream::SourceIdentity>,
 }
@@ -216,6 +233,7 @@ impl InputSet {
     fn ordered(paths: Vec<PathBuf>) -> Self {
         Self {
             paths,
+            primary_samples: None,
             #[cfg(feature = "media")]
             sources: Vec::new(),
         }
@@ -340,7 +358,11 @@ impl InputSet {
                 self.sources
                     .push(crate::stream::SourceIdentity::read(&file, path)?);
             }
-            inspections.push(inspect_file(file, path)?);
+            let (inspection, count) = inspect_file(file, path)?;
+            if index == 0 {
+                self.primary_samples = count;
+            }
+            inspections.push(inspection);
         }
         if let [primary, secondary] = inspections.as_mut_slice() {
             primary.metadata.companion = Some(self.validate_pair(primary, secondary)?);
@@ -816,6 +838,29 @@ pub struct CropWindow {
     pub unknown_fields: Vec<UnknownMetadataField>,
 }
 
+impl CropWindow {
+    // INSOffsetCalculator::cropOffset (0x3cce1c) negates the recorded offsets.
+    // OffsetConvert::convertOffset (0x1e38f54..70) then subtracts those values
+    // from the centered margins in sensor pixels, before decoded-image scaling.
+    pub(crate) fn sensor_origin(&self) -> std::result::Result<[f64; 2], &'static str> {
+        let start = |source: u32, destination: u32, offset: i32| {
+            if destination == 0 || destination > source {
+                return Err("sensor crop dimensions are invalid");
+            }
+            let margin = f64::from(source - destination);
+            let origin = margin * 0.5 + f64::from(offset);
+            if !(0.0..=margin).contains(&origin) {
+                return Err("sensor crop lies outside the sensor");
+            }
+            Ok(origin)
+        };
+        Ok([
+            start(self.source_width, self.destination_width, self.x_offset)?,
+            start(self.source_height, self.destination_height, self.y_offset)?,
+        ])
+    }
+}
+
 /// An unrecognized protobuf value retained without interpreting its schema.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub enum UnknownMetadataValue {
@@ -1187,7 +1232,10 @@ impl InsvMetadata {
         self.unknown_fields
             .iter()
             .map(|field| field.number)
-            .find(|tag| matches!(tag, 68 | 186))
+            .find(|tag| {
+                matches!(tag, 68 | 186)
+                    || (*tag == 104 && self.offset_state == Some(OffsetState::Automatic))
+            })
             .or_else(|| self.companion.as_ref()?.malformed_optical_tag)
     }
 
@@ -1334,6 +1382,10 @@ impl<R: Read + Seek> InsvReader<R> {
 
     /// Parses the container, trailer index, metadata, and video-track headers.
     pub fn inspect(&mut self) -> Result<InsvInspection> {
+        self.inspect_with_count().map(|(inspection, _)| inspection)
+    }
+
+    fn inspect_with_count(&mut self) -> Result<(InsvInspection, Option<u64>)> {
         let (boxes, layout) = self.container_layout()?;
         if boxes.first().map(|item| item.kind) != Some(*b"ftyp") {
             return Err(Error::InvalidMedia(
@@ -1356,7 +1408,7 @@ impl<R: Read + Seek> InsvReader<R> {
             .filter(|rate| *rate > 0)
             .map(f64::from));
 
-        Ok(InsvInspection {
+        let inspection = InsvInspection {
             boxes,
             trailer,
             records,
@@ -1365,7 +1417,8 @@ impl<R: Read + Seek> InsvReader<R> {
             audio_track_count: movie.audio_track_count,
             duration: movie.duration,
             fps,
-        })
+        };
+        Ok((inspection, movie.primary_samples))
     }
 
     /// Returns the proprietary trailer descriptor.
@@ -2187,6 +2240,7 @@ impl<R: Read + Seek> InsvReader<R> {
         let mut audio_track_count = 0;
         let mut duration = None;
         let mut fps = None;
+        let mut primary_samples = None;
         for child in children.into_iter().filter(|item| item.kind == *b"trak") {
             let track = match self.read_track(&child)? {
                 Some(MovieTrack::Video(track)) => track,
@@ -2197,6 +2251,9 @@ impl<R: Read + Seek> InsvReader<R> {
                 None => continue,
             };
             let index = video_tracks.len();
+            if index == 0 {
+                primary_samples = track.samples;
+            }
             video_tracks.push(VideoTrackInfo {
                 index,
                 width: track.width,
@@ -2211,6 +2268,7 @@ impl<R: Read + Seek> InsvReader<R> {
         Ok(MovieInfo {
             video_tracks,
             audio_track_count,
+            primary_samples,
             duration,
             fps,
         })
@@ -2272,6 +2330,9 @@ impl<R: Read + Seek> InsvReader<R> {
             width,
             height,
             codec,
+            samples: sample_timing
+                .map(|(count, _)| count)
+                .filter(|&count| count > 0),
             duration,
             fps,
         })))
@@ -2453,12 +2514,12 @@ impl<R: Read + Seek> InsvReader<R> {
 
 fn inspect_path(path: &Path) -> Result<InsvInspection> {
     let file = File::open(path).map_err(|error| io_error(path, error))?;
-    inspect_file(file, path)
+    inspect_file(file, path).map(|(inspection, _)| inspection)
 }
 
-fn inspect_file(file: File, path: &Path) -> Result<InsvInspection> {
+fn inspect_file(file: File, path: &Path) -> Result<(InsvInspection, Option<u64>)> {
     InsvReader::new(file)?
-        .inspect()
+        .inspect_with_count()
         .map_err(|error| contextualize(path, error))
 }
 
@@ -2566,6 +2627,7 @@ impl BoxHeader {
 struct MovieInfo {
     video_tracks: Vec<VideoTrackInfo>,
     audio_track_count: usize,
+    primary_samples: Option<u64>,
     duration: Option<Duration>,
     fps: Option<f64>,
 }
@@ -2579,6 +2641,7 @@ struct TrackInfo {
     width: u32,
     height: u32,
     codec: String,
+    samples: Option<u64>,
     duration: Option<Duration>,
     fps: Option<f64>,
 }

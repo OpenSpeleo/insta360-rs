@@ -1,6 +1,6 @@
 //! Original audio packets in the same timestamp space as the stitched video.
 
-use crate::{Error, RecordingSequence, Result};
+use crate::{stream::AudioRole, Error, RecordingSequence, Result};
 use ffmpeg::util::mathematics::rescale::Rescale;
 use ffmpeg_next as ffmpeg;
 use std::time::Duration;
@@ -10,7 +10,7 @@ pub(super) struct AudioTrack {
     pub time_base: ffmpeg::Rational,
     pub parameters: ffmpeg::codec::Parameters,
     metadata: ffmpeg::Dictionary<'static>,
-    disposition: i32,
+    role: AudioRole,
 }
 
 pub(super) struct AudioChapter {
@@ -71,15 +71,16 @@ impl AudioLayout {
                             "audio stream has an invalid time base".into(),
                         ));
                     }
-                    // SAFETY: the input owns this live stream, and only the scalar
-                    // disposition value is retained; parameters and tags are cloned.
-                    let disposition = unsafe { (*stream.as_ptr()).disposition };
                     tracks.push(AudioTrack {
                         source_index: stream_offset + stream.index(),
                         time_base: stream.time_base(),
                         parameters,
-                        metadata: stream.metadata().to_owned(),
-                        disposition,
+                        metadata: if chapters.is_empty() {
+                            copy_tags(&stream)?
+                        } else {
+                            ffmpeg::Dictionary::new()
+                        },
+                        role: AudioRole::read(&stream),
                     });
                 }
                 stream_offset += input.nb_streams() as usize;
@@ -89,7 +90,7 @@ impl AudioLayout {
                     || tracks
                         .iter()
                         .zip(&first.tracks)
-                        .any(|(a, b)| !compatible(&a.parameters, &b.parameters))
+                        .any(|(a, b)| a.role != b.role || !compatible(&a.parameters, &b.parameters))
                 {
                     return Err(Error::MissingCapability("audio track configuration changes between recording chapters; disable original audio".into()));
                 }
@@ -140,11 +141,29 @@ impl AudioLayout {
             // parameters. Source-specific codec tags must not leak into MP4.
             unsafe {
                 (*(*stream.as_mut_ptr()).codecpar).codec_tag = 0;
-                (*stream.as_mut_ptr()).disposition = track.disposition;
+                (*stream.as_mut_ptr()).disposition = track.role.disposition;
             }
             indices.push(stream.index());
         }
         Ok(indices)
+    }
+}
+
+// Copy the first chapter's output tags without interpreting them as UTF-8.
+fn copy_tags(stream: &ffmpeg::Stream<'_>) -> Result<ffmpeg::Dictionary<'static>> {
+    let mut tags = std::ptr::null_mut();
+    // SAFETY: av_dict_copy duplicates the live stream's tags. The owned
+    // dictionary also frees any partial copy on error.
+    unsafe {
+        let status = ffmpeg::ffi::av_dict_copy(&mut tags, stream.metadata().as_ptr(), 0);
+        let tags = ffmpeg::Dictionary::own(tags);
+        if status < 0 {
+            return Err(Error::Media(format!(
+                "copying audio tags: {}",
+                ffmpeg::Error::from(status)
+            )));
+        }
+        Ok(tags)
     }
 }
 
@@ -271,7 +290,7 @@ mod tests {
                 time_base: (1, 48_000).into(),
                 parameters: ffmpeg::codec::Parameters::new(),
                 metadata: ffmpeg::Dictionary::new(),
-                disposition: 0,
+                role: AudioRole::default(),
             }],
             video_origin: (2_000, (1, 1_000).into()),
             first_frame: (2_000, (1, 1_000).into()),

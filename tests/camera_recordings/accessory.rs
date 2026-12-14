@@ -1,7 +1,7 @@
 //! Independent image classification cases using recorded pixels and factory offsets.
 use super::recording_corpus::for_each_recording;
 use insta360_rs::{
-    container::{LensAccessoryType, OffsetState},
+    container::{decode_metadata_record, LensAccessoryType, OffsetState},
     media::resolve_chapter_calibration,
     optics::OpticalEvidence,
     InputSet, LensAccessory, RecordingSequence, StitchConfig,
@@ -54,5 +54,28 @@ fn lfs_image_accessory_detection() {
         for lens in result.lenses {
             assert_eq!(lens.lens_type, case["target_lens"].as_u64().unwrap() as u32);
         }
+
+        // The same pixels are still decisive, but a corrupted declaration
+        // cannot authorize trying unrelated optical profiles.
+        let metadata = &mut chapter.inspection.metadata;
+        let malformed = if metadata.lens_accessory_type == Some(LensAccessoryType::DivingHousing) {
+            metadata.offset_state = None;
+            [0xa2, 4, 1, 10] // field 68 with the wrong wire type
+        } else {
+            [0xd2, 11, 1, 17] // field 186 with the wrong wire type
+        };
+        metadata
+            .unknown_fields
+            .extend(decode_metadata_record(&malformed).unwrap().unknown_fields);
+        let error = resolve_chapter_calibration(chapter, &config, &cancel).unwrap_err();
+        assert!(error.to_string().contains("invalid recorded"), "{error}");
+        let correction = StitchConfig {
+            housing: resolution.effective.housing,
+            environment: resolution.effective.environment,
+            lens_accessory: resolution.effective.lens_accessory,
+            ..config
+        };
+        let corrected = resolve_chapter_calibration(chapter, &correction, &cancel).unwrap();
+        assert_eq!(corrected.lenses[0].lens_type, resolution.target_lens_id);
     });
 }

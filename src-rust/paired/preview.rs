@@ -486,6 +486,39 @@ impl PairedPreviewReader {
             .transpose()
     }
 
+    /// Seeks to the first pair at or after the requested time, or the last
+    /// pair if the time falls after its presentation timestamp. An empty
+    /// recording, a decoder failure or a cancelled seek remains an error.
+    pub fn seek_pair_or_last(
+        &mut self,
+        time: Duration,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<FramePair> {
+        if let Some(pair) = self.seek_pair(time, cancel.clone())? {
+            return Ok(pair);
+        }
+        // The movie can extend beyond its last sample, especially with gaps.
+        // Expand the search only on clean EOF and transfer just the final pair.
+        let end = self
+            .chapters
+            .last()
+            .map_or(Duration::ZERO, |chapter| chapter.start + chapter.duration);
+        let mut distance = Duration::from_secs(1);
+        loop {
+            let start = time.min(end).saturating_sub(distance);
+            if let Some(mut last) = self.read_native_pair(Some(start), cancel.clone(), false)? {
+                while let Some(next) = self.read_native_pair(None, cancel.clone(), false)? {
+                    last = next;
+                }
+                return self.materialize_pair(last, &cancel);
+            }
+            if start.is_zero() {
+                return Err(invalid("the recording contains no paired frames"));
+            }
+            distance = distance.saturating_mul(2);
+        }
+    }
+
     /// Reposition at a previously displayed pair, leaving its immediate successor
     /// ready for playback. Rounded display time is only a seek hint.
     pub fn seek_exact_pair(

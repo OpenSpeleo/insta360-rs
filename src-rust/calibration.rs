@@ -716,12 +716,10 @@ fn normalize_sensor_crop(
     };
     let source = (crop.source_width, crop.source_height);
     let destination = (crop.destination_width, crop.destination_height);
-    if source.0 == 0 || source.1 == 0 || destination.0 == 0 || destination.1 == 0 {
-        return Err(Error::MissingCalibration(
-            "sensor crop dimensions must be nonzero".into(),
-        ));
-    }
-    if source == destination && crop.x_offset == 0 && crop.y_offset == 0 {
+    let [left, top] = crop
+        .sensor_origin()
+        .map_err(|reason| Error::MissingCalibration(reason.into()))?;
+    if source == destination {
         return Ok(false);
     }
     if !calibration.canvas_width.is_multiple_of(2) {
@@ -750,8 +748,6 @@ fn normalize_sensor_crop(
         .checked_mul(2)
         .ok_or_else(|| Error::MissingCalibration("sensor crop canvas width overflows".into()))?;
     let scale = f64::from(source.0) / f64::from(width);
-    let left = (f64::from(source.0) - f64::from(destination.0)) * 0.5 + f64::from(crop.x_offset);
-    let top = (f64::from(source.1) - f64::from(destination.1)) * 0.5 + f64::from(crop.y_offset);
     for (index, lens) in calibration.lenses.iter_mut().enumerate() {
         let local_cx = lens.cx - index as f64 * f64::from(width);
         lens.cx = (local_cx + 0.5) * scale - 0.5 - left + index as f64 * f64::from(destination.0);
@@ -838,10 +834,10 @@ fn recorded_optics(
     encoded: Option<OpticalProfile>,
 ) -> Option<Result<OpticalProfile>> {
     if let Some(tag) = metadata.malformed_optical_tag() {
-        let field = if tag == 68 {
-            "offset state"
-        } else {
-            "lens accessory"
+        let field = match tag {
+            68 => "offset state",
+            104 => "guard result",
+            _ => "lens accessory",
         };
         return Some(Err(Error::MissingCalibration(format!(
             "invalid recorded {field} declaration (tag {tag})"

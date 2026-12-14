@@ -22,6 +22,36 @@ const MAX_SIDE_DATA_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SIDE_DATA_ENTRIES: usize = 1024;
 pub(crate) const MAX_FRAME_PIXELS: u64 = 128 * 1024 * 1024;
 
+// A continuous output carries the first chapter's stream labels. Codec
+// compatibility alone cannot distinguish two AAC tracks with different roles.
+#[derive(Default, PartialEq, Eq)]
+pub(crate) struct AudioRole {
+    language: Option<Vec<u8>>,
+    pub(crate) disposition: i32,
+}
+
+impl AudioRole {
+    pub(crate) fn read(stream: &ffmpeg::Stream<'_>) -> Self {
+        // SAFETY: the live stream owns the dictionary and terminated strings.
+        // Preserve raw disposition bits and compare language without assuming
+        // FFmpeg metadata is UTF-8. Other tags can differ between chapters.
+        unsafe {
+            let entry = ffmpeg::ffi::av_dict_get(
+                stream.metadata().as_ptr(),
+                c"language".as_ptr(),
+                std::ptr::null(),
+                0,
+            );
+            let language = (!entry.is_null() && !(*entry).value.is_null())
+                .then(|| std::ffi::CStr::from_ptr((*entry).value).to_bytes().to_vec());
+            Self {
+                language,
+                disposition: (*stream.as_ptr()).disposition,
+            }
+        }
+    }
+}
+
 /// One stream tick expressed as a positive rational number of seconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StreamTimeBase {

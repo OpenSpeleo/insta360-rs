@@ -319,6 +319,10 @@ fn chapter_switches_and_reverse_track_order_keep_exact_camera_identity() {
             .unwrap();
         let actual = preview.frame_at(target, cancel()).unwrap();
         assert_eq!(actual.identity(), expected.identity());
+        assert_eq!(
+            actual.identity().recording_ordinal(&sequence).unwrap(),
+            Some(micros * 30 / 1_000_000)
+        );
         assert_eq!(actual.a.data(0), expected.a.data(0));
         assert_eq!(actual.b.data(0), expected.b.data(0));
     }
@@ -353,6 +357,10 @@ fn fractional_nonzero_origin_keeps_the_first_native_pair() {
         "preview must retain the first source frame"
     );
     assert_eq!(pair.timestamp_micros, 0);
+    assert_eq!(
+        pair.identity().recording_ordinal(&sequence).unwrap(),
+        Some(0)
+    );
     let time_base = stream.time_base();
     drop(input);
     let mut source = ffmpeg_next::format::input(&path).unwrap();
@@ -455,6 +463,34 @@ fn preview_advances_to_the_next_chapter_after_the_last_presented_frame() {
     assert!(preview
         .frame_at(Duration::from_millis(1990), cancel())
         .is_err());
+    let mut reference = PairedReader::open(&sequence, Duration::from_millis(1900)).unwrap();
+    let mut last = reference.next_pair(&cancel()).unwrap().unwrap();
+    while let Some(next) = reference.next_pair(&cancel()).unwrap() {
+        last = next;
+    }
+    for time in [
+        Duration::from_millis(1990),
+        sequence.duration,
+        Duration::MAX,
+    ] {
+        let before = preview.decode_stats().materialized_pairs;
+        let selected = preview.seek_pair_or_last(time, cancel()).unwrap();
+        assert_eq!(selected.identity(), last.identity());
+        assert_eq!(preview.decode_stats().materialized_pairs, before + 1);
+        assert!(preview.next_pair(cancel()).unwrap().is_none());
+        assert!(preview.seek_pair(time, cancel()).unwrap().is_none());
+    }
+    assert!(matches!(
+        preview.seek_pair_or_last(sequence.duration, Arc::new(AtomicBool::new(true))),
+        Err(insta360_rs::Error::Cancelled)
+    ));
+    assert_eq!(
+        preview
+            .seek_pair_or_last(Duration::from_millis(990), cancel())
+            .unwrap()
+            .chapter_index,
+        1
+    );
     assert_eq!(
         preview
             .frame_at(Duration::ZERO, cancel())

@@ -896,6 +896,16 @@ fn audio_copy_preserves_packet_payload_order_and_video_offset_across_chapters() 
 }
 
 fn with_audio_tracks(directory: &Path, index: u32, codecs: &[&str]) -> PathBuf {
+    with_audio_roles(directory, index, codecs, 0, 0)
+}
+
+fn with_audio_roles(
+    directory: &Path,
+    index: u32,
+    codecs: &[&str],
+    english: usize,
+    default: usize,
+) -> PathBuf {
     let video = source(directory, index, 2, false);
     let path = directory.join(format!("audio-tracks-{index}.insv"));
     let mut command = Command::new("ffmpeg");
@@ -912,6 +922,7 @@ fn with_audio_tracks(directory: &Path, index: u32, codecs: &[&str]) -> PathBuf {
         ]);
     }
     command.args(["-map", "0:v", "-c:v", "copy"]);
+    let label = format!("handler_name=chapter-{index}");
     for (index, codec) in codecs.iter().enumerate() {
         command.args([
             "-map",
@@ -919,13 +930,15 @@ fn with_audio_tracks(directory: &Path, index: u32, codecs: &[&str]) -> PathBuf {
             &format!("-c:a:{index}"),
             codec,
             &format!("-metadata:s:a:{index}"),
-            if index == 0 {
+            if index == english {
                 "language=eng"
             } else {
                 "language=fra"
             },
+            &format!("-metadata:s:a:{index}"),
+            &label,
             &format!("-disposition:a:{index}"),
-            if index == 0 { "default" } else { "0" },
+            if index == default { "default" } else { "0" },
         ]);
     }
     let output = command.args(["-f", "mp4"]).arg(&path).output().unwrap();
@@ -1108,6 +1121,93 @@ fn mixed_aac_alac_tracks_preserve_packets_tags_and_dispositions_after_nonframe_c
                 .collect::<Vec<_>>(),
         );
     }
+}
+
+#[test]
+fn audio_language_changes_cannot_relabel_tracks_between_chapters() {
+    check_audio_roles(1, 0);
+}
+
+#[test]
+fn audio_disposition_changes_cannot_relabel_tracks_between_chapters() {
+    check_audio_roles(0, 1);
+}
+
+fn check_audio_roles(english: usize, default: usize) {
+    let directory = tempfile::tempdir().unwrap();
+    let dir = directory.path();
+    let first = with_audio_tracks(dir, 0, &["aac"; 3]);
+    let second = with_audio_roles(dir, 1, &["aac"; 3], english, default);
+    let original = [audio_tracks(&first), audio_tracks(&second)];
+    assert!(original.iter().all(|tracks| tracks.len() == 3));
+    for (i, (a, b)) in original[0].iter().zip(&original[1]).enumerate() {
+        assert_eq!(a.codec, b.codec);
+        assert_eq!(a.language != b.language, english == 1 && i < 2);
+        assert_eq!(a.disposition != b.disposition, default == 1 && i < 2);
+    }
+    let sequence = RecordingSequence::new(vec![
+        InputSet::discover(first).unwrap(),
+        InputSet::discover(second).unwrap(),
+    ])
+    .unwrap();
+    let exporter = exporter(sequence.clone());
+    let copy = options(AudioPolicy::Copy);
+    let output = dir.join("copy.mp4");
+    let inspected = exporter.preflight_video(&copy);
+    let exported = exporter.export_video(&output, copy).wait();
+
+    let archive = dir.join("archive");
+    let report = insta360_rs::extract_sequence(
+        &sequence,
+        &archive,
+        &std::sync::atomic::AtomicBool::new(false),
+        |_| {},
+    )
+    .unwrap();
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&fs::read(report.manifest_path).unwrap()).unwrap();
+    for (chapter, tracks) in original.iter().enumerate() {
+        for (i, track) in tracks.iter().enumerate() {
+            let payload = &manifest["inputs"][chapter]["media"]["streams"][i + 2]["packet_payload"];
+            let bundle = fs::read(archive.join(payload["path"].as_str().unwrap())).unwrap();
+            let offset = payload["offset"].as_u64().unwrap() as usize;
+            let size = payload["size"].as_u64().unwrap() as usize;
+            let expected = track
+                .packets
+                .iter()
+                .flat_map(|(_, _, bytes)| bytes)
+                .copied()
+                .collect::<Vec<_>>();
+            assert_eq!(&bundle[offset..offset + size], expected);
+        }
+    }
+    let copies = manifest["continuous_streams"].as_array().unwrap();
+    assert_eq!(copies.len(), 5);
+    assert_eq!(
+        copies
+            .iter()
+            .map(|s| s["media_file"].is_string())
+            .collect::<Vec<_>>(),
+        [true, true, false, false, true],
+    );
+    assert!(!archive.join("audio_001.m4a").exists());
+    assert!(!archive.join("audio_002.m4a").exists());
+    assert!(archive.join("audio_003.m4a").is_file());
+    assert!(matches!(
+        inspected,
+        Err(insta360_rs::Error::MissingCapability(_))
+    ));
+    assert!(matches!(
+        exported,
+        Err(insta360_rs::Error::MissingCapability(_))
+    ));
+    assert!(!output.exists());
+    assert!(report
+        .warnings
+        .iter()
+        .any(|warning| warning.contains("audio track")));
+    assert_eq!(run(&exporter, &output, options(AudioPolicy::Drop)).0, 10);
+    assert!(audio_tracks(&output).is_empty());
 }
 
 #[test]

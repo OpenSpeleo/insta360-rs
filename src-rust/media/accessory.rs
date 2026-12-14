@@ -15,6 +15,9 @@ use std::{sync::atomic::AtomicBool, time::Duration};
 fn needs_image(metadata: &InsvMetadata) -> bool {
     metadata.companion.is_none()
         && !metadata.ambiguous_metadata
+        // Candidate evaluation uses explicit selections, which normally let a
+        // user correct bad metadata. Image analysis cannot grant that override.
+        && metadata.malformed_optical_tag().is_none()
         && !metadata.has_hdr_declaration()
         && ((metadata.offset_state == Some(OffsetState::Automatic)
             && matches!(
@@ -283,6 +286,24 @@ fn consensus(observations: &[Vec<Scores>]) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_analysis_requires_decodable_optical_declarations() {
+        let needs_pixels =
+            |wire: &[u8]| needs_image(&crate::container::decode_metadata_record(wire).unwrap());
+        // Automatic state, with no guard result or an explicitly unknown result.
+        assert!(needs_pixels(&[0xa0, 4, 6]));
+        assert!(needs_pixels(&[0xa0, 4, 6, 0xc0, 6, 0]));
+        assert!(needs_pixels(&[0xd0, 11, 21])); // housing without a state
+        for wire in [
+            &[0xa0, 4, 6, 0xd2, 11, 1, 17][..], // wrong-wire lens accessory
+            &[0xd0, 11, 21, 0xa2, 4, 1, 10],    // wrong-wire offset state
+            &[0xa0, 4, 6, 0xc2, 6, 1, 1],       // wrong-wire guard result
+        ] {
+            assert!(!needs_pixels(wire), "{wire:?}");
+        }
+    }
+
     #[test]
     fn low_contrast_or_tied_overlap_never_selects_optics() {
         let mut stats = Correlation::default();

@@ -309,28 +309,8 @@ impl CameraMotionProfile {
                 "sensor crop contains unsupported fields".into(),
             ));
         }
-        let validate_crop = |source: u32, destination: u32, offset: i32| -> Result<()> {
-            if source == 0 || destination == 0 || destination > source {
-                return Err(Error::InvalidMedia(
-                    "sensor crop dimensions are invalid".into(),
-                ));
-            }
-            // INSOffsetCalculator::cropOffset (0x3cce1c) negates the recorded
-            // offsets; OffsetConvert::convertOffset (0x1e38f54..70) computes
-            // (src-dst)/2 - supplied_offset before adjusting lens centers.
-            let source = f64::from(source);
-            let destination = f64::from(destination);
-            let start = (source - destination) * 0.5 + f64::from(offset);
-            let end = start + destination;
-            if start < 0.0 || end > source {
-                return Err(Error::InvalidMedia(
-                    "sensor crop lies outside the sensor".into(),
-                ));
-            }
-            Ok(())
-        };
-        validate_crop(crop.source_width, crop.destination_width, crop.x_offset)?;
-        validate_crop(crop.source_height, crop.destination_height, crop.y_offset)?;
+        crop.sensor_origin()
+            .map_err(|reason| Error::InvalidMedia(reason.into()))?;
         // INSSphericalPanoObject's constructor sets verticalSweep=YES at
         // 0x6dee8..f0. INSSphereModel selects normalized projected v for both
         // lenses (0x64b35c,0x64b5ac); applyGyroStabilization samples poses at

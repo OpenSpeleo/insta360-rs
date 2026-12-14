@@ -175,9 +175,12 @@ restarts the complete attempt on CPU; explicit GPU requests remain strict.
 `AudioPolicy::Copy` remuxes AAC or ALAC compressed packets into the same MP4
 writer. Payload bytes, track metadata and dispositions are copied; no audio
 decoder or encoder is opened. All chapters must agree on track count, codec,
-sample format/rate, channel layout, profile and codec configuration. Other audio
-formats return a capability error with the option to disable original audio. A
-recording without audio succeeds with a warning and a silent video.
+sample format/rate, channel layout, profile and codec configuration. Each track
+must keep its language and disposition so a switch between two otherwise
+compatible tracks cannot silently relabel the soundtrack. Other metadata can
+vary and the output uses the first chapter's tags. Other audio formats return a
+capability error with the option to disable original audio. A recording without
+audio succeeds with a warning and a silent video.
 
 Audio uses the same video origin and chapter offsets, preserving its relative
 timing instead of moving its first packet independently to zero. The MP4 movie

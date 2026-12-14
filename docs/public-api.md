@@ -158,6 +158,21 @@ decoder. Export may use the single-demux `paired::PairedReader`; interactive
 continuous playback can keep the same `PairedPreviewReader` used for seeking.
 See [recording sequences](recording-sequences.md).
 
+For a preview that holds the last image, use
+`PairedPreviewReader::seek_pair_or_last`. It follows the same native timestamp
+rule as `seek_pair` until a clean end of stream. It then seeks backward over the
+gap and drains to the final pair. Only the selected pair needs a host transfer.
+Cancellation and decoding errors propagate. A following `next_pair` returns the
+successor or end of stream.
+
+For manual still numbering, `FramePairIdentity::recording_ordinal` reads
+presentation order from the active primary file's sample tables. Inspection
+retains one primary sample count per chapter so earlier chapters stay closed.
+For a fractional leading edit the reader can compare native intervals from the
+demuxer's stream start. The result is zero-based. An unsupported mapping returns
+`None`. This bounded table lookup is intended for a selected still, outside the
+playback and batch rendering loops.
+
 With the media feature, sequence inspection records a fingerprint of each opened
 file's operating system identity, length and available modification time.
 `chapter.inputs.open_file(index)` checks that identity on the handle it returns.
