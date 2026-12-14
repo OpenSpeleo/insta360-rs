@@ -38,8 +38,9 @@ details are intentionally omitted.
 
 ### Fixes
 
-- Protect existing files when video or image exports fail or are retried.
-- Flag conflicting lens details before stitching a panorama.
+- Protect unrelated files during video, image and original stream exports.
+- Flag conflicting calibration and unreadable accessory details before
+  stitching.
 - Preserve colors in 8-bit stitched videos when applying effects.
 - Keep renamed 360° lens pairs together when both originals are selected.
   d98eacd
