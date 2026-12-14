@@ -40,15 +40,16 @@ details are intentionally omitted.
 
 - Protect unrelated files during exports and stop when reopening a recording
   that has been replaced.
-- Keep stabilization available when both lens files use matching exposure
-  timing.
+- Keep stabilization aligned with each lens on compatible split and packed
+  recordings.
 - Allow trimmed video exports to finish when damaged frames beyond the cut can
   be skipped.
-- Preserve trimmed audio when soundtrack lengths differ and flag changes to
-  audio track roles between recording parts.
+- Preserve starting delays on extracted audio and video tracks, retain trimmed
+  audio when soundtrack lengths differ and flag changes between recording parts.
 - Flag conflicting lens assignments and invalid sensor crops, and prevent
   automatic accessory detection from overriding damaged lens information.
-- Find the final preview frame and number saved images correctly across gaps.
+- Find the final preview frame across gaps or earlier missing frames and number
+  saved images correctly.
 - Preserve colors in 8-bit stitched videos when applying effects.
 - Keep renamed 360° lens pairs together when both originals are selected.
   d98eacd
