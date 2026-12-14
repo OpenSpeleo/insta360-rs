@@ -38,6 +38,7 @@ details are intentionally omitted.
 
 ### Fixes
 
+- Preserve colors in 8-bit stitched videos when applying effects.
 - Keep renamed 360° lens pairs together when both originals are selected.
   d98eacd
 - Improve lens guard stitching and keep stabilization aligned with the selected
