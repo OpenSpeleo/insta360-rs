@@ -38,7 +38,9 @@ details are intentionally omitted.
 
 ### Fixes
 
-- Protect unrelated files during video, image and original stream exports.
+- Protect unrelated files during exports and stop if an original recording is
+  replaced while extracting its streams.
+- Check both lens files for compatible stabilization settings.
 - Flag conflicting calibration and unreadable accessory details before
   stitching.
 - Preserve colors in 8-bit stitched videos when applying effects.
