@@ -44,8 +44,11 @@ details are intentionally omitted.
   timing.
 - Allow trimmed video exports to finish when damaged frames beyond the cut can
   be skipped.
-- Preserve trimmed audio when soundtrack lengths differ.
-- Flag conflicting lens assignments and unreadable calibration before rendering.
+- Preserve trimmed audio when soundtrack lengths differ and flag changes to
+  audio track roles between recording parts.
+- Flag conflicting lens assignments and invalid sensor crops, and prevent
+  automatic accessory detection from overriding damaged lens information.
+- Find the final preview frame and number saved images correctly across gaps.
 - Preserve colors in 8-bit stitched videos when applying effects.
 - Keep renamed 360° lens pairs together when both originals are selected.
   d98eacd
