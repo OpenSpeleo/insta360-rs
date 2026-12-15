@@ -8,6 +8,8 @@ details are intentionally omitted.
 
 ### Features
 
+- Use AI stitching, stabilization and rolling shutter correction on more
+  compatible 360° recordings.
 - Enhance panorama colors with ColorPlus and smooth flicker in video. d98eacd
 - Identify compatible lens guards and dive cases from the footage when recording
   details are inconclusive. d98eacd
