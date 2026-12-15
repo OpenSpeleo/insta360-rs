@@ -26,7 +26,7 @@ use crate::calibration::{
     LensProjectionModel, ParsedLens, ResolvedCalibration, ResolvedLensGeometry,
 };
 use crate::motion::{FrameMotion, Orientation, ReadoutPoseTable};
-use crate::profile::{lens_profile, RadialMaskRecipe};
+use crate::profile::{optical_lens_profile, RadialMaskRecipe};
 use crate::types::EquirectangularProjection;
 use crate::{Error, Result};
 
@@ -446,10 +446,9 @@ fn resolved_render_geometry(
 }
 
 fn mask_recipe(calibration: &ResolvedCalibration, lens_index: usize) -> Option<RadialMaskRecipe> {
-    let camera = calibration.camera_model.as_ref()?;
     let lens_type = calibration.lenses.get(lens_index)?.lens_type;
     let optics = calibration.optical_resolution.as_ref();
-    lens_profile(camera, lens_type)?.video_mask(
+    optical_lens_profile(calibration.camera_model.as_ref(), lens_type)?.video_mask(
         lens_index,
         optics.is_some_and(|o| o.cooling_shell),
         optics.is_some_and(|o| o.bullet_time),
@@ -803,8 +802,8 @@ fn smooth_color_means(
 /// The X4 plastic guard darkens the outer rim. Sampling the wide illumination
 /// band there introduces a dark arc in otherwise smooth overlap.
 pub(crate) fn uses_guard_seam_blend(calibration: &ResolvedCalibration) -> bool {
-    calibration.camera_model == Some(crate::CameraModel::X4)
-        && calibration.lenses.iter().all(|lens| lens.lens_type == 107)
+    calibration.lenses.iter().all(|lens| lens.lens_type == 107)
+        && optical_lens_profile(calibration.camera_model.as_ref(), 107).is_some()
 }
 
 fn blend_projected_samples(

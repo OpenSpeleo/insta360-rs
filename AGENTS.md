@@ -50,9 +50,11 @@ Keep these support boundaries explicit.
   responsibilities clear.
 - **Performance Conscious**: Preserve bounded reads, allocations, queues, and
   frame lifetimes when processing large recordings.
-- **Evidence Before Assumptions**: Derive calibration and motion behavior from
-  recording metadata and validated profiles. Reject unsupported cases
-  explicitly.
+- **Feature availability**: Use recording data and compatible physical
+  conventions. Keep qualification as test evidence. Never block a processor
+  solely for an unfamiliar camera, firmware, capture mode or missing fixture.
+  Preserve explicit requests, report shared assumptions and identify any actual
+  missing input or incompatible geometry in errors.
 - **Meaningful Tests**: Test behavior, failure paths, and public contracts with
   independent expectations and generated fixtures.
 - **Use real implementations in Rust and Python.** This rule applies across the

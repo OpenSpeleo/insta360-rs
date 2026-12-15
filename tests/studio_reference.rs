@@ -123,7 +123,7 @@ fn metadata(family: &str) -> InsvMetadata {
 }
 
 #[test]
-fn air_suppliers_keep_source_version_without_enabling_an_unverified_projector() {
+fn air_suppliers_keep_source_version_and_resolve_recorded_gyro_axes() {
     let mut metadata = metadata("X4 Air");
     let resolver = CalibrationResolver::default();
     let air = references()
@@ -144,7 +144,7 @@ fn air_suppliers_keep_source_version_without_enabling_an_unverified_projector() 
             metadata.offsets = vec![offset];
             for alias in ["Insta360 X4 Air", "X4AIR", "B2", "Insta360 B2"] {
                 metadata.camera_name = Some(alias.to_string());
-                assert!(CameraMotionProfile::from_metadata(&metadata).is_err());
+                CameraMotionProfile::from_metadata(&metadata).unwrap();
             }
         }
     }
@@ -174,7 +174,7 @@ fn studio_lens_matrix_covers_the_sdk_registry() {
 }
 
 #[test]
-fn raw_profiles_accept_only_studio_variants_with_a_qualified_mounting() {
+fn raw_profiles_apply_every_recorded_gyro_mapping_to_the_projector() {
     let refs = references();
     for config in refs.lens_configs {
         let mut metadata = metadata(&config.family);
@@ -211,11 +211,9 @@ fn raw_profiles_accept_only_studio_variants_with_a_qualified_mounting() {
                 let word = (6 << 16) | (version << 8);
                 metadata.offsets = vec![v6(lens, word)];
                 let profile = CameraMotionProfile::from_metadata(&metadata);
-                let qualified =
-                    matches!(config.family.as_str(), "X4" | "X5" | "X6") && gyro_type == Some(145);
                 assert_eq!(
                     profile.is_ok(),
-                    qualified,
+                    gyro_type.is_some(),
                     "{} lens {lens} version {version} returned {profile:?}",
                     config.family
                 );
@@ -230,7 +228,7 @@ fn raw_profiles_accept_only_studio_variants_with_a_qualified_mounting() {
                         )
                         .unwrap();
                         let sample = profile.normalize_sample(raw).unwrap();
-                        // The measured type 145 mounting is a half-turn around Y.
+                        // Use the same Y half-turn after each recorded axis mapping.
                         // Specific force has opposite polarity to gravity.
                         let [gx, gy, gz] = axes.aligned_gravity;
                         let [wx, wy, wz] = axes.aligned_rate;

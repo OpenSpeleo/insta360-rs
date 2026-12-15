@@ -1,4 +1,4 @@
-//! Additional Studio identities that lack qualified panoramic render profiles.
+//! Additional Studio identities independent of optical geometry.
 
 use super::{normalized_name_eq, studio_provenance, ProfileProvenance};
 use crate::container::{EvoStatusMode, InsvMetadata, UnknownMetadataValue};
@@ -96,17 +96,27 @@ pub fn camera_references() -> &'static [CameraReference] {
     REFERENCES
 }
 
-/// Look up a declared camera name without admitting it to the renderer.
-/// EVO requires explicit, consistent 360-degree evidence in tag 32.
-pub fn inspection_camera(metadata: &InsvMetadata) -> Option<&'static CameraReference> {
-    let name = metadata.camera_name.as_deref()?;
-    let reference = REFERENCES.iter().find(|camera| {
+fn reference_for_name(name: &str) -> Option<&'static CameraReference> {
+    REFERENCES.iter().find(|camera| {
         normalized_name_eq(name, camera.canonical_name)
             || camera
                 .aliases
                 .iter()
                 .any(|alias| normalized_name_eq(name, alias))
-    })?;
+    })
+}
+
+// The PC and Sphere selectors above collide with ONE R/RS IDs. Their
+// additional lens or housing discriminator is absent from those profiles.
+pub(crate) fn ambiguous_module(name: &str, lens: u32) -> bool {
+    matches!(lens, 33 | 59)
+        && reference_for_name(name).is_some_and(|reference| reference.lens_ids.contains(&lens))
+}
+
+/// Look up a declared camera name independently of its recording capabilities.
+/// EVO requires explicit, consistent 360-degree evidence in tag 32.
+pub fn inspection_camera(metadata: &InsvMetadata) -> Option<&'static CameraReference> {
+    let reference = reference_for_name(metadata.camera_name.as_deref()?)?;
     if reference.canonical_name == EVO {
         let mut modes = metadata
             .unknown_fields

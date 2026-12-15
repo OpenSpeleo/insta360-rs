@@ -17,6 +17,10 @@ pub(super) fn apply(
     };
     let source_id = calibration.lenses[0].lens_type;
     let target = match (&camera.camera, requested) {
+        // X3 and X4 use the same bare 71 curve and the same housing targets.
+        // The two bare masks differ, but neither is used after conversion.
+        (CameraModel::X3, OpticalProfile::InvisibleDiveCaseUnderwater) if source_id == 71 => 86,
+        (CameraModel::X3, OpticalProfile::InvisibleDiveCaseAir) if source_id == 71 => 87,
         (CameraModel::X4, OpticalProfile::InvisibleDiveCaseUnderwater) => 86,
         (CameraModel::X4, OpticalProfile::InvisibleDiveCaseAir) => 87,
         (CameraModel::X4, OpticalProfile::ProtectorS) if source_id == 71 => 106,
@@ -129,7 +133,7 @@ pub(super) fn apply(
             )?
         };
         let (mut target_xi, focal, radial) = target_model;
-        if camera.camera == CameraModel::X4 {
+        if matches!(target, 86 | 87 | 106..=108) {
             target_xi = xi;
         }
         // The X4 guard branch uses a separate divisor at 0x2ffc710..71c

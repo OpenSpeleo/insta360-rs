@@ -69,11 +69,11 @@ the model/session inference-backend methods for that separate capability.
 `Fixed` is the default; it retains calibrated projection, housing exclusion and
 the fixed seam. The other modes request adaptive alignment within the overlap,
 independently of `ProcessingBackend`, optical accessories, motion and underwater
-color. `SeamMode::unavailable_reason()` provides a cheap build/qualification
-reason without loading a model or initializing a device. Source and runtime
-validation still occurs during preparation; an explicit unavailable algorithm
-does not silently fall back to Fixed. These names do not promise identical
-Insta360 Studio results.
+color. `SeamMode::unavailable_reason()` provides a cheap build reason without
+loading a model or initializing a device. Source and runtime validation still
+occurs during preparation; an explicit unavailable algorithm does not silently
+fall back to Fixed. These names do not promise identical Insta360 Studio
+results.
 
 CLI exports use `--stitching-optimization off|dynamic|optical-flow|ai` (default
 `off`). Python exposes `SeamMode.FIXED`, `DYNAMIC`, `OPTICAL_FLOW`, and `AI`
@@ -84,12 +84,12 @@ inspection; export validates its execution prerequisites.
 `StitchConfig::stabilization` accepts `Off`, `FlowState` (level with the
 recorded heading), and `DirectionLock` (the default, with a fixed heading).
 `StudioFlowState` and `StudioDirectionLock` preserve distinct requests in
-serialized configuration. Both lack a qualified filter and projection pipeline.
-Call `Stabilization::unavailable_reason()` before offering a mode, then check
-recording support. An unavailable mode returns `Error::MissingCapability` before
-an exporter, preview renderer or relative stabilizer can be constructed. CLI
-exports use `--stabilization` with `off`, `flow-state`, `direction-lock`,
-`studio-flow-state` or `studio-direction-lock`.
+serialized configuration. Both lack a complete smoothing and projection
+pipeline. Call `Stabilization::unavailable_reason()` before offering a mode,
+then check recording support. An unavailable mode returns
+`Error::MissingCapability` before an exporter, preview renderer or relative
+stabilizer can be constructed. CLI exports use `--stabilization` with `off`,
+`flow-state`, `direction-lock`, `studio-flow-state` or `studio-direction-lock`.
 
 The Rust `motion::studio` module exposes independently verified numerical
 stages. `StudioGyro::from_metadata` selects the current source convention and
@@ -423,14 +423,12 @@ policy after camera/lens/target compatibility selection. It validates byte
 length and SHA-256 before returning a `VerifiedAsset`. OpenCV SVM XML can be
 parsed and its linear decision function evaluated for an already-preprocessed
 feature vector; image preprocessing and classifier availability remain outside
-the contract until qualified.
+this API.
 
-Asset qualification is explicit and default-deny; empty compatibility dimensions
-become wildcards only when an application marks the complete algorithm
-`Qualified`. `AssetGroupDescriptor` records every constituent of a multi-file
-model, and `load_verified_group_for` returns only a complete verified group.
-Imported vendor data remains `Unqualified` until the application completes its
-camera/lens/target qualification.
+`AssetCompatibility::qualification` records test history. Empty compatibility
+dimensions are wildcards. Declared camera, lens and target restrictions apply
+independently of test coverage. `load_verified_group_for` returns only a
+complete verified group.
 
 `MediaCapabilities` reports whether GPU support was compiled, discovered adapter
 descriptions, an unavailable reason, and HEVC encoder names. Adapter discovery

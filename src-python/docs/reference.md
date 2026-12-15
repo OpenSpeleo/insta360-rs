@@ -104,11 +104,11 @@ configuration snapshot, so later assignments do not change an active job.
 `seam_mode` selects alignment independently of the CPU/GPU backend and
 underwater restoration. Fixed retains calibrated geometry and housing masks.
 Dynamic, Optical Flow and AI may change local geometry in the overlap. Each
-`SeamMode` member provides `unavailable_reason()`, returning a
-build/qualification reason or `None` without loading a model or device.
-Source/runtime checks still occur at export. A typed unavailable choice remains
-inspectable; attempting to render it fails without switching to another
-algorithm. These modes do not promise identical Insta360 Studio output.
+`SeamMode` member provides `unavailable_reason()`, returning a build limitation
+or `None` without loading a model or device. Source/runtime checks still occur
+at export. A typed unavailable choice remains inspectable; attempting to render
+it fails without switching to another algorithm. These modes do not promise
+identical Insta360 Studio output.
 
 `StitchConfig.underwater_photogrammetry(*, housing=None, mounting_accessory=None, underwater_color=None, rolling_shutter=None, backend=None, seam_mode=None, color_conversion=None, color_plus=False, deflicker=False, width=None, height=None)`
 uses direction lock, `Environment.UNDERWATER`, automatic housing detection and
@@ -132,7 +132,7 @@ Each `Stabilization` member provides `unavailable_reason()`. A return value of
 `None` means the algorithm is available for source-specific validation.
 `STUDIO_FLOW_STATE` and `STUDIO_DIRECTION_LOCK` are distinct requests retained
 in configuration. They currently raise `MissingCapabilityError` before export
-because the Studio filters and projection are unqualified.
+because the Studio smoothing and projection stages lack an integrated renderer.
 
 `RollingShutterCorrection.AUTO` uses a supported recorded readout profile when
 available and reports omissions as job warnings. `OFF` keeps only global

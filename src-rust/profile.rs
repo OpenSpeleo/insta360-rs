@@ -7,7 +7,8 @@
 mod curves;
 mod housings;
 mod inspection;
-pub(crate) mod recordings;
+pub(crate) use inspection::ambiguous_module;
+mod recordings;
 pub use curves::{physical_curve, physical_curves, PhysicalCurve};
 pub use housings::{housing_references, HousingReference};
 pub use inspection::{camera_references, inspection_camera, CameraReference};
@@ -1327,6 +1328,22 @@ static CAMERA_PROFILES: [CameraProfile; 10] = [
     },
 ];
 
+impl crate::container::InsvMetadata {
+    /// Product identity is independent of calibration and lens compatibility.
+    pub(crate) fn camera_identity(&self) -> CameraModel {
+        self.camera_profile().map_or_else(
+            || {
+                CameraModel::Unknown(
+                    self.camera_name
+                        .clone()
+                        .unwrap_or_else(|| "unspecified".into()),
+                )
+            },
+            |profile| profile.camera.clone(),
+        )
+    }
+}
+
 /// Returns the complete immutable camera registry.
 pub fn camera_profiles() -> &'static [CameraProfile] {
     &CAMERA_PROFILES
@@ -1359,6 +1376,31 @@ pub fn camera_profile_for_name(name: &str) -> Option<&'static CameraProfile> {
 /// Looks up one lens identifier in a known camera family.
 pub fn lens_profile(camera: &CameraModel, lens_id: u32) -> Option<&'static LensProfile> {
     camera_profile(camera)?.lens(lens_id)
+}
+
+/// Resolves optical geometry independently of product recognition. An unknown
+/// or absent name can use a lens ID only if its optical setup, FOV, blend and
+/// masks agree across all registered interpretations. This lookup never
+/// establishes the camera's IMU, color profile or recording format.
+pub fn optical_lens_profile(
+    camera: Option<&CameraModel>,
+    lens_id: u32,
+) -> Option<&'static LensProfile> {
+    if let Some(profile) = camera.and_then(camera_profile) {
+        return profile.lens(lens_id);
+    }
+    if matches!(camera, Some(CameraModel::Unknown(name)) if ambiguous_module(name, lens_id)) {
+        return None;
+    }
+    let mut matches = lens_profiles_for_id(lens_id).map(|(_, lens)| lens);
+    let first = matches.next()?;
+    matches
+        .all(|candidate| {
+            candidate.optical_profile == first.optical_profile
+                && candidate.fallback == first.fallback
+                && candidate.mask_recipe == first.mask_recipe
+        })
+        .then_some(first)
 }
 
 /// Returns every camera-specific interpretation of a lens identifier.

@@ -135,7 +135,7 @@ impl ExposureClockDecoder {
 pub fn decode_exposure_record(data: &[u8], metadata: &InsvMetadata) -> Result<Vec<ExposureSample>> {
     if !metadata.supports_realtime_clock() {
         return Err(Error::MissingCapability(
-            "exposure/video alignment requires a qualified camera-time mapper".into(),
+            "exposure/video alignment requires a real-time recording clock".into(),
         ));
     }
     if !data.len().is_multiple_of(EXPOSURE_SAMPLE_SIZE) {

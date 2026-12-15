@@ -266,7 +266,7 @@ pub struct MotionSample {
 pub fn decode_motion_record(data: &[u8], metadata: &InsvMetadata) -> Result<Vec<MotionSample>> {
     if !metadata.supports_realtime_clock() {
         return Err(Error::MissingCapability(
-            "gyro/video alignment requires a qualified camera-time mapper".into(),
+            "gyro/video alignment requires a real-time camera clock".into(),
         ));
     }
     match metadata.video_pts_map_type {

@@ -2,7 +2,7 @@
 use crate::{
     calibration::{parse_offset, CalibrationCandidate, OffsetSource},
     container::{EmbeddedOffset, InsvMetadata},
-    profile::lens_profile,
+    profile::{lens_profile, lens_profiles_for_id},
     CameraModel, Error, Result,
 };
 
@@ -22,15 +22,12 @@ impl StudioGyro {
     /// current V1 field before current V6. An invalid primary can enter an
     /// AF-dependent path which this implementation cannot reproduce.
     pub fn from_metadata(metadata: &InsvMetadata) -> Result<Self> {
-        let camera = &metadata
-            .camera_profile()
-            .ok_or_else(|| {
-                Error::MissingCapability("unknown camera for source lens selection".into())
-            })?
-            .camera;
+        if metadata.malformed_camera_name() {
+            return Err(Error::InvalidMedia("malformed camera name (tag 2)".into()));
+        }
         let primary = Self::primary_offset(metadata)?
             .ok_or_else(|| Error::MissingCapability("missing current source offset".into()))?;
-        Self::from_offset(camera, primary)
+        Self::from_offset(&metadata.camera_identity(), primary)
     }
 
     // The native renderer also checks the alternative offsets against its
@@ -48,7 +45,9 @@ impl StudioGyro {
                 "gyro selection needs unambiguous dual-lens source metadata".into(),
             ));
         }
-        for version in [1, 6] {
+        // Preserve primary order for V1/V6. Older V3/V2 records also
+        // carry the lens identifier and packed version byte.
+        for version in [1, 6, 3, 2] {
             if metadata
                 .malformed_offsets()
                 .any(|key| key == (version, false))
@@ -87,7 +86,16 @@ impl StudioGyro {
         if calibration.lenses[1].lens_type != lens {
             return Err(Error::MissingCapability("mixed source lens pair".into()));
         }
-        Self::from_lens(camera, lens, (calibration.offset_flags >> 8) as u8)
+        let version = (calibration.offset_flags >> 8) as u8;
+        Self::from_lens(camera, lens, version)
+    }
+
+    fn panoramic_axes(version: u8) -> Option<Self> {
+        match version {
+            0 => Some(Self(147)),
+            1 | 4 => Some(Self(145)),
+            _ => None,
+        }
     }
 
     /// Resolve an already identified source lens and the version byte in bits
@@ -95,17 +103,35 @@ impl StudioGyro {
     pub fn from_lens(camera: &CameraModel, lens_id: u32, version: u8) -> Result<Self> {
         let unavailable = || {
             Error::MissingCapability(format!(
-                "no verified gyro type for {camera:?} lens {lens_id} version {version}"
+                "no gyro axis mapping for {camera:?} lens {lens_id} version {version}"
             ))
         };
+        if matches!(camera, CameraModel::Unknown(_)) {
+            // Retain the declared identity. A shared lens can still establish
+            // the transform when all of its registered mappings agree.
+            let mut mappings = lens_profiles_for_id(lens_id)
+                .map(|(profile, _)| Self::from_lens(&profile.camera, lens_id, version));
+            if let Some(first) = mappings.next() {
+                let first = first?;
+                for mapping in mappings {
+                    if mapping? != first {
+                        return Err(Error::MissingCapability(
+                            "source lens has conflicting gyro axis mappings".into(),
+                        ));
+                    }
+                }
+                return Ok(first);
+            }
+            return Self::panoramic_axes(version).ok_or_else(unavailable);
+        }
         lens_profile(camera, lens_id).ok_or_else(unavailable)?;
         let id = match camera {
-            CameraModel::One => 0,
             CameraModel::OneRS if lens_id == 62 => 36,
-            CameraModel::OneR | CameraModel::OneRS => 17,
-            CameraModel::X1 => 16,
+            CameraModel::One | CameraModel::OneR | CameraModel::OneRS | CameraModel::X1 => {
+                return Ok(Self::standalone(camera))
+            }
             CameraModel::X2 => match version {
-                0 => 28,
+                0 => return Ok(Self::standalone(camera)),
                 1 | 12 => 26,
                 _ => return Err(unavailable()),
             },
@@ -116,11 +142,7 @@ impl StudioGyro {
             | CameraModel::X4
             | CameraModel::X4Air
             | CameraModel::X5
-            | CameraModel::X6 => match version {
-                0 => 147,
-                1 | 4 => 145,
-                _ => return Err(unavailable()),
-            },
+            | CameraModel::X6 => return Self::panoramic_axes(version).ok_or_else(unavailable),
             CameraModel::Unknown(_) => return Err(unavailable()),
         };
         Ok(Self(id))
@@ -131,7 +153,19 @@ impl StudioGyro {
         self.0
     }
 
-    pub(in crate::motion) const QUALIFIED: Self = Self(145);
+    // A bare normalization request has no lens variant. A file-backed
+    // request always resolves the source lens and its version instead.
+    pub(in crate::motion) fn standalone(camera: &CameraModel) -> Self {
+        match camera {
+            CameraModel::One => Self(0),
+            CameraModel::OneR | CameraModel::OneRS => Self(17),
+            CameraModel::X1 => Self(16),
+            CameraModel::X2 => Self(28),
+            _ => Self::DEFAULT_RAW,
+        }
+    }
+
+    pub(in crate::motion) const DEFAULT_RAW: Self = Self(145);
 
     pub(in crate::motion) fn rotate(self, [x, y, z]: [f64; 3]) -> [f64; 3] {
         match self.0 {

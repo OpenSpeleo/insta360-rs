@@ -156,8 +156,11 @@ mod tests {
     fn exact_ordinals_survive_nonzero_origin_and_rounding() {
         let pts = PresentationTrack::from_ticks(vec![2, 1003], 30_000);
         assert_eq!(pts.micros, [67, 33433]);
-        assert!(pts.has_cadence(30_000, 1001));
-        assert!(!PresentationTrack::from_ticks(vec![0, 33366], 1_000_000).has_cadence(30_000, 1001));
+        assert_eq!(pts.relative_nanos(1), Some(33_366_666));
+        assert_ne!(
+            PresentationTrack::from_ticks(vec![0, 33366], 1_000_000).relative_nanos(1),
+            pts.relative_nanos(1)
+        );
         assert!(!pts.same_samples(&PresentationTrack::from_ticks(vec![3, 1004], 30_000)));
         assert_eq!(
             MotionSelection::Ordinals { first: 1, last: 1 }

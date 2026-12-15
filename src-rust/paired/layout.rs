@@ -113,10 +113,6 @@ impl DecodedLayout {
     fn packed(chapter: &RecordingChapter) -> Result<Self> {
         let metadata = &chapter.inspection.metadata;
         let track = &chapter.inspection.video_tracks[0];
-        let normal_video_name = chapter.inputs.paths()[0]
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("VID_"));
         if metadata.file_category != Some(FileCategory::DoubleFisheyePanorama)
             || metadata.stream_type != Some(StreamType::SingleStreamFile)
             || metadata.file_rotation != Some(FileRotation::Degrees0)
@@ -124,7 +120,6 @@ impl DecodedLayout {
                 metadata.pano_record_type,
                 Some(PanoRecordType::SplitFile | PanoRecordType::MultiTrack)
             )
-            || !normal_video_name
             || track.width == 0
             || track.height == 0
             || !track.width.is_multiple_of(4)
@@ -132,13 +127,11 @@ impl DecodedLayout {
             || track.height.checked_mul(2) != Some(track.width)
         {
             return Err(missing(
-                "packed decoding requires an unrotated VID_ single-stream full dual-fisheye recording with an even 2:1 canvas",
+                "packed decoding requires an unrotated single-stream full dual-fisheye recording with an even 2:1 canvas",
             ));
         }
-        // Native RenderFactory::AutoJudgeImageLayout maps VID_ with one track to
-        // HorizontalMerged. Its UV transform preserves calibration coordinates,
-        // unlike the separate-lens x*2 transform. Prove A-left/B-right ownership;
-        // neither dimensions nor filenames alone are sufficient.
+        // A rename cannot change the source windows. Require both the
+        // recorded layout above and A-left/B-right calibration coordinates.
         let offset = metadata
             .offsets
             .iter()

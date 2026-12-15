@@ -30,7 +30,7 @@ Keep the normal path small:
   panorama rendering; encoder selection runs once when opening the writer, not
   per frame. Failure after encoding begins does not yet restart the complete
   export.
-- **Color conversion** defaults to `Auto`, which applies the matching X5 or X6
+- **Color conversion** defaults to `Auto`, which applies the matching camera
   Rec.709 LUT when recording metadata identifies I-Log. `Preserve` keeps the
   recorded encoding. `ILogToRec709` handles older unmarked I-Log files from
   those cameras. A conversion request for X4 fails because it has no matching
@@ -59,9 +59,9 @@ Keep the normal path small:
 and `Ai`. Fixed uses calibrated optical validity, the fixed high-frequency seam,
 and low-frequency color compensation. Adaptive modes adjust local overlap
 alignment independently of housing, processor selection and underwater color.
-`SeamMode::unavailable_reason()` reports build/qualification restrictions before
-model or device initialization; renderer preparation validates actual inputs and
-runtime prerequisites. Unsupported explicit choices fail without substituting a
+`SeamMode::unavailable_reason()` reports build requirements before model or
+device initialization; renderer preparation validates actual inputs and runtime
+prerequisites. Unsupported explicit choices fail without substituting a
 different algorithm. Algorithm names do not establish Studio pixel parity or
 photogrammetry suitability. Keep Fixed for geometry-sensitive reconstruction.
 

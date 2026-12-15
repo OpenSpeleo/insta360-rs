@@ -20,8 +20,7 @@ use serde::Serialize;
 
 use crate::calibration::{parse_offset, CalibrationCandidate, OffsetSource};
 use crate::error::io_error;
-use crate::profile::camera_profile_for_name;
-use crate::{CameraModel, Error, MediaInfo, Result, TrailerInfo, VideoTrackInfo};
+use crate::{Error, MediaInfo, Result, TrailerInfo, VideoTrackInfo};
 
 const INSTA360_MAGIC: &[u8; 32] = b"8db42d694ccc418790edff439fe026bf";
 const TRAILER_HEADER_SIZE: u64 = 72;
@@ -137,14 +136,6 @@ impl PresentationTrack {
                 (elapsed * i128::from(base.denominator())).cmp(&target)
             })
             .ok()
-    }
-
-    pub(crate) fn has_cadence(&self, numerator: u32, denominator: u32) -> bool {
-        self.ticks.len() > 1
-            && self.ticks.windows(2).all(|pair| {
-                (i128::from(pair[1]) - i128::from(pair[0])) * i128::from(numerator)
-                    == i128::from(self.timescale) * i128::from(denominator)
-            })
     }
 
     pub(crate) fn same_samples(&self, other: &Self) -> bool {
@@ -2607,12 +2598,7 @@ pub fn probe(inputs: &InputSet) -> Result<MediaInfo> {
     }
 
     let camera_name = primary.metadata.camera_name.clone();
-    let camera = match camera_name.as_deref() {
-        Some(name) => camera_profile_for_name(name)
-            .map(|profile| profile.camera.clone())
-            .unwrap_or_else(|| CameraModel::Unknown(name.to_owned())),
-        None => CameraModel::Unknown("unspecified".into()),
-    };
+    let camera = primary.metadata.camera_identity();
     let mut offset_versions = primary
         .metadata
         .offsets

@@ -18,9 +18,7 @@ use crate::container::{
 };
 use crate::motion::Orientation;
 use crate::optics::{merge_selection, OpticalEvidence, OpticalProfile, OpticalResolution};
-use crate::profile::{
-    camera_profile_for_name, camera_profiles, lens_profiles_for_id, CameraProfile, LensProfile,
-};
+use crate::profile::{camera_profiles, lens_profiles_for_id, optical_lens_profile, CameraProfile};
 use crate::types::{CalibrationPolicy, CameraModel, OpticalSelection, ProjectionGeneration};
 use crate::{Error, Result};
 
@@ -281,7 +279,7 @@ impl ResolvedLensGeometry {
 /// A selected and parsed two-lens factory calibration.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ResolvedCalibration {
-    /// Canonical camera family when metadata identified one.
+    /// Declared camera identity, or a unique optical family if the name was absent.
     #[serde(default)]
     pub camera_model: Option<CameraModel>,
     #[serde(default)]
@@ -431,10 +429,7 @@ impl CalibrationResolver {
                 .then_some(calibration.lenses[0].lens_type)
         });
         let encoded = parsed.and_then(|calibration| {
-            // Never identify an unregistered camera from a shared
-            // lens ID, e.g. Sphere guard 59 also occurs on ONE R/RS.
-            let camera =
-                declared_camera_profile(metadata)?.or_else(|| infer_camera_profile(&calibration));
+            let camera = optical_family(metadata, &calibration)?;
             encoded_lens_id
                 .and_then(|id| resolved_optical_profile(camera, id))
                 .filter(|selection| *selection != OpticalProfile::UnspecifiedAccessory)
@@ -502,10 +497,8 @@ impl CalibrationResolver {
                 "simultaneous lens files declare conflicting calibration offsets".into(),
             ));
         }
-        let declared_camera = declared_camera_profile(metadata)?;
-
         let mut calibration = self.resolve_unprofiled(metadata, source)?;
-        let camera = declared_camera.or_else(|| infer_camera_profile(&calibration));
+        let camera = optical_family(metadata, &calibration)?;
         validate_camera_generation(camera, calibration.offset_version)?;
         let crop_applied = normalize_sensor_crop(&mut calibration, metadata.crop_window.as_ref())?;
         let (resolved_setup, mut optical_resolution) =
@@ -531,7 +524,17 @@ impl CalibrationResolver {
                     .as_ref()
                     .is_some_and(|group| group.capture_type == 1);
         calibration.optical_resolution = Some(optical_resolution);
-        calibration.camera_model = camera.map(|profile| profile.camera.clone());
+        // The optical family supplies geometry only. A matching lens never
+        // renames the camera reported by the recording.
+        calibration.camera_model = if metadata
+            .camera_name
+            .as_deref()
+            .is_some_and(|name| !name.is_empty())
+        {
+            Some(metadata.camera_identity())
+        } else {
+            camera.map(|profile| profile.camera.clone())
+        };
         populate_render_geometry(&mut calibration, camera, metadata.blend_angle)?;
         // A simultaneous file cannot silently replace the primary's seam or
         // contradict the resolved lens defaults. Zero means unspecified.
@@ -1329,19 +1332,29 @@ fn apply_dual_lens_back_rotation(lens: &mut ParsedLens) -> Result<()> {
     Ok(())
 }
 
-fn declared_camera_profile(metadata: &InsvMetadata) -> Result<Option<&'static CameraProfile>> {
+fn optical_family(
+    metadata: &InsvMetadata,
+    calibration: &ResolvedCalibration,
+) -> Result<Option<&'static CameraProfile>> {
     if metadata.malformed_camera_name() {
         return Err(Error::UnsupportedCamera(
             "malformed camera name (tag 2)".into(),
         ));
     }
-    metadata
+    if let Some(profile) = metadata.camera_profile() {
+        return Ok(Some(profile));
+    }
+    let lens = calibration.lenses[0].lens_type;
+    if metadata
         .camera_name
         .as_deref()
-        .map(|name| {
-            camera_profile_for_name(name).ok_or_else(|| Error::UnsupportedCamera(name.to_owned()))
-        })
-        .transpose()
+        .is_some_and(|name| crate::profile::ambiguous_module(name, lens))
+    {
+        return Err(Error::MissingCalibration(format!(
+            "lens {lens} does not distinguish the recorded optics from the ONE R/RS module"
+        )));
+    }
+    Ok(infer_camera_profile(calibration))
 }
 
 fn infer_camera_profile(calibration: &ResolvedCalibration) -> Option<&'static CameraProfile> {
@@ -1374,21 +1387,6 @@ fn validate_camera_generation(camera: Option<&CameraProfile>, offset_version: u8
     Ok(())
 }
 
-fn consensus_lens_profile(lens_type: u32) -> Option<&'static LensProfile> {
-    let mut matches = lens_profiles_for_id(lens_type).map(|(_, lens)| lens);
-    let first = matches.next()?;
-    matches
-        .all(|candidate| {
-            candidate.optical_profile == first.optical_profile
-                && candidate.fallback == first.fallback
-                // A shared housing ID cannot select a camera family. The
-                // renderer needs that family to dispatch a source mask.
-                && candidate.mask_recipe.is_none()
-                && first.mask_recipe.is_none()
-        })
-        .then_some(first)
-}
-
 // Accessory inspection needs agreement on the optical selection only. Shared
 // lens IDs may still require a known camera before resolving FOV or mask data.
 fn resolved_optical_profile(
@@ -1401,20 +1399,6 @@ fn resolved_optical_profile(
     let mut matches = lens_profiles_for_id(lens_type).map(|(_, lens)| lens.optical_profile);
     let first = matches.next()?;
     matches.all(|candidate| candidate == first).then_some(first)
-}
-
-fn resolved_lens_profile(
-    camera: Option<&CameraProfile>,
-    lens_type: u32,
-) -> Option<&'static LensProfile> {
-    camera
-        .and_then(|profile| profile.lens(lens_type))
-        .or_else(|| {
-            camera
-                .is_none()
-                .then(|| consensus_lens_profile(lens_type))
-                .flatten()
-        })
 }
 
 fn apply_registered_setup(
@@ -1430,15 +1414,27 @@ fn apply_registered_setup(
             first.lens_type, second.lens_type
         )));
     }
-    let profile = resolved_lens_profile(camera, first.lens_type).ok_or_else(|| {
-        let camera_name = camera
-            .map(|profile| profile.canonical_name)
-            .unwrap_or("the unresolved camera");
-        Error::MissingCalibration(format!(
-            "{camera_name} lens type {} has no evidence-backed optical-setup mapping",
-            first.lens_type
-        ))
-    })?;
+    // An explicit housing replaces the ambiguous bare 71 mask. Both optical
+    // families have the same source curve and target geometry for this route.
+    // Borrow that conversion locally without assigning a camera identity.
+    let camera = match (camera, first_type, requested) {
+        (
+            None,
+            71,
+            OpticalProfile::InvisibleDiveCaseAir | OpticalProfile::InvisibleDiveCaseUnderwater,
+        ) => crate::profile::camera_profile(&CameraModel::X3),
+        _ => camera,
+    };
+    let profile = optical_lens_profile(camera.map(|profile| &profile.camera), first.lens_type)
+        .ok_or_else(|| {
+            let camera_name = camera
+                .map(|profile| profile.canonical_name)
+                .unwrap_or("the unresolved camera");
+            Error::MissingCalibration(format!(
+                "{camera_name} lens type {} has no evidence-backed optical-setup mapping",
+                first.lens_type
+            ))
+        })?;
 
     if profile.fallback.full_fov_degrees < 180.0 {
         return Err(Error::MissingCalibration(format!(
@@ -1483,7 +1479,8 @@ fn populate_render_geometry(
             calibration.lens_geometry[index] = None;
             continue;
         }
-        let profile = resolved_lens_profile(camera, lens.lens_type).ok_or_else(|| {
+        let profile = optical_lens_profile(camera.map(|profile| &profile.camera), lens.lens_type)
+            .ok_or_else(|| {
             let camera_name = camera
                 .map(|profile| profile.canonical_name)
                 .unwrap_or("unresolved camera");

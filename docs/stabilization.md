@@ -6,17 +6,24 @@ poses for the two source lenses. It does not claim to reproduce the proprietary
 Insta360 FlowState filter. The existing relative gyro primitives remain useful
 for callers that already have calibrated, correctly timed motion data.
 
-## File qualification
+## File requirements
 
-A registered camera, a usable optical calibration and a verified sensor mapping
-are independent requirements. File rendering and metadata attitude use the
-current source lens before accessory conversion. Current V1 has priority over
-current V6. Missing primary data, ambiguous duplicates and unsupported lens
-versions cannot establish a camera basis. Native rendering also checks that the
-available V1 and V6 calibration copies agree on the qualified gyro type.
-Standalone normalization of raw samples can still use an explicit camera profile
-without a file. See the
+The renderer resolves motion from the current lens offset, compact raw IMU
+layout and ranges, presentation tables, exposure data and the selected interval.
+It uses the source lens before any accessory conversion. It reads current V1
+first, followed by V6, V3 and V2. Current and original offsets must agree on the
+gyro mapping. A missing current source, conflicting copies or an unmapped lens
+version cannot establish a usable camera basis for rendering. With all optical
+data absent, the standalone sample normalizer uses the base mapping of ONE, ONE
+R/RS, ONE X or ONE X2 and otherwise assumes type 145. See the
 [source selector and worker measurements](studio-reference.md).
+
+An unknown camera keeps its recorded identity. The resolver uses a shared lens
+mapping when each registered interpretation agrees. For an unregistered lens on
+an unknown camera it uses the common panoramic mapping for lens version 0
+(type 147) or versions 1 and 4 (type 145). These are processing assumptions. The
+renderer reports use of shared orientation for unknown cameras and non-145 axes.
+No model or firmware match to a test recording is required.
 
 For a simultaneous two-file recording, native motion qualification checks the
 capture-offset version (field 136) on both lenses. Unsupported or malformed
@@ -33,14 +40,15 @@ profile. Generated X5 recordings in `tests/decoded_layouts.rs` exercise both
 file orders. These checks enforce consistency between SDK inputs. The Studio
 descriptor establishes the field types only.
 
-The native FlowState and Direction Lock modes use the measured type 145 mounting
-for qualified X4, X5 and X6 captures. Air identifiers including B2 resolve to X4
-Air. Both lens suppliers (131 and 142) select gyro type 147 at lens version 0
-and type 145 at 1 and 4. Version 2 has no resolved transform. No measured final
-mounting or camera-specific scan configuration follows from that dispatch. X4
-Air can still be stitched with motion Off. It inherits neither the X4 recovery
-policy nor another camera's scan model. Earlier camera families also require
-separate qualification.
+FlowState and Direction Lock apply the selected gyro axes followed by the shared
+half-turn into projector coordinates. This bridge has physical optical
+measurements for type 145 on X4, X5 and X6. Other mappings use the same
+projector convention. The independent axis vectors in
+`tests/studio_reference.rs` exercise each supported mapping. For example, X4 Air
+lens suppliers 131 and 142 select type 147 at version 0 and type 145 at versions
+1 and 4. Version 2 lacks an axis mapping. The underlying file fusion uses
+20-byte raw records and microsecond clocks. Standalone common-record decoding
+uses 56-byte samples and a separate millisecond clock.
 
 The SDK exposes [Studio motion stages](studio-reference.md) and
 [V6 projection](studio-projection.md) separately. These take explicitly resolved
@@ -49,10 +57,10 @@ recording to its output pose and pixels is established.
 
 ## Coordinates and units
 
-`MotionSample` angular velocity is radians/second. The supported X4, X5 and X6
-compact raw record stores unsigned 16-bit axes centered at 32768. Acceleration
-is specific force in multiples of standard gravity, and the recorded full-scale
-ranges must be present and positive:
+`MotionSample` angular velocity is radians/second. The compact raw record stores
+unsigned 16-bit axes centered at 32768. Acceleration is specific force in
+multiples of standard gravity, and the recorded full-scale ranges must be
+present and positive:
 
 ```text
 a_raw[g]     = (encoded_accel - 32768) * accelerometer_range_g / 32768
@@ -123,8 +131,7 @@ Clock assignment follows the recorded track order. The optical comparison alone
 does not distinguish the two exposure clocks.
 
 Auto and Required both apply the measured sweep in this capture mode. The
-firmware, crop, lens dimensions and track transforms constrain qualification.
-See the
+recording supplies the exposure clocks and sensor duration at runtime. See the
 [reference measurements](../tests/reference/README.md#x6-image-derived-motion).
 
 ## X4 motion qualification
@@ -140,9 +147,9 @@ interval. Tests compare the prepared pose change against each optical estimate
 within one degree. They read the actual gyro and the exposure timestamps aligned
 to the source frame tables.
 
-Whole-recording preparation checks every IMU observation. A single-chapter X4
-still or video interval can use a continuous run whose camera timestamps cover
-every requested exposure. Preparation keeps each original 20-byte observation in
+Whole-recording preparation checks every IMU observation. A single-chapter still
+or video interval can use a continuous run whose camera timestamps cover every
+requested exposure. Preparation keeps each original 20-byte observation in
 order, splits at saturated samples, invalid timestamps and gaps exceeding the
 fusion limit, and requires one covering run. A second multi-sample run that
 overlaps any part of the request makes the result ambiguous. A lone row can
@@ -157,8 +164,8 @@ heading. An interval across a break fails. Correction never extrapolates a pose
 beyond the retained run. Large reads and attitude storage retain the existing
 per-chapter limits.
 
-X4 first tries its pre-roll, or the ordinary initial window after a break. Only
-when it has no coherent gravity interval does the search extend into up to four
+Fusion first tries the pre-roll, or the ordinary window after a break. Only when
+it has no coherent gravity interval does the search extend into up to four
 seconds of that same run. The direction and acceleration gates and minimum
 contiguous duration apply in both windows.
 
@@ -170,13 +177,13 @@ half the shutter duration plus the recorded gyro adjustment gives the center-row
 time. The first and last rows lie half a sweep on either side. In this file tag
 130 is absent, and both native video track display matrices are identity.
 
-File preparation checks two equally sized square HEVC lens tracks, identical
-presentation samples and identity native display matrices. It requires
-unambiguous orientation, valid sensor crop and exposure-clock metadata, a finite
-recorded sweep, and telemetry coverage spanning each sensor readout. Firmware
-labels and encoded resolution do not select the algorithm. Missing requirements
-report the specific unavailable input, while correction Off retains global
-stabilization when its own inputs are valid.
+File preparation checks native display matrices and accepts a missing rotation
+declaration when the matrices establish identity. Correction requires valid
+sensor crop and exposure-clock metadata, a finite recorded sweep, and telemetry
+coverage spanning each sensor readout. Codec, dimensions, cadence and firmware
+labels do not select the algorithm. Missing requirements report the specific
+unavailable input, while correction Off retains global stabilization when its
+own inputs are valid.
 
 The physical algorithm test prepares the source with required readout through
 the public file-backed path. It evaluates the resulting per-lens pose tables
@@ -282,8 +289,8 @@ This check does not depend on complete IMU coverage. Capture bounds retain their
 integer camera origin even when an adjacent telemetry sample is prepended on an
 earlier sample origin.
 
-A scoped X4 renderer checks shutter coverage at the selected video frames and
-uses the original chapter clock for gravity pre-roll. If the first shutter is
+A scoped renderer checks shutter coverage at the selected video frames and uses
+the original chapter clock for gravity pre-roll. If the first shutter is
 missing, it uses the same default gravity search across seeks. For decoder-clock
 metadata, queries outside the video interval or shutter coverage fail, while
 covered frames and source IMU remain available. A chapter boundary with a
@@ -295,8 +302,8 @@ usable observations when initial frames precede telemetry or a brief startup
 disturbance prevents their gravity qualification. Longer available pre-roll
 allows initialization after startup disturbances beyond 250 ms, with unchanged
 quality gates. Only the first independent segment uses this policy; later
-segments separated by telemetry gaps use the ordinary initialization window. X4
-may extend initialization within the same run under its measured motion policy.
+segments separated by telemetry gaps use the ordinary initialization window. Any
+camera may extend initialization within that same run, up to four seconds.
 Rendering requires complete coverage of the selected interval.
 
 Residual stationary gyro-bias estimation is optional and disabled by default. It
@@ -372,14 +379,16 @@ after the point. An exact saved identity must match both lenses in its chapter.
 Exposure alignment uses the complete original tables before slicing to the
 selected pictures.
 
-Native X4 and X6 readout checks examine both tracks' actual cadence and sample
-alignment. Unverified transformed X5 tracks cannot supply a recorded scan
-direction. For separate files the renderer requires an identity display matrix
-on both lenses to apply a shared readout. The companion check uses the track
-header already visited at inspection. It leaves primary-only observations and
-raw decoding independent. Auto may omit an unavailable readout with a warning.
-Corrupt timing can disqualify Auto independently of global motion with readout
-Off.
+Sparse frame selection uses the native sample tables on single-chapter inputs.
+Sparse jumps require matching sample times and decoder origins. If those tables
+cannot be read, ordinary frame export keeps decoding sequentially. Chapter
+sequences preserve their continuous heading and sequential decoding. Transformed
+tracks cannot supply an unambiguous sensor scan direction. For separate files
+the renderer requires an identity display matrix on both lenses to apply a
+shared readout. The companion check uses the track header already visited at
+inspection. It leaves primary-only observations and raw decoding independent.
+Auto may omit an unavailable readout with a warning. Corrupt timing can
+disqualify Auto independently of global motion with readout Off.
 
 ### Aligning exposure-indexed recordings
 
@@ -436,12 +445,11 @@ microseconds; the recorded adjustment is milliseconds and the exposure duration
 is seconds. Corrections must be applied once. The two lenses can have distinct
 exposure observations and therefore distinct capture times.
 
-Standalone raw normalization can omit lens offsets when the source has an
-unambiguous 360° projection. Rendering also requires the recorded mounting.
-`readout_profile` checks the supplied camera, raw gyro flag, sensor convention
-and readout value against the prepared profile. A conflicting or malformed
-readout field cannot supply a sweep. Exposure observations remain independently
-accessible.
+Standalone raw normalization can omit lens offsets using the defaults described
+above. Rendering requires the recorded source lens. `readout_profile` checks the
+supplied camera, raw gyro flag, sensor convention and readout value against the
+prepared profile. A conflicting or malformed readout field cannot supply a
+sweep. Exposure observations remain independently accessible.
 
 X5 metadata tag 25 is a recorded-resolution readout duration in milliseconds,
 converted to seconds by `X5MotionProfile::rolling_readout_seconds`. It is not a
@@ -472,10 +480,10 @@ crop_end = crop_start + destination_height
 ```
 
 The profile validates both crop axes and permits signed offsets only when the
-complete crop remains inside the sensor. It requires explicit zero image
-rotation and known crop metadata. Missing, malformed, unsupported, and out-of-
-bounds transformations fail; the profile does not guess rotation or clamp a bad
-crop into the sensor. Pure image scaling preserves normalized readout fractions.
+complete crop remains inside the sensor. A standalone profile needs explicit
+zero rotation. A file-backed profile can use the native identity transforms when
+the rotation tag is absent. Malformed, ambiguous or out-of-bounds
+transformations fail. Pure image scaling preserves normalized readout fractions.
 Additional image rotations or crops applied after capture require an explicit
 readout transform.
 

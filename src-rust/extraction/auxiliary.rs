@@ -2,7 +2,6 @@
 //! are relative to the indicated raw record; no image plane is transcoded.
 
 use super::{Extractor, Record};
-use crate::profile::recordings::{AuxiliaryLayout, RowClock};
 use crate::{error::io_error, Error, Result};
 use serde_json::{json, Value};
 use std::fs::File;
@@ -24,10 +23,9 @@ fn invalid(message: &str) -> Error {
 impl Extractor<'_, '_> {
     pub(super) fn auxiliary_details(
         &mut self,
-        layout: AuxiliaryLayout,
         index: usize,
         record: &Record,
-        records: &[Record],
+        aaa: Option<&Record>,
     ) -> Result<Option<(&'static str, Value)>> {
         match (record.id, record.format) {
             (2, 0) if record.size >= 40 => {
@@ -36,7 +34,7 @@ impl Extractor<'_, '_> {
                 let height = word(&header, 20);
                 if word(&header, 0) != 1
                     || word(&header, 8) != 1
-                    || !layout.thumbnail_variants.contains(&word(&header, 12))
+                    || !matches!(word(&header, 12), 0 | 1)
                     || header[24..].iter().any(|b| *b != 0)
                 {
                     return Ok(None);
@@ -98,18 +96,20 @@ impl Extractor<'_, '_> {
                 Ok(anchor_groups(&bytes)?.map(|groups| ("anchors", json!({ "groups": groups }))))
             }
             (11, 0) if record.size > 0 => {
-                let stride = layout.simulation_stride as u64;
-                if !record.size.is_multiple_of(stride) {
+                let Some(aaa) = aaa.filter(|r| r.size > 0 && r.size.is_multiple_of(48)) else {
+                    return Ok(None);
+                };
+                let count = aaa.size / 48;
+                if !record.size.is_multiple_of(count) {
                     return Ok(None);
                 }
-                let count = record.size / stride;
-                // Qualify the observed simulation-row layout against its matching
-                // AAA clock. A coincidental record length isn't sufficient.
-                let Some(aaa) = records
-                    .iter()
-                    .find(|r| r.id == 9 && r.format == 0 && r.size == 48 * count)
-                else {
-                    return Ok(None);
+                // Confirm every row against its AAA timestamp or the embedded
+                // counter. A coincidental payload length alone is insufficient.
+                let stride = record.size / count;
+                let counter_offset = match stride {
+                    258 | 267 => None,
+                    2048 => Some(45),
+                    _ => return Ok(None),
                 };
                 let mut analysis_rows = record_reader(&self.file, aaa);
                 let mut simulation_rows = record_reader(&self.file, record);
@@ -124,7 +124,7 @@ impl Extractor<'_, '_> {
                     simulation_rows
                         .read_exact(&mut simulation)
                         .map_err(|e| io_error(self.input, e))?;
-                    if let RowClock::CounterAt(offset) = layout.simulation_clock {
+                    if let Some(offset) = counter_offset {
                         // This X6 profile carries consecutive row numbers
                         // instead of the X4/X5 leading AAA timestamp.
                         let counter = u64::from(word(&simulation, offset));
@@ -135,9 +135,7 @@ impl Extractor<'_, '_> {
                         return Ok(None);
                     }
                 }
-                if let (Some(first), RowClock::CounterAt(offset)) =
-                    (first_counter, layout.simulation_clock)
-                {
+                if let (Some(first), Some(offset)) = (first_counter, counter_offset) {
                     return Ok(Some((
                         "aaa_simulation",
                         json!({
@@ -194,8 +192,8 @@ impl Extractor<'_, '_> {
                     json!({"declared_images":declared,"images":frames}),
                 )))
             }
-            (27 | 28, 0) => self.isp_blocks(layout, record),
-            (29, 0) if layout.ae_flicker && record.size > 0 && record.size.is_multiple_of(9) => {
+            (27 | 28, 0) => self.isp_blocks(record),
+            (29, 0) if record.size > 0 && record.size.is_multiple_of(9) => {
                 let mut input = record_reader(&self.file, record);
                 let mut row = [0; 9];
                 let mut first = None;
@@ -228,23 +226,15 @@ impl Extractor<'_, '_> {
         }
     }
 
-    fn isp_blocks(
-        &mut self,
-        layout: AuxiliaryLayout,
-        record: &Record,
-    ) -> Result<Option<(&'static str, Value)>> {
+    fn isp_blocks(&mut self, record: &Record) -> Result<Option<(&'static str, Value)>> {
         // Unaligned fields and lengths measured across the original blocks.
         // The ISP coefficient tables following these headers are proprietary.
-        let Some(spec) = layout.isp.iter().find(|spec| spec.record == record.id) else {
-            return Ok(None);
+        let (kind, stride, variant) = match (record.id, record.size) {
+            (28, 12793) => (1, 12793, 4),
+            (28, 1000) => (1, 1000, 5),
+            (27, size) if size > 0 && size.is_multiple_of(1344) => (2, 1344, 5),
+            _ => return Ok(None),
         };
-        let (kind, stride, variant) = (spec.kind, spec.stride, spec.variant);
-        if record.size == 0
-            || !record.size.is_multiple_of(stride)
-            || (kind == 1 && record.size != stride)
-        {
-            return Ok(None);
-        }
         let count = record.size / stride;
         for i in 0..count {
             self.progress.copied(0)?;

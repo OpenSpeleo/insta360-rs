@@ -1692,33 +1692,45 @@ fn integer_timelapse_interval_is_not_dropped() {
 }
 
 #[test]
-fn recording_policy_uses_known_aliases_without_extrapolating_camera_numbers() {
-    for (name, seam, _has_lut) in [
-        ("Insta360 ONE", false, false),
-        ("ONE X", false, false),
-        ("ONE R", false, false),
-        ("ONE RS", false, false),
-        ("ONE X2", false, false),
-        ("X3", true, false),
-        ("X4", true, false),
-        ("X4AIR", true, false),
-        ("B2", true, false),
-        (" insta360 x-5 ", true, true),
-        ("Insta360 A3", true, true),
-        ("ONE X5", true, true),
-        ("Insta360 C9", true, true),
-        ("X6", true, true),
-        ("X6 Air", false, false),
-        ("X10", false, false),
-        ("Other X5 Camera", false, false),
+fn ai_stitching_depends_on_projection_even_without_a_camera_profile() {
+    let mut metadata = InsvMetadata::default();
+    assert!(metadata.supports_ai_stitching());
+    for name in insta360_rs::profile::camera_profiles()
+        .iter()
+        .flat_map(|profile| profile.aliases.iter().copied())
+        .chain(
+            insta360_rs::profile::camera_references()
+                .iter()
+                .map(|c| c.canonical_name),
+        )
+        .chain(["X6 Air", "X10", "Other X5 Camera"])
+    {
+        metadata.camera_name = Some(name.to_owned());
+        assert!(metadata.supports_ai_stitching(), "{name}");
+    }
+}
+
+#[cfg(feature = "media")]
+#[test]
+fn color_conversion_requires_a_matching_table_even_without_a_panorama_profile() {
+    for (name, expected) in [
+        (" insta360 x-5 ", Some("studio-i-log-x5-rec709")),
+        ("Insta360 A3", Some("studio-i-log-x5-rec709")),
+        ("ONE X5", Some("studio-i-log-x5-rec709")),
+        ("Insta360 C9", Some("studio-i-log-x6-rec709")),
+        ("X6", Some("studio-i-log-x6-rec709")),
+        ("Insta360 AcePro2", Some("studio-i-log-ace-pro-2-rec709")),
+        ("Luna", Some("studio-i-log-luna-rec709")),
+        ("X4", None),
+        ("X6 Air", None),
+        ("Other X5 Camera", None),
+        ("Ace Pro", None),
     ] {
         let metadata = InsvMetadata {
             camera_name: Some(name.to_owned()),
             ..Default::default()
         };
-        assert_eq!(metadata.supports_ai_stitching(), seam, "{name}");
-        #[cfg(feature = "media")]
-        assert_eq!(metadata.ilog_rec709_lut().is_some(), _has_lut, "{name}");
+        assert_eq!(metadata.ilog_rec709_lut(), expected, "{name}");
     }
 }
 

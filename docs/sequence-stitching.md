@@ -8,36 +8,35 @@ Discovery rules are described in [recording sequences](recording-sequences.md).
 
 Each chapter must have a validated dual-track, two-file or metadata-proven
 packed panorama layout, compatible source properties, established camera A/B
-ordering, and usable per-recording calibration. Unsupported camera, layout,
-accessory, color, or motion combinations return a capability or validation
-error. Stitched still export currently accepts one chapter; direct fisheye frame
-access uses `PairedReader` across the selected sequence without intermediate
-videos.
+ordering, and usable per-recording calibration. Unsupported layout, accessory,
+color, or motion combinations return a capability or validation error. Stitched
+still export currently accepts one chapter; direct fisheye frame access uses
+`PairedReader` across the selected sequence without intermediate videos.
 
 ## Decoded source layouts
 
 Image and video export use the same `PairedReader` adapters:
 
-| Layout                           | Required source identity                                                                                                                                                                                                                                                                                                      |
-| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| One file, two video tracks       | Recorded A/B track order; any stream/projection declaration must agree with separate full fisheye tracks.                                                                                                                                                                                                                     |
-| Two files, one video track each  | Matching `_00_` and `_10_` filenames or [metadata-proven renamed lenses](recording-sequences.md) with recording identity; compatible timing, dimensions, geometry and color metadata. Caller path order does not change A/B ownership.                                                                                        |
-| One file, one packed video track | `VID_` filename; explicit `DoubleFisheyePanorama`, `SingleStreamFile` and zero rotation; a 2:1 encoded canvas with width divisible by four and even height; current two-lens calibration on a 2:1 canvas with A's center in the left half and B's center in the right half. Split-file/multi-track declarations are rejected. |
+| Layout                           | Required source identity                                                                                                                                                                                                                                                                                     |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| One file, two video tracks       | Recorded A/B track order; any stream/projection declaration must agree with separate full fisheye tracks.                                                                                                                                                                                                    |
+| Two files, one video track each  | Matching `_00_` and `_10_` filenames or [metadata-proven renamed lenses](recording-sequences.md) with recording identity; compatible timing, dimensions, geometry and color metadata. Caller path order does not change A/B ownership.                                                                       |
+| One file, one packed video track | Explicit `DoubleFisheyePanorama`, `SingleStreamFile` and zero rotation; a 2:1 encoded canvas with width divisible by four and even height; current two-lens calibration on a 2:1 canvas with A's center in the left half and B's center in the right half. Split-file/multi-track declarations are rejected. |
 
 Packed pictures are decoded once, then copied into two owning native-format
 frames with correct plane strides. They retain sample depth and timestamps.
 These copies prevent a cropped frame view from exposing memory beyond its last
 row. Packed preview uses one software decoder per request; separate-lens preview
-retains its two worker sessions. Neither dimensions nor filenames alone enable
-packed decoding. Half-fisheye, single-lens, rectilinear and already stitched
-sources are unsupported. Explicit nonzero or unknown recorded rotations fail
-until a corresponding lens transform is established.
+retains its two worker sessions. Renaming a packed file has no effect on lens
+ownership. The paired reader and preview check the same physical windows against
+the declared layout and current calibration. Half-fisheye, single-lens,
+rectilinear and already stitched sources are unsupported. Explicit nonzero or
+unknown recorded rotations require a corresponding lens transform.
 
-Rendering requires an established camera/lens profile and the recording's own
-calibration. `Stabilization::Off` permits the broader decoded camera families;
-motion processing still requires a qualified motion profile. No X5 IMU
-convention is inferred for another camera. Sensor-window normalization and
-housing masks remain separate calibration operations.
+Rendering uses the recording's own calibration and compatible lens geometry.
+Missing or unfamiliar product names can still resolve by lens ID. Motion
+processing separately checks the IMU, exposure clocks and gyro axes. Sensor
+window normalization and housing masks remain separate calibration operations.
 
 Native paired access retains 10-bit SDR and HDR samples. Stitched images use
 8-bit RGB. Stitched HEVC video can preserve native 10-bit SDR. Dolby, PQ and HLG

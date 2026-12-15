@@ -50,7 +50,7 @@ pub enum AssetKind {
     Other,
 }
 
-/// Whether an asset has passed the complete camera-specific qualification gate.
+/// Historical evidence of camera-specific testing, independent of asset selection.
 ///
 /// Imported vendor data defaults to [`Self::Unqualified`]. Possessing and parsing a
 /// model is not evidence that its preprocessing, execution, and output have been
@@ -58,8 +58,7 @@ pub enum AssetKind {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AssetQualification {
-    /// The payload cannot satisfy automatic camera/platform qualification.
-    /// Explicit processors may verify and use it without claiming that qualification.
+    /// No complete camera/platform test is recorded.
     #[default]
     Unqualified,
     /// The application has qualified the complete algorithm for the declared dimensions.
@@ -75,14 +74,14 @@ pub struct VersionBounds {
     pub maximum: Option<String>,
 }
 
-/// Declares where an asset has been qualified for use.
+/// Declares compatibility constraints for a processor resource.
 ///
-/// Qualification is default-deny. Once explicitly qualified, empty dimension lists
+/// Empty dimension lists
 /// are wildcards. Target triples are strings so manifests can describe platforms
 /// newer than this crate.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AssetCompatibility {
-    /// Explicit capability gate. Missing fields deserialize as `Unqualified`.
+    /// Test evidence. Missing fields deserialize as `Unqualified`.
     #[serde(default)]
     pub qualification: AssetQualification,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -104,12 +103,11 @@ impl AssetCompatibility {
     /// metadata because vendor version strings are explicitly opaque rather than a
     /// SemVer contract; applications must qualify those bounds for their release.
     pub fn matches_context(&self, context: AssetContext<'_>) -> bool {
-        self.qualification == AssetQualification::Qualified
-            && (self.camera_models.is_empty()
-                || self
-                    .camera_models
-                    .iter()
-                    .any(|camera| camera.eq_ignore_ascii_case(context.camera_model)))
+        (self.camera_models.is_empty()
+            || self
+                .camera_models
+                .iter()
+                .any(|camera| camera.eq_ignore_ascii_case(context.camera_model)))
             && (self.lens_types.is_empty() || self.lens_types.contains(&context.lens_type))
             && (self.target_triples.is_empty()
                 || self
@@ -119,7 +117,7 @@ impl AssetCompatibility {
     }
 }
 
-/// Exact runtime dimensions used to select a qualified optional asset.
+/// Exact runtime dimensions used to select an optional asset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AssetContext<'a> {
     /// Canonical camera family, for example `X5`.
@@ -358,7 +356,7 @@ impl ModelBundle {
         }))
     }
 
-    /// Selects by qualified camera/lens/target dimensions, then loads and verifies bytes.
+    /// Selects by declared camera/lens/target dimensions, then loads and verifies bytes.
     ///
     /// `Automatic` treats an incompatible asset like an unavailable optional
     /// capability. `Required` reports the incompatibility without touching the provider.
@@ -390,9 +388,9 @@ impl ModelBundle {
         self.load_verified(provider, id, policy)
     }
 
-    /// Loads a qualified logical model and returns it only when every member verifies.
+    /// Loads a compatible logical model and returns it only when every member verifies.
     ///
-    /// `Automatic` returns `None` when the group is unqualified, incompatible, or any
+    /// `Automatic` returns `None` when the group is incompatible or any
     /// member is absent. A corrupt member remains an error. `Required` reports each of
     /// those conditions as a typed error. No partial group is ever returned.
     pub fn load_verified_group_for(
@@ -1004,7 +1002,7 @@ pub enum AssetError {
     #[error("required asset {id:?} is missing at {path:?}")]
     MissingRequiredAsset { id: String, path: String },
     #[error(
-        "asset {id:?} is not qualified for camera {camera_model}, lens {lens_type}, target {target_triple}"
+        "asset {id:?} is incompatible with camera {camera_model}, lens {lens_type}, target {target_triple}"
     )]
     IncompatibleAsset {
         id: String,
@@ -1013,7 +1011,7 @@ pub enum AssetError {
         target_triple: String,
     },
     #[error(
-        "asset group {id:?} is not qualified for camera {camera_model}, lens {lens_type}, target {target_triple}"
+        "asset group {id:?} is incompatible with camera {camera_model}, lens {lens_type}, target {target_triple}"
     )]
     IncompatibleAssetGroup {
         id: String,
@@ -1220,14 +1218,9 @@ mod tests {
     }
 
     #[test]
-    fn unqualified_compatibility_is_default_deny() {
+    fn qualification_does_not_change_compatible_asset_selection() {
         let bytes = b"payload";
         let mut bundle = bundle(bytes);
-        bundle.assets[0].compatibility = AssetCompatibility {
-            camera_models: vec!["X5".to_owned()],
-            lens_types: vec![113],
-            ..AssetCompatibility::default()
-        };
         let mut provider = InMemoryAssetProvider::new();
         provider
             .insert("models/ai-flow-v22.bin", &bytes[..])
@@ -1237,15 +1230,36 @@ mod tests {
             lens_type: 113,
             target_triple: "aarch64-apple-darwin",
         };
-
-        assert!(bundle
-            .load_verified_for(&provider, "ai-flow-v22", AssetPolicy::Automatic, context)
-            .unwrap()
-            .is_none());
-        assert!(matches!(
-            bundle.load_verified_for(&provider, "ai-flow-v22", AssetPolicy::Required, context),
-            Err(AssetError::IncompatibleAsset { .. })
-        ));
+        for qualification in [
+            AssetQualification::Unqualified,
+            AssetQualification::Qualified,
+        ] {
+            bundle.assets[0].compatibility.qualification = qualification;
+            for policy in [AssetPolicy::Automatic, AssetPolicy::Required] {
+                let selected = bundle
+                    .load_verified_for(&provider, "ai-flow-v22", policy, context)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(selected.bytes, bytes);
+            }
+            assert!(bundle
+                .load_verified_for(&provider, "ai-flow-v22", AssetPolicy::Disabled, context)
+                .unwrap()
+                .is_none());
+            let incompatible = AssetContext {
+                lens_type: 117,
+                ..context
+            };
+            assert!(matches!(
+                bundle.load_verified_for(
+                    &provider,
+                    "ai-flow-v22",
+                    AssetPolicy::Required,
+                    incompatible
+                ),
+                Err(AssetError::IncompatibleAsset { .. })
+            ));
+        }
     }
 
     #[test]
@@ -1257,7 +1271,6 @@ mod tests {
             kind: AssetKind::AiStitch,
             members: vec!["ai-flow-v22".to_owned()],
             compatibility: AssetCompatibility {
-                qualification: AssetQualification::Qualified,
                 camera_models: vec!["X5".to_owned()],
                 lens_types: vec![113],
                 ..AssetCompatibility::default()

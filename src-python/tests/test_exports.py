@@ -634,11 +634,25 @@ class FrameExportIntegrationTests(ExportFixtureMixin, unittest.TestCase):
         self.assertFalse((self.root / "odd").exists())
         self.assertFalse((self.root / "invalid").exists())
 
+    def test_unknown_camera_uses_matching_lens_geometry(self):
+        source = self.root / "future.insv"
+        source.write_bytes(
+            (self.fixture_root / "dual-lens.mp4").read_bytes()
+            + trailer(calibrated_metadata(camera="Unknown Future Camera"))
+        )
+        expected = api.export_frames(
+            self.source, self.root / "known", indices=[0], config=cpu_config()
+        )
+        result = api.export_frames(
+            source, self.root / "future", indices=[0], config=cpu_config()
+        )
+        self.assertEqual(rgb_pixels(result.outputs[0]), rgb_pixels(expected.outputs[0]))
+
     def test_native_source_errors_preserve_typed_exceptions(self):
         for name, metadata, gyro, config, error in (
             (
-                "unsupported",
-                calibrated_metadata(camera="Unknown Future Camera"),
+                "malformed-camera",
+                calibrated_metadata().replace(b"Insta360 X5", b"\xffnsta360 X5"),
                 True,
                 cpu_config(),
                 api.UnsupportedCameraError,

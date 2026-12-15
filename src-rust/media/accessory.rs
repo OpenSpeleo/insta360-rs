@@ -12,28 +12,56 @@ use crate::{
 };
 use std::{sync::atomic::AtomicBool, time::Duration};
 
-fn needs_image(metadata: &InsvMetadata) -> bool {
-    metadata.companion.is_none()
-        && !metadata.ambiguous_metadata
-        // Candidate evaluation uses explicit selections, which normally let a
-        // user correct bad metadata. Image analysis cannot grant that override.
-        && metadata.malformed_optical_tag().is_none()
-        && !metadata.has_hdr_declaration()
-        && ((metadata.offset_state == Some(OffsetState::Automatic)
-            && matches!(
-                metadata.guard_detected_type,
-                None | Some(GuardDetectedType::Unknown)
-            )
-            && matches!(
-                metadata.lens_accessory_type,
-                None | Some(
-                    LensAccessoryType::Unknown
-                        | LensAccessoryType::Standard
-                        | LensAccessoryType::DivingHousing
-                )
-            ))
-            || (metadata.offset_state.is_none()
-                && metadata.lens_accessory_type == Some(LensAccessoryType::DivingHousing)))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ImageSearch {
+    Guard,
+    Housing,
+}
+
+// Candidate evaluation uses explicit selections. Avoid overriding a concrete
+// or malformed declaration on either lens during automatic image analysis.
+fn image_search(metadata: &InsvMetadata) -> Option<ImageSearch> {
+    if metadata.ambiguous_metadata
+        || metadata.malformed_optical_tag().is_some()
+        || metadata.has_hdr_declaration()
+    {
+        return None;
+    }
+    let primary = (
+        metadata.offset_state,
+        metadata.guard_detected_type,
+        metadata.lens_accessory_type,
+    );
+    let secondary = metadata.companion.as_ref().map(|other| {
+        (
+            other.offset_state,
+            other.guard_detected_type,
+            other.lens_accessory_type,
+        )
+    });
+    let mut search = None;
+    for (state, guard, accessory) in std::iter::once(primary).chain(secondary) {
+        if !matches!(guard, None | Some(GuardDetectedType::Unknown))
+            || !matches!(state, None | Some(OffsetState::Automatic))
+        {
+            return None;
+        }
+        let class = match accessory {
+            Some(LensAccessoryType::DivingHousing) => ImageSearch::Housing,
+            None | Some(LensAccessoryType::Unknown | LensAccessoryType::Standard) => {
+                if state.is_none() {
+                    continue;
+                }
+                ImageSearch::Guard
+            }
+            _ => return None,
+        };
+        if search.is_some_and(|previous| previous != class) {
+            return None;
+        }
+        search = Some(class);
+    }
+    search
 }
 
 /// Resolves recorded or explicit optics first. Inconclusive automatic guard
@@ -49,10 +77,13 @@ pub fn resolve_chapter_calibration(
     let resolver = CalibrationResolver::new(config.calibration_policy);
     let requested = config.optical_selection();
     let result = resolver.resolve_metadata(metadata, &requested, OffsetSource::Current);
-    if !matches!(result, Err(Error::MissingCalibration(_))) || !needs_image(metadata) {
+    if !matches!(result, Err(Error::MissingCalibration(_))) {
         return result;
     }
-    let detected = classify(chapter, &resolver, cancel)?;
+    let Some(search) = image_search(metadata) else {
+        return result;
+    };
+    let detected = classify(chapter, &resolver, search, cancel)?;
     let effective = merge_selection(requested, detected)?;
     let mut calibration = resolver.resolve_metadata(metadata, &effective, OffsetSource::Current)?;
     if let Some(resolution) = &mut calibration.optical_resolution {
@@ -78,15 +109,15 @@ fn inconclusive() -> Error {
 fn classify(
     chapter: &RecordingChapter,
     resolver: &CalibrationResolver,
+    search: ImageSearch,
     cancel: &AtomicBool,
 ) -> Result<OpticalSelection> {
     use OpticalProfile::*;
     let metadata = &chapter.inspection.metadata;
-    let housing_only = metadata.lens_accessory_type == Some(LensAccessoryType::DivingHousing);
     let mut candidates = Vec::new();
     // The imaging evidence is local to the declared accessory class.
     // A nearby object can mimic a housing's refractive displacement.
-    let profiles: &[OpticalProfile] = if housing_only {
+    let profiles: &[OpticalProfile] = if search == ImageSearch::Housing {
         &[
             InvisibleDiveCaseAir,
             InvisibleDiveCaseUnderwater,
@@ -289,8 +320,9 @@ mod tests {
 
     #[test]
     fn image_analysis_requires_decodable_optical_declarations() {
-        let needs_pixels =
-            |wire: &[u8]| needs_image(&crate::container::decode_metadata_record(wire).unwrap());
+        let needs_pixels = |wire: &[u8]| {
+            image_search(&crate::container::decode_metadata_record(wire).unwrap()).is_some()
+        };
         // Automatic state, with no guard result or an explicitly unknown result.
         assert!(needs_pixels(&[0xa0, 4, 6]));
         assert!(needs_pixels(&[0xa0, 4, 6, 0xc0, 6, 0]));

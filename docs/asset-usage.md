@@ -2,9 +2,11 @@
 
 The six [data crates](packaging.md) supply 48 stored payloads through the
 bundled provider. Image and video exports use the camera's own Studio I-Log
-table on CPU or GPU. The other two tables are available through the low-level
-RGB and GPU APIs. [Source provenance](sdk-provenance.md) describes how the
-Studio and Linux SDK resources were compared.
+table on CPU or GPU. Table selection recognizes X5, X6, Ace Pro 2 and Luna
+independently of panoramic camera registration. The recording must still supply
+a compatible layout for the requested output.
+[Source provenance](sdk-provenance.md) describes how the Studio and Linux SDK
+resources were compared.
 
 ## Implemented color conversion
 
@@ -70,7 +72,7 @@ advertise additional inference capabilities.
 | Payloads                                | Count | Runtime decision                                                                                                                                                                        |
 | --------------------------------------- | ----: | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | X5 and X6 I-Log CUBEs                   |     2 | Camera-specific tables for CPU and GPU image and video exports.                                                                                                                         |
-| Ace Pro 2 and Luna I-Log CUBEs          |     2 | Supported by the explicit RGB/GPU LUT APIs; those cameras are outside the current high-level panorama renderer.                                                                         |
+| Ace Pro 2 and Luna I-Log CUBEs          |     2 | Selected on matching color metadata and camera name, independently of panoramic layout support.                                                                                         |
 | CameraSDK camera configurations         |    10 | Capture modes and setting dependencies, not optical calibration. Do not restrict panorama output dimensions or replace recorded offsets with these values.                              |
 | Accessory/cooling-shell SVMs            |    12 | Numeric parsing and linear evaluation work. Automatic detection still needs matching camera-specific remapping, BGR-to-gray/HOG features, thresholds, and multi-patch voting.           |
 | Studio desktop model catalog            |     1 | The `studio-model-catalog` JSON identifies model IDs, file names and platforms. The stitching adapter verifies the camera-independent video model explicitly.                           |

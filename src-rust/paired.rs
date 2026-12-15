@@ -256,7 +256,10 @@ impl PairedReader {
             let mut reader = crate::InsvReader::new(file)?;
             let tracks = match reader.video_timing(false) {
                 Ok((tracks, _)) => tracks,
-                Err(Error::MissingCapability(_)) => return Ok(None),
+                // This bounded index is optional for sequential decoding.
+                // FFmpeg checks the actual packets, and requested motion
+                // separately requires its own complete presentation tables.
+                Err(Error::MissingCapability(_) | Error::InvalidMedia(_)) => return Ok(None),
                 Err(error) => return Err(error),
             };
             for track in tracks {

@@ -173,9 +173,13 @@ fn export_frames_attempt(
     let mut selection = SelectionPlan::new(selection)?;
     let start = selection.first_seek_timestamp();
     let mut reader = crate::PairedReader::open(&sequence, start)?;
-    let sparse_seeks = sequence.supports_sparse_seeks();
-    let samples = if (sparse_seeks && selection.kind == SelectionKind::Indices)
-        || (sequence.supports_scoped_motion() && config.stabilization != crate::Stabilization::Off)
+    // The initial timestamp seek belongs to PairedReader::open. Further
+    // jumps require matching native tables for both lenses, even for time
+    // selections. Otherwise keep decoding the original pair stream.
+    let samples = if sequence.supports_sparse_seeks()
+        && (selection.kind == SelectionKind::Indices
+            || selection.len() > 1
+            || config.stabilization != crate::Stabilization::Off)
     {
         reader.ordinal_timestamps()?
     } else {
@@ -220,7 +224,7 @@ fn export_frames_attempt(
     let mut previous_source_time = None;
     let mut seek_next = true;
     loop {
-        if seek_next && sparse_seeks && selection.kind != SelectionKind::Indices {
+        if seek_next && samples.is_some() && selection.kind != SelectionKind::Indices {
             // A later independently decodable GOP can follow damaged pictures.
             // Preserve cached decoder state for selections within the same GOP.
             let seek = selection.targets[selection.next].time;
@@ -2875,6 +2879,13 @@ mod tests {
         assert_ne!(x6.sample([0.5; 3]), lut.sample([0.5; 3]));
         for component in x6.sample([0.5; 3]) {
             assert!((component - 0.540_207_5).abs() < 1e-6);
+        }
+        for name in ["Insta360 Ace Pro 2", "Insta360 Luna"] {
+            metadata.camera_name = Some(name.into());
+            let profile = resolve_color_lut(&metadata, ColorConversion::Auto)
+                .unwrap()
+                .unwrap();
+            assert_ne!(profile.sample([0.5; 3]), [0.5; 3]);
         }
         metadata.camera_name = Some("Insta360 X4".into());
         assert!(matches!(

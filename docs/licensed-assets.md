@@ -7,7 +7,7 @@ crate. Applications can also supply their own qualified bundles.
 
 ## Implemented runtime consumer
 
-CPU and GPU exports use separate Studio X5 and X6 I-Log CUBEs through
+CPU and GPU exports use matching Studio I-Log CUBEs through
 `StitchConfig::color_conversion`. Auto selection requires recorded I-Log
 metadata and a camera with a matching LUT. Preserve keeps the recorded encoding.
 All four CUBEs support direct RGB and GPU use. See
@@ -47,19 +47,16 @@ bundle manifest records:
 - complete multi-file model groups; and
 - explicit qualification plus optional camera, lens, and target tags.
 
-Qualification is default-deny. A bundled payload is `Unqualified` even when its
-camera family is known. An application may mark a complete model group
-`Qualified` only after its preprocessing, execution, and outputs pass the
-declared camera/lens/target matrix. Empty compatibility dimensions are wildcards
-only after that explicit gate. Explicit underwater restoration verifies its
-fixed resource group without claiming camera/platform qualification or automatic
-model selection; it runs only after the caller selects AI.
+Qualification describes test history. The loader applies declared camera, lens
+and target restrictions regardless of the qualification field. Empty dimensions
+are wildcards. The caller still selects the processor and supplies its required
+inputs. Each resource must pass the complete integrity checks.
 
 The application constructs an asset provider and selects an explicit policy:
 
 - `Disabled`: never load the asset;
-- `Automatic`: use a qualified, compatible asset when present; absence or
-  incompatibility retains the deterministic fallback;
+- `Automatic`: use a compatible asset when present; absence or incompatibility
+  retains the deterministic fallback;
 - `Required`: return a typed error when it is absent, incompatible, or corrupt.
 
 Both policies fail closed for an invalid manifest, I/O failure, length mismatch,
@@ -174,7 +171,7 @@ The `ai-seam-studio-video-13001` group contains the original
 independent engine with cylindrical input preparation and shared CPU/GPU
 compositing. The Studio CoreML files remain reference data.
 `ModelBundle::load_verified_group_for` verifies every member before returning a
-qualified group. See [video AI stitching](ai-stitching-model.md) for resource
+complete group. See [video AI stitching](ai-stitching-model.md) for resource
 identities, preprocessing, tensor tests and qualification limits.
 
 AI seam flow is separate from optical calibration and masking. It cannot repair
@@ -204,6 +201,5 @@ outputs, not only the final encoded frame:
 - straight-line curvature, overlap reprojection error, temporal angular
   stability, feature-match retention, and reconstruction reprojection error.
 
-Possession of a readable asset is not reported as algorithm support. A feature
-becomes available only when its loader, preprocessing, execution, and golden
-qualification are all present.
+A processor needs a working loader, preprocessing and execution path. Tests
+measure the resulting output independently of resource selection.

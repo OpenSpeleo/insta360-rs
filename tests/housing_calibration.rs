@@ -334,6 +334,7 @@ fn asymmetric_lenses_share_the_native_target_fit_but_keep_individual_source_scal
 fn encoded_housings_and_bounded_repeated_conversions_resolve_without_guessing() {
     let resolver = CalibrationResolver::default();
     for (camera, bare, targets) in [
+        ("Insta360 X3", 71, [86, 87]),
         ("Insta360 X4", 71, [86, 87]),
         ("Insta360 X6", 193, [198, 199]),
     ] {

@@ -22,16 +22,18 @@ INSV → bounded container parser → camera registry + calibration/profile reso
 - `profile` owns the ONE, ONE R/RS, ONE X through X6 and X4 Air aliases, lens
   identifiers, projection generations, optical-setup mappings, fallback
   FOV/blend values, mask recipes, and evidence provenance. It contains no
-  per-unit calibration. The private recording profile registers observed motion
-  policy and auxiliary record layouts independently. A camera with the same
-  verified layout can reuse its parser. The X6 motion mode additionally checks
-  actual track geometry, timing, order, sensor crop and exposures. Unknown
-  formats retain their original bytes in extraction.
+  per-unit calibration. Processing dispatch uses each algorithm's input
+  requirements. Camera identity supplies physical conventions where relevant.
+  For example, a matching LUT selects color conversion, while AI stitching
+  consumes projected overlap independently of the camera name. Extraction
+  recognizes auxiliary records by format, length, header and clock agreement in
+  the same bounded pass over a valid V3 tail. Ambiguous rows stay opaque. The
+  original bytes remain available in all cases.
 - `calibration` parses recorded offset strings and selects an explicit optical
   profile. It resolves render geometry once and never substitutes a generic
   camera calibration.
 - `assets` owns bundled and application-supplied `ModelBundle` manifests,
-  compatibility selection, default-deny qualification, complete multi-file model
+  compatibility selection, qualification evidence, complete multi-file model
   groups, confined providers, SHA-256 verification, and portable parsing of the
   vendor's OpenCV linear SVM data.
 - `optics` keeps housing, environment, lens accessory and mount independent,
@@ -240,8 +242,8 @@ The stitcher uses one static projection and high-frequency seam layout for the
 entire recording. Gyro correction changes camera orientation but not local scene
 geometry. Low-frequency color compensation is estimated per frame, but it
 changes only radiometry: detail ownership and projected coordinates remain
-fixed. AI and dynamic optical-flow seams are excluded until they can be shown
-not to regress downstream reconstruction.
+fixed. Adaptive seams remain available as explicit choices. Keep the fixed seam
+for reconstruction workflows that depend on stable detail ownership.
 
 CPU and GPU consume the same `ResolvedLensGeometry`; neither renderer contains a
 camera-ID FOV/blend switch. Accessory-specific source masks are constructed from

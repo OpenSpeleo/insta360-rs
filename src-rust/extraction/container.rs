@@ -150,26 +150,21 @@ pub(super) fn extract_container_controlled(
         for (index, record) in tail.records.iter().enumerate() {
             records.push(extractor.extract_record(index, record, budget)?);
         }
-        let camera = records.iter().find_map(|record| {
-            record
-                .pointer("/decoded/metadata/camera_name")?
-                .as_str()
-                .and_then(crate::profile::camera_profile_for_name)
-        });
-        let format = camera
-            .filter(|_| tail.valid && tail.version == 3)
-            .and_then(|profile| Some((&profile.camera, profile.recording_formats().auxiliary?)));
-        if let Some((camera, layout)) = format {
+        if tail.valid && tail.version == 3 {
+            // A simulation record needs an unambiguous companion clock. Other
+            // auxiliary records identify their layout in the payload itself.
+            let mut clocks = tail.records.iter().filter(|r| r.id == 9 && r.format == 0);
+            let aaa = clocks.next().filter(|_| clocks.next().is_none());
             for (index, (record, description)) in tail.records.iter().zip(&mut records).enumerate()
             {
-                match extractor.auxiliary_details(layout, index, record, &tail.records) {
+                match extractor.auxiliary_details(index, record, aaa) {
                     Ok(Some((encoding, details))) => {
                         description["encoding"] = json!(encoding);
                         description["decoded"] = details;
                     }
-                    Err(Error::InvalidMedia(reason)) => extractor.warnings.push(format!(
-                        "{camera:?} record {index}: {reason}; raw payload retained"
-                    )),
+                    Err(Error::InvalidMedia(reason)) => extractor
+                        .warnings
+                        .push(format!("Record {index}: {reason}; raw payload retained")),
                     Err(error) => return Err(error),
                     Ok(None) => {}
                 }
@@ -1021,6 +1016,45 @@ mod tests {
         assert!(matches!(extractor.detect_tail(), Err(Error::Cancelled)));
         cancel.store(false, Ordering::Relaxed);
         assert!(extractor.detect_tail().unwrap().unwrap().valid);
+    }
+
+    #[test]
+    fn auxiliary_decoding_follows_record_headers_stride_and_clock_without_camera_profiles() {
+        let metadata = b"\x12\x06Future";
+        let mut aaa = [0u8; 96];
+        aaa[48] = 1;
+        let mut isp = vec![0; 1000];
+        isp[..3].copy_from_slice(&[1, 232, 3]);
+        isp[7] = 5;
+        let mut flicker = [0; 18];
+        flicker[9] = 1;
+        for (stride, counter) in [(258, 0), (267, 0), (2048, 45)] {
+            let mut simulation = vec![0; 2 * stride];
+            simulation[stride + counter] = 1;
+            let parts: &[(u8, u8, &[u8])] = &[
+                (1, 1, metadata),
+                (9, 0, &aaa),
+                (11, 0, &simulation),
+                (28, 0, &isp),
+                (29, 0, &flicker),
+            ];
+            let (directory, result) = extract(&v3(parts, Some(&[0, 1, 2, 3, 4])));
+            let records = &result.description["records"];
+            assert_eq!(records[1]["encoding"], "aaa");
+            assert_eq!(records[2]["encoding"], "aaa_simulation");
+            assert_eq!(records[2]["decoded"]["stride"], stride);
+            assert_eq!(records[3]["encoding"], "static_isp");
+            assert_eq!(records[4]["encoding"], "ae_flicker");
+            assert_eq!(artifact(&directory, &records[2], "raw_path"), simulation);
+        }
+        let simulation = vec![0; 258 * 2];
+        for parts in [
+            vec![(9, 0, &aaa[..]), (11, 0, &simulation[..])],
+            vec![(9, 0, &aaa[..]), (9, 0, &aaa[..]), (11, 0, &simulation[..])],
+        ] {
+            let (_, result) = extract(&v3(&parts, None));
+            assert!(result.description["records"][parts.len() - 1]["decoded"].is_null());
+        }
     }
 
     #[test]

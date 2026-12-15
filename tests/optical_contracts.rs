@@ -19,7 +19,7 @@ fn embedded() -> EmbeddedOffset {
 }
 
 #[test]
-fn shared_housing_ids_can_be_inspected_without_guessing_camera_specific_masks() {
+fn shared_housing_ids_use_the_same_mask_without_a_camera_name() {
     let resolver = CalibrationResolver::default();
     for (lens_id, environment) in [(86, Environment::Underwater), (87, Environment::Air)] {
         let mut offset = embedded();
@@ -42,30 +42,37 @@ fn shared_housing_ids_can_be_inspected_without_guessing_camera_specific_masks() 
             ))
         );
         assert_eq!(inspection.ambiguity, None);
-        // X3 and X4 agree on the housing and share a contour in Studio.
-        // Rendering still needs camera evidence to resolve that geometry.
-        assert!(matches!(
-            resolver.resolve_metadata(
+        let unnamed = resolver
+            .resolve_metadata(
                 &metadata,
                 &OpticalSelection::default(),
-                OffsetSource::Current
-            ),
-            Err(insta360_rs::Error::MissingCalibration(_))
-        ));
+                OffsetSource::Current,
+            )
+            .unwrap();
+        assert_eq!(unnamed.camera_model, None);
+        unnamed.validate_for_stitching().unwrap();
+        let shared = insta360_rs::profile::optical_lens_profile(None, lens_id).unwrap();
         for camera in ["Insta360 X3", "Insta360 X4"] {
             let mut identified = metadata.clone();
             identified.camera_name = Some(camera.into());
-            resolver
+            let resolved = resolver
                 .resolve_metadata(
                     &identified,
                     &OpticalSelection::default(),
                     OffsetSource::Current,
                 )
-                .unwrap()
-                .validate_for_stitching()
                 .unwrap();
+            resolved.validate_for_stitching().unwrap();
+            assert_eq!(unnamed.lens_geometry, resolved.lens_geometry);
+            let profile = identified.camera_profile().unwrap().lens(lens_id).unwrap();
+            for index in [0, 1] {
+                assert!(shared.mask_for_lens(index).is_some());
+                assert_eq!(shared.mask_for_lens(index), profile.mask_for_lens(index));
+            }
         }
     }
+    // X3 and X4 use different bare lens contours despite sharing ID 71.
+    assert!(insta360_rs::profile::optical_lens_profile(None, 71).is_none());
 }
 
 #[test]

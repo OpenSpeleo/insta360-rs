@@ -7,8 +7,6 @@ use super::readout::ReadoutDirection;
 use super::studio::StudioGyro;
 use super::MotionSample;
 use crate::container::{FileRotation, ImuRange, InsvMetadata, UnknownMetadataValue};
-use crate::profile::camera_profile_for_name;
-use crate::profile::recordings::{MotionRules, ReadoutPolicy};
 use crate::types::CameraModel;
 use crate::{Error, Result};
 
@@ -28,9 +26,8 @@ pub struct CameraMotionProfile {
     pub(crate) model: CameraModel,
     factory_calibration: Option<RecordedImuCalibration>,
     rolling_readout_ms: std::result::Result<Option<f64>, ()>,
-    pub(crate) native_readout: bool,
-    pub(crate) transformed_tracks: bool,
-    pub(crate) rules: MotionRules,
+    pub(crate) identity_display: Option<bool>,
+    gyro: StudioGyro,
 }
 
 /// X5-specific entry point retained for applications requiring that camera.
@@ -79,7 +76,7 @@ impl X5MotionProfile {
 }
 
 impl CameraMotionProfile {
-    /// Resolves a camera with a measured raw-to-projector basis and known IMU layout.
+    /// Resolves the raw-to-projector transform from the recorded lens and IMU layout.
     pub fn from_metadata(metadata: &InsvMetadata) -> Result<Self> {
         let mut profile = Self::capture_profile(metadata)?;
         profile.qualify_imu(metadata, false)?;
@@ -87,35 +84,21 @@ impl CameraMotionProfile {
     }
 
     pub(crate) fn capture_profile(metadata: &InsvMetadata) -> Result<Self> {
-        let name = metadata
-            .camera_name
-            .as_deref()
-            .unwrap_or("missing camera name");
-        let (model, rules) = camera_profile_for_name(name)
-            .and_then(|profile| Some((profile.camera.clone(), profile.recording_formats().motion?)))
-            .ok_or_else(|| {
-                Error::UnsupportedCamera(format!("no qualified raw IMU profile for {name}"))
-            })?;
+        if metadata.malformed_camera_name() {
+            return Err(Error::InvalidMedia("malformed camera name (tag 2)".into()));
+        }
+        let model = metadata.camera_identity();
         if metadata.is_raw_gyro != Some(true) {
             return Err(Error::MissingCapability(
                 "IMU normalization requires the compact raw gyro layout".into(),
             ));
         }
-        if rules
-            .capture
-            .is_some_and(|capture| !capture.matches_metadata(metadata))
-        {
-            return Err(Error::MissingCapability(format!(
-                "{model:?} stabilization requires the qualified sensor crop, orientation and exposure clock"
-            )));
-        }
         Ok(Self {
             model,
             factory_calibration: None,
             rolling_readout_ms: metadata.shared_readout_ms(),
-            native_readout: false,
-            transformed_tracks: false,
-            rules,
+            identity_display: None,
+            gyro: StudioGyro::DEFAULT_RAW,
         })
     }
 
@@ -124,7 +107,7 @@ impl CameraMotionProfile {
         metadata: &InsvMetadata,
         require_source: bool,
     ) -> Result<ImuRange> {
-        self.qualify_source_offsets(metadata, require_source)?;
+        self.gyro = self.source_gyro(metadata, require_source)?;
         let range = super::recorded_imu_range(metadata)?.ok_or_else(|| {
             Error::MissingCalibration("raw IMU full-scale ranges are missing".into())
         })?;
@@ -132,10 +115,10 @@ impl CameraMotionProfile {
         Ok(range)
     }
 
-    // Native rendering also requires the measured mounting. An original
+    // Native rendering uses the current source axes. An original
     // calibration cannot supply a missing primary, and no alternate projector
     // calibration may contradict the selected sensor convention.
-    fn qualify_source_offsets(&self, metadata: &InsvMetadata, require_source: bool) -> Result<()> {
+    fn source_gyro(&self, metadata: &InsvMetadata, require_source: bool) -> Result<StudioGyro> {
         let unavailable = || {
             Error::MissingCapability(
                 "recorded lens calibration cannot establish the projector gyro basis".into(),
@@ -144,11 +127,11 @@ impl CameraMotionProfile {
         if metadata.unsupported_capture_offset()
             || metadata
                 .malformed_offsets()
-                .any(|(version, _)| matches!(version, 1 | 6))
+                .any(|(version, _)| matches!(version, 1 | 2 | 3 | 6))
         {
             return Err(unavailable());
         }
-        if StudioGyro::primary_offset(metadata)?.is_none() {
+        let Some(primary) = StudioGyro::primary_offset(metadata)? else {
             // Only standalone normalization can omit all optical data. A
             // partially specified file cannot select the camera's default.
             if !require_source
@@ -158,22 +141,33 @@ impl CameraMotionProfile {
                     .iter()
                     .all(|field| field.number != 197)
             {
-                return Ok(());
+                return Ok(StudioGyro::standalone(&self.model));
             }
             return Err(Error::MissingCapability(
                 "missing current source offset".into(),
             ));
-        }
+        };
+        let gyro = StudioGyro::from_offset(&self.model, primary)?;
         for offset in metadata
             .offsets
             .iter()
-            .filter(|o| matches!(o.version, 1 | 6))
+            .filter(|o| matches!(o.version, 1 | 2 | 3 | 6) && !std::ptr::eq(*o, primary))
         {
-            if StudioGyro::from_offset(&self.model, offset)? != StudioGyro::QUALIFIED {
+            if metadata.has_conflicting_offset(offset)
+                || StudioGyro::from_offset(&self.model, offset)? != gyro
+            {
                 return Err(unavailable());
             }
         }
-        Ok(())
+        Ok(gyro)
+    }
+
+    #[cfg(feature = "media")]
+    pub(crate) fn assumption(&self) -> Option<&'static str> {
+        (matches!(self.model, CameraModel::Unknown(_)) || self.gyro != StudioGyro::DEFAULT_RAW)
+            .then_some(
+                "Motion uses the recorded lens axes and the shared panoramic camera orientation.",
+            )
     }
 
     /// Rotates one observation into camera-body coordinates while preserving
@@ -181,8 +175,8 @@ impl CameraMotionProfile {
     pub fn normalize_sample(&self, sample: MotionSample) -> Result<MotionSample> {
         MotionSample::new(
             sample.timestamp,
-            raw_to_body(sample.acceleration),
-            raw_to_body(sample.angular_velocity),
+            raw_to_body(self.gyro, sample.acceleration),
+            raw_to_body(self.gyro, sample.angular_velocity),
         )
     }
 
@@ -198,8 +192,8 @@ impl CameraMotionProfile {
             )?;
         }
         for sample in samples {
-            sample.acceleration = raw_to_body(sample.acceleration);
-            sample.angular_velocity = raw_to_body(sample.angular_velocity);
+            sample.acceleration = raw_to_body(self.gyro, sample.acceleration);
+            sample.angular_velocity = raw_to_body(self.gyro, sample.angular_velocity);
         }
         Ok(())
     }
@@ -212,7 +206,7 @@ impl CameraMotionProfile {
 
     /// Recorded-resolution rolling-shutter duration in seconds.
     ///
-    /// Tag 25 is milliseconds in the qualified camera modes. This value alone does not specify scan
+    /// Tag 25 is in milliseconds. This value alone does not specify scan
     /// direction or the anchor of the frame's exposure timestamp.
     pub fn rolling_readout_seconds(&self) -> Result<f64> {
         let value = self
@@ -239,53 +233,32 @@ impl CameraMotionProfile {
     ///
     /// Tag 25 spans the recorded active image, so the interval is `[0, 1]`.
     /// Applying the firmware destination/source ratio again would shorten the
-    /// recorded sweep. The qualified X4 and X6 modes require identity native track
-    /// matrices, which a metadata-only profile cannot establish. Use the media
-    /// motion support inspection API for file-level qualification. X5 uses the
-    /// resolution-specific sweep reported by the camera.
+    /// recorded sweep. A file-backed profile can establish an omitted
+    /// rotation from the track display matrices. Standalone callers need
+    /// an explicit orientation.
     pub fn readout_profile(
         &self,
         metadata: &InsvMetadata,
     ) -> Result<(ReadoutDirection, [f64; 2], f64)> {
         // The public caller supplies the crop independently. Never combine
         // this profile's sweep with another camera or source convention.
-        if metadata
-            .camera_profile()
-            .is_none_or(|p| p.camera != self.model)
+        if metadata.malformed_camera_name()
+            || metadata.camera_identity() != self.model
             || metadata.is_raw_gyro != Some(true)
             || self.rolling_readout_ms != metadata.shared_readout_ms()
+            || self.source_gyro(metadata, false)? != self.gyro
         {
             return Err(Error::MissingCapability(
                 "readout metadata does not match the motion profile".into(),
             ));
         }
-        self.qualify_source_offsets(metadata, false)?;
-        let verified_unrotated = match self.rules.readout {
-            ReadoutPolicy::Native(mode) => {
-                if !self.native_readout || !mode.matches_metadata(metadata) {
-                    return Err(Error::MissingCapability(format!(
-                        "{:?} rolling-shutter correction requires the qualified native capture mode and identity track transforms", self.model
-                    )));
-                }
-                matches!(metadata.file_rotation, None | Some(FileRotation::Degrees0))
-            }
-            ReadoutPolicy::NativeDualTrack => {
-                if !self.native_readout {
-                    return Err(Error::MissingCapability(
-                        "rolling-shutter correction requires synchronized native square HEVC lens tracks and identity track transforms".into(),
-                    ));
-                }
-                matches!(metadata.file_rotation, None | Some(FileRotation::Degrees0))
-            }
-            ReadoutPolicy::Recorded => {
-                if self.transformed_tracks {
-                    return Err(Error::MissingCapability(
-                        "rolling-shutter correction requires identity track transforms".into(),
-                    ));
-                }
-                metadata.file_rotation == Some(FileRotation::Degrees0)
-            }
-        };
+        if self.identity_display == Some(false) {
+            return Err(Error::MissingCapability(
+                "rolling-shutter correction requires identity track transforms".into(),
+            ));
+        }
+        let verified_unrotated = metadata.file_rotation == Some(FileRotation::Degrees0)
+            || (metadata.file_rotation.is_none() && self.identity_display == Some(true));
         if !verified_unrotated
             || metadata
                 .unknown_fields
@@ -321,7 +294,7 @@ impl CameraMotionProfile {
     }
 }
 
-fn raw_to_body([x, y, z]: [f64; 3]) -> [f64; 3] {
+fn raw_to_body(gyro: StudioGyro, vector: [f64; 3]) -> [f64; 3] {
     // X4 and X6 optical observations independently select this projector basis.
     // INSCoreMedia iOS 1.10.4 static evidence:
     // dataTypeToStabilizerGyroType(A3=33) -> 145 (table at 0x50720ec).
@@ -333,7 +306,7 @@ fn raw_to_body([x, y, z]: [f64; 3]) -> [f64; 3] {
     // that bridge reverses two axes of physical motion and amplifies camera
     // shake. Keep the two stages explicit; this is a discrete basis conversion,
     // not a fitted camera-specific correction.
-    let gyrostab = super::studio::StudioGyro::QUALIFIED.rotate([x, y, z]);
+    let gyrostab = gyro.rotate(vector);
     [-gyrostab[0], gyrostab[1], -gyrostab[2]]
 }
 
@@ -426,7 +399,10 @@ mod tests {
         }
         // The vendor implementation uses downward gravity; our fusion consumes the opposing
         // stationary specific force. Raw +X is therefore projector body +Z/up.
-        assert_eq!(raw_to_body([1.0, 0.0, 0.0]), [0.0, 0.0, 1.0]);
+        assert_eq!(
+            raw_to_body(StudioGyro::DEFAULT_RAW, [1.0, 0.0, 0.0]),
+            [0.0, 0.0, 1.0]
+        );
     }
 
     #[test]
@@ -440,7 +416,9 @@ mod tests {
         for axis in [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
             let raw_rotation = Orientation::from_axis_angle(axis, 0.4).unwrap();
             let expected = conversion * raw_rotation * conversion.inverse();
-            let body_rotation = Orientation::from_axis_angle(raw_to_body(axis), 0.4).unwrap();
+            let body_rotation =
+                Orientation::from_axis_angle(raw_to_body(StudioGyro::DEFAULT_RAW, axis), 0.4)
+                    .unwrap();
             for vector in [[0.2, -0.3, 0.7], axis] {
                 let expected = expected.rotate_vector(vector);
                 let actual = body_rotation.rotate_vector(vector);
@@ -611,16 +589,55 @@ mod tests {
     }
 
     #[test]
-    fn air_aliases_cannot_inherit_a_projector_basis_from_raw_imu_or_offset_version() {
+    fn shared_lens_axes_preserve_unknown_identity_across_entry_points() {
+        let mut value = metadata();
+        value.camera_name = Some("Future panorama".into());
+        let camera = CameraModel::Unknown("Future panorama".into());
+        for lens in [71, 113, 999] {
+            value.offsets = vec![source_offset(lens, 4)];
+            let profile = CameraMotionProfile::from_metadata(&value).unwrap();
+            assert_eq!(profile.model, camera);
+            assert_eq!(profile.gyro.gyro_type(), 145);
+            assert_eq!(StudioGyro::from_metadata(&value).unwrap(), profile.gyro);
+            assert_eq!(
+                StudioGyro::from_lens(&camera, lens, 4).unwrap(),
+                profile.gyro
+            );
+        }
+    }
+
+    #[test]
+    fn standalone_raw_axes_need_no_camera_allowlist_but_rendering_needs_a_source() {
+        let mut value = metadata();
+        for (camera, expected) in [
+            ("Insta360 ONE", 0),
+            ("Insta360 ONE R", 17),
+            ("Insta360 ONE X", 16),
+            ("Insta360 ONE X2", 28),
+            ("Insta360 X3", 145),
+            ("Future panoramic model", 145),
+        ] {
+            value.camera_name = Some(camera.into());
+            let mut profile = CameraMotionProfile::from_metadata(&value).unwrap();
+            assert_eq!(profile.gyro.gyro_type(), expected, "{camera}");
+            assert!(profile.qualify_imu(&value, true).is_err());
+        }
+    }
+
+    #[test]
+    fn air_aliases_use_the_gyro_mapping_of_each_source_lens() {
         for name in ["Insta360 X4 Air", "X4AIR", "B2", "Insta360 B2"] {
             let mut value = metadata();
             value.camera_name = Some(name.into());
             assert_eq!(value.camera_profile().unwrap().camera, CameraModel::X4Air);
-            assert!(CameraMotionProfile::from_metadata(&value).is_err());
+            assert!(CameraMotionProfile::from_metadata(&value).is_ok());
             for lens in [131, 142] {
                 for version in [0, 1, 2, 4] {
                     value.offsets = vec![source_offset(lens, version)];
-                    assert!(CameraMotionProfile::from_metadata(&value).is_err());
+                    assert_eq!(
+                        CameraMotionProfile::from_metadata(&value).is_ok(),
+                        version != 2
+                    );
                 }
             }
         }

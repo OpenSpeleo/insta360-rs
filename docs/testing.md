@@ -139,8 +139,9 @@ pointers before exposing the directory to consumers.
 - Synchronized B-frame decoding stopped at every selection endpoint, including
   decoder flush, plus excessive timestamp divergence and smaller-gap recovery.
 - Manifest validation, confined asset paths, SHA-256 vectors, compatibility
-  default-deny policy, complete group loading, bundled source/stored digest
-  equality, embedded resource completeness, and trained linear-SVM evaluation.
+  qualification-independent resource selection, complete group loading, bundled
+  source/stored digest equality, embedded resource completeness, and trained
+  linear-SVM evaluation.
 - X5 V6 physical-profile conversion, lens-type/FOV selection, spherical alpha,
   finite 180-degree hard seams, source-mask radius interpolation, and
   deterministic color-adjustment ramps.

@@ -62,10 +62,10 @@ frame. Stitched exports use software decoding; native random-access previews can
 use hardware decoding with software fallback. The optional `ai-stitching`
 feature enables AI seam inference. Stitched images use 8-bit color. Explicit
 HDR/PQ/HLG/Dolby stitched input is rejected until tone mapping is supported.
-Qualified X4, X5 and X6 recordings support gravity-referenced stabilization.
-Rolling-shutter correction checks the source's native layout, clock and sensor
-metadata. The X4 corpus exercises global stabilization and sensor readout. X4
-Air supports stitching with motion off. The measured
+Gravity-referenced stabilization uses compact raw gyro samples, source lens axes
+and exposure clocks. Rolling-shutter correction uses the recorded sensor
+duration, crop and orientation. X4, X5 and X6 recordings provide physical test
+coverage. Compatible inputs from other cameras use the same algorithms. The
 [Studio processing stages](docs/studio-reference.md) are available separately
 from [file stabilization](docs/stabilization.md).
 
@@ -82,8 +82,8 @@ conversion, and real-recording qualification are separate contracts.
 | CPU/GPU stitching and image/video export | Registered V1/V2/V3/V6 calibrations; validated dual-track, two-file, or metadata-proven horizontal packed panorama | X4 guard, X5 Pro underwater and X6 dual-track recording tests                                     |
 | Housing and guards                       | Automatic recorded-state detection and independent explicit overrides                                              | Only registered profiles and evidence-backed conversions; see the complete catalog                |
 | X5 Pro correction                        | State 10/11 selects lens 119/120, native physical curves and distinct radial masks                                 | Corrected geometry supersedes earlier results using 117/118                                       |
-| Stabilization/readout                    | Gravity-referenced motion and rolling-shutter correction for qualified X4/X5/X6 modes                              | X6 qualification covers the recorded dual 1920×1920 mode with separate exposure clocks            |
-| I-Log conversion                         | Identified X5 and X6 I-Log to Rec.709 plus explicit low-level LUT APIs                                             | SDR only, including native 10-bit video                                                           |
+| Stabilization/readout                    | Gravity-referenced motion and rolling-shutter correction for compatible compact raw IMU recordings                 | X6 qualification covers the recorded dual 1920×1920 mode with separate exposure clocks            |
+| I-Log conversion                         | Matched I-Log to Rec.709 profiles plus explicit low-level LUT APIs                                                 | SDR only, including native 10-bit video                                                           |
 | Underwater restoration                   | Opt-in AI restoration with the independent MNN engine                                                              | Formula/resource/inference tests, without Studio pixel-equivalence or scene-quality qualification |
 
 The
@@ -651,14 +651,15 @@ Applications may alternatively use `DirectoryAssetProvider` or
 below the provider root, and compatibility checks can restrict an asset to a
 camera, lens ID, and Rust target.
 
-Bundling is not algorithm qualification. Every copied model is **unqualified by
-default**. The crate can parse OpenCV linear-SVM payloads and validate the full
-video and underwater resource groups. Explicit underwater AI restoration and
-video AI stitching execute their verified resources through independently built
-MNN 3.6.2 (`mnn-src = "=3.6.2"`). Inference prefers Metal on macOS and Vulkan on
-Linux/Windows, with high precision and CPU initialization/operator fallback.
-This choice is independent of the stitch renderer. Standalone Linux consumers
-need an available `libvulkan.so` loader and a compatible driver; see
+Qualification records testing history. The loader checks actual compatibility
+and integrity independently. The crate can parse OpenCV linear-SVM payloads and
+validate the full video and underwater resource groups. Explicit underwater AI
+restoration and video AI stitching execute their verified resources through
+independently built MNN 3.6.2 (`mnn-src = "=3.6.2"`). Inference prefers Metal on
+macOS and Vulkan on Linux/Windows, with high precision and CPU
+initialization/operator fallback. This choice is independent of the stitch
+renderer. Standalone Linux consumers need an available `libvulkan.so` loader and
+a compatible driver; see
 [native prerequisites](docs/CI.md#optional-ai-native-prerequisite). Video AI
 stitching includes cylindrical belt preparation, bidirectional confidence checks
 and shared CPU/GPU flow compositing; see
@@ -721,8 +722,9 @@ See [Python bindings](docs/python.md) for examples and wheel targets.
   synthesize separate decoded lens tracks from that packed frame.
 - V1 sensor-crop conversion remains unsupported; its native polynomial
   projection does not establish real-camera qualification.
-- Stabilization requires a qualified camera and compact raw IMU profile. Edited
-  or unsupported recording clocks and unknown sensor transforms fail explicitly.
+- Stabilization requires compact raw IMU data and a compatible axis mapping.
+  Edited or unsupported recording clocks and unknown sensor transforms fail
+  explicitly.
 - Sensor-crop normalization is supported for established V2/V3/V6 coordinate
   mappings; unsupported source orientations fail explicitly. Readout correction
   has separate profile constraints; see the stabilization documentation.

@@ -64,12 +64,15 @@ select the underwater environment, and leave color restoration off.
 ## Image-based resolution
 
 `media::resolve_chapter_calibration` can supplement the metadata-only result for
-a single-file SDR panorama with an unresolved automatic guard or a generic dive
-housing. Explicit and conclusive recorded selections retain priority. A guard
-declaration compares bare and shared protector geometry. A dive declaration
-compares standard and Pro dive housings in air and water. Unsupported
-conversions are excluded. This avoids inferring a housing from close foreground
-parallax or claiming a precise material or ND strength from shared geometry.
+an SDR panorama with an unresolved automatic guard or a generic dive housing.
+For a simultaneous file pair, declarations from both lenses must permit the same
+search. A conclusive, malformed or conflicting declaration on either lens
+prevents an automatic image override. Explicit selections retain priority. A
+guard declaration compares bare and shared protector geometry. A dive
+declaration compares standard and Pro dive housings in air and water.
+Unsupported conversions are excluded. This avoids inferring a housing from close
+foreground parallax or claiming a precise material or ND strength from shared
+geometry.
 
 The SDK compares alignment of the two views under each factory calibration. It
 seeks at fifths of the chapter, taking at most four distinct pairs and scaling
@@ -203,28 +206,29 @@ lens images; those are different stages of the source mapping.
 
 ## Other cameras and remaining evidence limits
 
-Registered ONE, ONE X, ONE R/RS panorama modules, X2, X3, X4, X4 Air, X5 and X6
-can use supported V1/V2/V3/V6 encoded calibrations with validated decoded
-layouts. Dual-track, two-file and explicitly identified horizontal packed
-panorama sources share the same pairing path. Motion profiles remain separate:
-use stabilization `Off` when no supported motion profile exists. HDR/PQ/HLG
-remain unsupported. [10-bit SDR video](sequence-stitching.md#video-precision)
-requires a compatible encoder. V1 uses the recovered native lens-ID
-degree-coefficient dispatcher and shares normalized projection with V2. The
-resolved polynomial provenance identifies dedicated V1 table rows, explicit
-native generic defaults and recorded V2 coefficients; it does not claim
-per-camera or physical-housing qualification. V1 sensor-crop conversion remains
-unsupported. See [polynomial normalization](calibration.md) for the equations,
-native evidence and calibration mutation/serialization contract.
+Camera names can be absent or unfamiliar when the recording contains a
+compatible two-lens V1/V2/V3/V6 offset and the optical geometry is unambiguous.
+Dual-track, two-file and explicitly identified horizontal packed panoramas share
+the same pairing path. Motion checks run independently. HDR/PQ/HLG remain
+unsupported. [10-bit SDR video](sequence-stitching.md#video-precision) requires
+a compatible encoder. V1 uses the recovered native lens-ID degree-coefficient
+dispatcher and shares normalized projection with V2. The resolved polynomial
+provenance identifies dedicated V1 table rows, explicit native generic defaults
+and recorded V2 coefficients; it does not claim per-camera or physical-housing
+qualification. V1 sensor-crop conversion remains unsupported. See
+[polynomial normalization](calibration.md) for the equations, native evidence
+and calibration mutation/serialization contract.
 
 X4 Invisible Dive Case uses encoded lens IDs 86 underwater and 87 in air, with
-the same eleven-point Method2 source mask as X3. The resolver converts supported
-X4 V6 calibration to either target. X6 uses 198 underwater and 199 in air, with
-its own four-point Method2 mask and V6 converter. X6 water conversion sets the
-verified target mirror parameter and radial model; air conversion fits the
-verified physical curve. These routes preserve measured principal points and
-extrinsics. Already encoded matching housing calibrations avoid conversion.
-Converting a bare V3 offset to these housings remains unsupported.
+the same eleven-point Method2 source mask as X3. The resolver converts V6 source
+71 on both families to either target using the shared source curve. The bare
+masks differ and are replaced by the housing mask during conversion. X6 uses 198
+underwater and 199 in air, with its own four-point Method2 mask and V6
+converter. X6 water conversion sets the verified target mirror parameter and
+radial model; air conversion fits the verified physical curve. These routes
+preserve measured principal points and extrinsics. Already encoded matching
+housing calibrations avoid conversion. Converting a bare V3 offset to these
+housings remains unsupported.
 
 Method2 interpolates boundary angles before projection; X5 Method3 interpolates
 projected squared radii. CPU and GPU share the prepared result. The numerical

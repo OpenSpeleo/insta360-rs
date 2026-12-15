@@ -234,7 +234,54 @@ fn motion_source(directory: &Path, index: u32, total: u32) -> InputSet {
 }
 
 #[test]
-fn air_source_cannot_inherit_motion_from_valid_x5_telemetry() {
+fn sparse_requests_fall_back_to_sequential_pairs_without_a_usable_index() {
+    use insta360_rs::{FrameSelection, ImageExportOptions, InsvReader};
+    let directory = tempfile::tempdir().unwrap();
+    let source = source(directory.path(), 0, 1, false);
+    let render = |path: &Path, selection| {
+        let sequence = RecordingSequence::single(InputSet::discover(path).unwrap()).unwrap();
+        let output = tempfile::tempdir().unwrap();
+        let report = exporter(sequence)
+            .export_frames(output.path(), selection, ImageExportOptions::default())
+            .wait()
+            .unwrap();
+        report
+            .outputs
+            .iter()
+            .map(|file| fs::read(file).unwrap())
+            .collect::<Vec<_>>()
+    };
+    let indices = || FrameSelection::Indices(vec![0, 3, 9]);
+    let times = || {
+        FrameSelection::Timestamps(vec![
+            Duration::ZERO,
+            Duration::from_millis(299),
+            Duration::from_millis(900),
+        ])
+    };
+    let expected = render(&source, indices());
+    assert_eq!(expected.len(), 3);
+    assert_ne!(expected[0], expected[2]);
+    assert_eq!(render(&source, times()), expected);
+
+    // FFmpeg can demux the same frame durations when the SDK's bounded
+    // index cannot interpret the stts header version or reserved flags.
+    let bytes = fs::read(source).unwrap();
+    let offset = bytes.windows(8).position(|w| w == b"stts\0\0\0\0").unwrap() + 4;
+    for index in [0, 3] {
+        let path = directory.path().join(format!("timing-{index}.insv"));
+        let mut copy = bytes.clone();
+        copy[offset + index] = 1;
+        fs::write(&path, copy).unwrap();
+        let mut reader = InsvReader::new(fs::File::open(&path).unwrap()).unwrap();
+        assert!(reader.video_presentation_timestamps().is_err());
+        assert_eq!(render(&path, indices()), expected);
+        assert_eq!(render(&path, times()), expected);
+    }
+}
+
+#[test]
+fn motion_follows_source_axes_across_camera_families_and_unknown_names() {
     use insta360_rs::media::{inspect_motion_support, inspect_motion_support_in_range};
     use std::sync::atomic::AtomicBool;
     let directory = tempfile::tempdir().unwrap();
@@ -245,7 +292,15 @@ fn air_source_cannot_inherit_motion_from_valid_x5_telemetry() {
     let original = &sequence.chapters[0].inspection.metadata.offsets[0];
     let fields: Vec<_> = original.value.split('_').map(str::to_owned).collect();
     assert_eq!((original.version, fields.len()), (6, 56));
-    for (name, lens) in [("Insta360 X4 Air", "131"), ("B2", "142")] {
+    for (name, lens) in [
+        ("Insta360 X4 Air", "131"),
+        ("B2", "142"),
+        ("Insta360 X3", "71"),
+        ("Insta360 X4", "71"),
+        ("Insta360 X6", "193"),
+        ("New panorama camera", "113"),
+        ("New panorama camera", "999"),
+    ] {
         for version in [0, 1, 2, 4] {
             let mut offset = fields.clone();
             offset[27] = lens.into();
@@ -254,18 +309,45 @@ fn air_source_cannot_inherit_motion_from_valid_x5_telemetry() {
             let metadata = &mut sequence.chapters[0].inspection.metadata;
             metadata.camera_name = Some(name.into());
             metadata.offsets[0].value = offset.join("_");
-            assert!(!sequence.supports_scoped_motion());
+            metadata.rolling_shutter_time = Some(10.0);
+            metadata.crop_window = Some(insta360_rs::container::CropWindow {
+                source_width: 64,
+                source_height: 64,
+                destination_width: 64,
+                destination_height: 64,
+                x_offset: 0,
+                y_offset: 0,
+                unknown_fields: Vec::new(),
+            });
+            assert!(sequence.supports_scoped_motion());
             let point = Duration::from_millis(200);
             for support in [
                 inspect_motion_support(&sequence, &cancel).unwrap(),
                 inspect_motion_support_in_range(&sequence, &cancel, point, point).unwrap(),
             ] {
-                assert_eq!(
-                    support.available_modes().collect::<Vec<_>>(),
-                    [Stabilization::Off]
-                );
-                assert!(support.rolling_shutter_error.is_some());
-                assert!(support.automatic_readout_error.is_some());
+                if version == 2 {
+                    assert!(support
+                        .stabilization_error
+                        .unwrap()
+                        .contains("gyro axis mapping"));
+                    assert!(support.rolling_shutter_error.is_some());
+                    assert!(support.automatic_readout_error.is_some());
+                } else {
+                    assert_eq!(
+                        support.stabilization_error, None,
+                        "{name} / {lens} / {version}"
+                    );
+                    assert_eq!(support.rolling_shutter_error, None);
+                    assert_eq!(support.automatic_readout_error, None);
+                    assert_eq!(
+                        support.available_modes().collect::<Vec<_>>(),
+                        [
+                            Stabilization::Off,
+                            Stabilization::DirectionLock,
+                            Stabilization::FlowState
+                        ]
+                    );
+                }
             }
         }
     }

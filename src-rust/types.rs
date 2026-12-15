@@ -222,7 +222,7 @@ impl Stabilization {
             Self::FlowState => Ok(MotionMode::FlowState),
             Self::DirectionLock => Ok(MotionMode::DirectionLock),
             Self::StudioFlowState | Self::StudioDirectionLock => {
-                Err("Studio stabilization has no qualified filter and projection pipeline")
+                Err("Studio stabilization is missing the smoothing and projection pipeline")
             }
         }
     }
@@ -232,7 +232,7 @@ impl Stabilization {
         self.resolve().err()
     }
 
-    /// Rejects algorithms without a qualified implementation, independent of the recording.
+    /// Rejects algorithms without a rendering implementation, independent of the recording.
     pub fn validate_capabilities(self) -> crate::Result<()> {
         self.motion_mode().map(|_| ())
     }
@@ -440,7 +440,7 @@ pub enum SeamMode {
 }
 
 impl SeamMode {
-    /// Returns a build/qualification limitation without opening a model or device.
+    /// Returns a build limitation without opening a model or device.
     /// Source geometry and runtime resources are checked by renderer preparation.
     pub fn unavailable_reason(self) -> Option<&'static str> {
         match self {
@@ -449,7 +449,7 @@ impl SeamMode {
         }
     }
 
-    /// Check the build first and then the camera declaration in every chapter.
+    /// Check the build and the projection of every chapter.
     pub fn unavailable_for(self, sequence: &crate::RecordingSequence) -> Option<&'static str> {
         self.unavailable_reason().or_else(|| {
             (self == Self::Ai
@@ -457,9 +457,7 @@ impl SeamMode {
                     .chapters
                     .iter()
                     .any(|chapter| !chapter.inspection.metadata.supports_ai_stitching()))
-            .then_some(
-                "AI stitching requires X3, X4, X4 Air, X5 or X6 panoramic video in every part",
-            )
+            .then_some("AI stitching requires a dual-fisheye panorama in every part")
         })
     }
 

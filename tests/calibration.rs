@@ -1177,27 +1177,86 @@ fn encoded_housing_supplies_the_missing_medium_for_a_generic_housing_declaration
 }
 
 #[test]
-fn sphere_guard_does_not_inherit_one_r_calibration() {
-    let metadata = InsvMetadata {
-        camera_name: Some("Insta360 Sphere".into()),
-        offsets: vec![offset(6, false, v6_offset(55., 59))],
-        ..InsvMetadata::default()
-    };
-    let reference = insta360_rs::profile::inspection_camera(&metadata).unwrap();
-    assert_eq!(reference.canonical_name, "Insta360 Sphere");
+fn shared_module_ids_require_their_recorded_optical_convention() {
     let resolver = CalibrationResolver::default();
-    let inspection = resolver.inspect_metadata_optics(&metadata, OffsetSource::Current);
-    assert_eq!(inspection.encoded_lens_id, Some(59));
-    assert!(inspection.ambiguity.is_some());
-    assert!(inspection.detected.is_none());
-    assert!(matches!(
-        resolver.resolve_metadata(
-            &metadata,
-            &OpticalSelection::default(),
-            OffsetSource::Current
+    for (name, id) in [("Insta360 Sphere", 59), ("Insta360 PC", 33)] {
+        let metadata = InsvMetadata {
+            camera_name: Some(name.into()),
+            offsets: vec![offset(6, false, v6_offset(55., id))],
+            ..InsvMetadata::default()
+        };
+        let reference = insta360_rs::profile::inspection_camera(&metadata).unwrap();
+        assert_eq!(reference.canonical_name, name);
+        let model = CameraModel::Unknown(name.into());
+        assert!(insta360_rs::profile::optical_lens_profile(Some(&model), id).is_none());
+        let inspection = resolver.inspect_metadata_optics(&metadata, OffsetSource::Current);
+        assert_eq!(inspection.encoded_lens_id, Some(id));
+        assert!(inspection.ambiguity.is_some());
+        assert!(inspection.detected.is_none());
+        assert!(matches!(
+            resolver.resolve_metadata(
+                &metadata,
+                &OpticalSelection::default(),
+                OffsetSource::Current
+            ),
+            Err(Error::MissingCalibration(_))
+        ));
+    }
+}
+
+#[test]
+fn unrecognized_names_preserve_identity_and_the_resolved_optical_geometry() {
+    use insta360_rs::profile::optical_lens_profile;
+    let resolver = CalibrationResolver::default();
+    for (name, lens, family, selection) in [
+        (
+            "Future Camera",
+            113,
+            "X5",
+            OpticalSelection::new(Housing::DiveCasePro, Environment::Air),
         ),
-        Err(Error::UnsupportedCamera(_))
-    ));
+        ("Insta360 Nano", 193, "X6", OpticalSelection::default()),
+        (
+            "Future Camera",
+            71,
+            "X4",
+            OpticalSelection::new(Housing::InvisibleDiveCase, Environment::Air),
+        ),
+        ("Future Camera", 86, "X3", OpticalSelection::default()),
+        ("Future Camera", 87, "X4", OpticalSelection::default()),
+    ] {
+        let resolve = |camera: &str| {
+            resolver
+                .resolve_metadata(
+                    &InsvMetadata {
+                        camera_name: Some(camera.into()),
+                        offsets: vec![offset(6, false, v6_offset(55., lens))],
+                        ..InsvMetadata::default()
+                    },
+                    &selection,
+                    OffsetSource::Current,
+                )
+                .unwrap()
+        };
+        let mut result = resolve(name);
+        let reference = resolve(family);
+        assert_eq!(result.camera_model, Some(CameraModel::Unknown(name.into())));
+        result.validate_for_stitching().unwrap();
+        let target = result.lenses[0].lens_type;
+        for index in [0, 1] {
+            let mask = |camera| {
+                optical_lens_profile(camera, target)
+                    .unwrap()
+                    .mask_for_lens(index)
+            };
+            assert_eq!(
+                mask(result.camera_model.as_ref()),
+                mask(reference.camera_model.as_ref())
+            );
+        }
+        result.camera_model.clone_from(&reference.camera_model);
+        assert_eq!(result, reference);
+    }
 }
 
 #[test]

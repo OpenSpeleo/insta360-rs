@@ -44,13 +44,15 @@ compatibility; they do not fully describe V3 or V6.
 One reviewed registry identifies ONE, ONE X, ONE R/RS, ONE X2, X3, X4, X4 Air,
 X5/A3, and X6/C9 aliases and maps their evidence-backed lens IDs to optical
 setups, full FOV, blend angle, accepted projection generations, and optional
-source-mask recipes. Every value retains header or static-binary provenance.
-Shared lens identifiers remain camera-scoped; when a camera name is absent, a
-value is accepted only when all matching registry records agree. An omitted or
-empty camera name permits this lookup. A nonempty undecodable camera name or an
-invalid wire type for field 2 on either original blocks calibration, including a
-manual accessory selection. The original declaration, reported accessory
-settings and encoded packets remain available for inspection.
+source-mask recipes. Every value retains header or static-binary provenance. A
+known camera selects its own optical data. With an absent or unrecognized name,
+the resolver uses a unique optical family or compatible shared lens geometry. A
+declared unrecognized name remains `CameraModel::Unknown(name)` through
+calibration and rendering. The inferred optics do not change the product
+identity. A nonempty undecodable camera name or an invalid wire type for field 2
+on either original blocks calibration, including a manual accessory selection.
+The original declaration, reported accessory settings and encoded packets remain
+available for inspection.
 
 Studio 6.1.2 takes precedence when its projection or conversion code differs
 from older SDKs. Addresses in the Studio sections refer to the arm64 slice of
@@ -63,26 +65,30 @@ and A3 for X5.
 Alias matching ignores punctuation and spacing and folds ASCII case. It keeps
 letters and digits from other scripts. Dropping them could silently turn a name
 like `Insta360 X4 Ａｉｒ` into X4 and admit the wrong motion profile. An
-unrecognized spelling remains unsupported. This rule adds no camera aliases.
+unrecognized spelling retains its original identity. Camera aliases and optical
+compatibility are independent.
 
 `profile::inspection_camera` exposes additional identities from a declared
 camera name. `profile::camera_references` lists the evidence, including Nano,
 Nano S, Air, 4K, Lite, ONE H, PC, DM and Antigravity A1. EVO requires tag 32 to
 declare 360 degrees consistently. Sphere guard 59 overlaps ONE R and RS, and PC
-lens 33 needs a lens-version discriminator. These additional names retain
-`CameraModel::Unknown` and fail calibration explicitly. A named camera never
-inherits a different family's geometry solely from a shared ID. No matching
-profile for Pro or Titan was established in this worker registry. ONE RS 63, X2
-spherical housings 53/54 and unregistered supplier variants also lack a
-qualified conversion path. An identity alone cannot establish that an individual
-file has two panoramic views or a supported offset. The capture declaration V8
-remains inspectable without a V8 projector.
+lens 33 needs a lens-version discriminator. Those two ambiguous combinations
+give a calibration error. Other compatible offsets on additional cameras can use
+the same optical resolver. No matching profile for Pro or Titan was established
+in this worker registry. ONE RS 63, X2 spherical housings 53/54 and unregistered
+supplier variants also lack a conversion path. An identity alone cannot
+establish that an individual file has two panoramic views or a supported offset.
+The capture declaration V8 remains inspectable without a V8 projector.
 
 Optical inspection compares housing, environment and lens-accessory identities
-separately from render geometry. Shared lens IDs 86/87 identify the invisible
-dive housing in water/air without a camera name, while rendering still requires
-the camera name for profile selection. The early Studio dispatch for 86/87
-shares the same contours on X3 and X4.
+separately from render geometry. `profile::optical_lens_profile` resolves a
+shared ID when the optical setup, field of view, blend and mask agree. Both
+renderers therefore use the same contours for invisible dive housing IDs 86/87
+on X3, X4 and cameras without a recognized name. A bare 71 still requires
+disambiguation because its rear mask differs between X3 and X4. Conversion from
+V6 lens 71 to the invisible housing can use the shared curve and target geometry
+even without a camera name. The housing replaces the bare mask. Regression tests
+compare named and unnamed masks, conversions and exported pixels.
 
 The registry is not a calibration database. The recording's current/original
 offset remains the sole source of per-unit intrinsics, distortion, principal

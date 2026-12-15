@@ -706,7 +706,11 @@ fn ambiguous_packed_geometry_and_legacy_metadata_mismatch_fail_before_output() {
     let renamed = directory.path().join("unknown.insv");
     fs::copy(&inputs.paths()[0], &renamed).unwrap();
     let unknown = RecordingSequence::single(InputSet::new(vec![renamed]).unwrap()).unwrap();
-    assert!(PairedReader::open(&unknown, Duration::ZERO).is_err());
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut reader = PairedReader::open(&unknown, Duration::ZERO).unwrap();
+    assert_lens_colors(&reader.next_pair(&cancel).unwrap().unwrap());
+    let mut preview = PairedPreviewReader::new(&unknown, PreviewAcceleration::Software).unwrap();
+    assert_lens_colors(&preview.frame_at(Duration::ZERO, cancel).unwrap());
 
     let other = tempfile::tempdir().unwrap();
     let pair = fixture(
@@ -1192,6 +1196,26 @@ fn paired_cooling_selection_uses_both_lenses_and_only_supported_cameras() {
 }
 
 #[test]
+fn split_automatic_optics_consider_both_lenses_without_overriding_recorded_choices() {
+    use insta360_rs::media::resolve_chapter_calibration;
+    let dir = tempfile::tempdir().unwrap();
+    let replace = split_lens_fixture(dir.path());
+    let auto: &[u8] = &[0xa0, 4, 6];
+    let bare: &[u8] = &[0xa0, 4, 0];
+    let error = |fields| {
+        let sequence = replace("X5", 113, fields);
+        resolve_chapter_calibration(&sequence.chapters[0], &config(), &AtomicBool::new(false))
+            .unwrap_err()
+            .to_string()
+    };
+    // The solid red and blue test images have no reliable overlap features.
+    assert!(error([auto, auto]).contains("No reliable accessory match"));
+    for fields in [[auto, bare], [bare, auto]] {
+        assert!(error(fields).contains("no conclusive guard result"));
+    }
+}
+
+#[test]
 fn camera_aliases_keep_unrecognized_letters_and_digits_out_of_known_profiles() {
     use insta360_rs::calibration::OffsetSource::Current;
     use insta360_rs::container::decode_metadata_record;
@@ -1210,17 +1234,32 @@ fn camera_aliases_keep_unrecognized_letters_and_digits_out_of_known_profiles() {
         bytes(&mut wire, 2, name.as_bytes());
         let mut metadata = decode_metadata_record(&wire).unwrap();
         assert!(
-            CameraMotionProfile::from_metadata(&metadata).is_err(),
+            CameraMotionProfile::from_metadata(&metadata).is_ok(),
             "{name}"
         );
         assert!(metadata.camera_profile().is_none(), "{name}");
         assert!(inspection_camera(&metadata).is_none(), "{name}");
         bytes(&mut wire, 111, offset(lens, 6).as_bytes());
         metadata = decode_metadata_record(&wire).unwrap();
-        assert!(matches!(
-            resolver.resolve_metadata(&metadata, &OpticalSelection::default(), Current),
-            Err(insta360_rs::Error::UnsupportedCamera(_))
-        ));
+        assert!(
+            CameraMotionProfile::from_metadata(&metadata).is_ok(),
+            "{name}"
+        );
+        let resolved = resolver.resolve_metadata(&metadata, &OpticalSelection::default(), Current);
+        if lens == 71 {
+            // X3 and X4 require different masks for this shared source.
+            assert!(matches!(
+                resolved,
+                Err(insta360_rs::Error::MissingCalibration(_))
+            ));
+        } else {
+            let calibration = resolved.unwrap();
+            calibration.validate_for_stitching().unwrap();
+            assert_eq!(
+                calibration.camera_model,
+                Some(CameraModel::Unknown(name.into()))
+            );
+        }
     }
     let mut wire = Vec::new();
     bytes(&mut wire, 2, "Insta360™\u{a0}X4–Air".as_bytes());
@@ -1243,7 +1282,7 @@ fn malformed_camera_cannot_inherit_a_unique_lens_profile() {
         (&[][..], true),
         (&[18, 0], true),
         (b"\x12\x02A3", true),
-        (b"\x12\x03XYZ", false),
+        (b"\x12\x03XYZ", true),
         (b"\x12\x03A3\xff", false),
         (&[16, 1], false),
     ] {
@@ -1255,7 +1294,12 @@ fn malformed_camera_cannot_inherit_a_unique_lens_profile() {
         for selection in [OpticalSelection::default(), explicit] {
             let value = resolver.resolve_metadata(&metadata, &selection, Current);
             if supported {
-                assert_eq!(value.unwrap().camera_model, Some(CameraModel::X5));
+                let expected = if metadata.camera_name.as_deref() == Some("XYZ") {
+                    CameraModel::Unknown("XYZ".into())
+                } else {
+                    CameraModel::X5
+                };
+                assert_eq!(value.unwrap().camera_model, Some(expected));
             } else {
                 assert!(
                     matches!(value, Err(insta360_rs::Error::UnsupportedCamera(_))),
@@ -3058,6 +3102,39 @@ fn retained_seam_geometry_rejects_reinspection_of_a_replaced_file() {
         replacement.render_with_stitch_plan(&first, projection, plan, &cancel),
         Err(insta360_rs::Error::InvalidMedia(_))
     ));
+}
+
+#[cfg(feature = "ai-stitching")]
+#[test]
+fn ai_stitching_renders_earlier_and_unregistered_panoramic_cameras() {
+    use insta360_rs::media::RecordingFrameRenderer;
+    use insta360_rs::SeamMode;
+    let cancel = AtomicBool::new(false);
+    for (name, lens, version) in [("Insta360 ONE X2", 41, 3), ("Future Panorama", 113, 6)] {
+        let directory = tempfile::tempdir().unwrap();
+        let inputs = fixture(
+            directory.path(),
+            name,
+            lens,
+            version,
+            Layout::Tracks,
+            2,
+            "0",
+            false,
+        );
+        let sequence = RecordingSequence::single(inputs).unwrap();
+        let mut reader = PairedReader::open(&sequence, Duration::ZERO).unwrap();
+        let first = reader.next_pair(&cancel).unwrap().unwrap();
+        let mut settings = config();
+        settings.seam_mode = SeamMode::Ai;
+        let mut renderer = RecordingFrameRenderer::new(sequence, settings).unwrap();
+        let size = EquirectangularProjection {
+            width: 64,
+            height: 32,
+        };
+        let still = renderer.render(&first, size, &cancel).unwrap();
+        assert_eq!(still.stitch_plan.unwrap().mode(), SeamMode::Ai, "{name}");
+    }
 }
 
 #[test]
