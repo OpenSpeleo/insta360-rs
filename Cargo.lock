@@ -697,15 +697,19 @@ dependencies = [
  "insta360-rs-data-underwater-model-a",
  "insta360-rs-data-underwater-model-b",
  "insta360-rs-data-underwater-resources",
+ "libc",
  "mnn-src",
  "pollster",
  "rayon",
+ "rustix",
  "same-file",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "thiserror",
  "wgpu",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

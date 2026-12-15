@@ -1,8 +1,7 @@
 //! Recording-wide indexed bundles of original artifacts, without per-part folders.
 
 use std::collections::BTreeMap;
-use std::fs::File;
-use std::io::{BufReader, BufWriter, Read, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
@@ -10,6 +9,7 @@ use serde_json::{json, Map, Value};
 
 use super::{Artifacts, ComponentExtraction, ProgressTracker};
 use crate::error::io_error;
+use crate::staging::WritableFile;
 use crate::{Error, Result};
 
 const CATEGORIES: [&str; 5] = [
@@ -24,8 +24,8 @@ const COPY_BUFFER_SIZE: usize = 64 * 1024;
 struct Bundle {
     payload_path: String,
     index_path: String,
-    payload: BufWriter<File>,
-    index: BufWriter<File>,
+    payload: BufWriter<WritableFile>,
+    index: BufWriter<WritableFile>,
     size: u64,
     count: usize,
 }
@@ -148,8 +148,8 @@ impl SequenceArchive {
                 .and_then(|category| self.bundles.get_mut(category))
                 .ok_or_else(|| Error::InvalidMedia("unknown extracted artifact category".into()))?;
             let source = source_root.root.join(relative);
-            let file = source_root.open(&source)?;
-            let mut reader = BufReader::new(file);
+            let (file, stamp) = source_root.open(&source)?;
+            let mut reader = file.take(stamp.length);
             let offset = bundle.size;
             loop {
                 progress.check()?;
@@ -170,6 +170,10 @@ impl SequenceArchive {
                 bundle.size = size;
                 progress.copied(count)?;
             }
+            if reader.limit() != 0 {
+                return Err(io_error(&source, std::io::ErrorKind::UnexpectedEof.into()));
+            }
+            stamp.verify(&source).map_err(|e| io_error(&source, e))?;
             let reference = json!({
                 "path": bundle.payload_path,
                 "offset": offset,
@@ -201,19 +205,13 @@ impl SequenceArchive {
     }
 
     /// Flushes every category before its containing staging directory is published.
-    pub(super) fn finish(self) -> Result<ComponentExtraction> {
+    pub(super) fn finish(self, staging: &mut Artifacts) -> Result<ComponentExtraction> {
         let mut description = Map::new();
         let mut files = Vec::with_capacity(CATEGORIES.len() * 2);
         let mut count = 0_usize;
-        for (category, mut bundle) in self.bundles {
-            bundle
-                .payload
-                .flush()
-                .map_err(|error| io_error(self.root.join(&bundle.payload_path), error))?;
-            bundle
-                .index
-                .flush()
-                .map_err(|error| io_error(self.root.join(&bundle.index_path), error))?;
+        for (category, bundle) in self.bundles {
+            staging.finish_buffered(bundle.payload)?;
+            staging.finish_buffered(bundle.index)?;
             count = count
                 .checked_add(bundle.count)
                 .ok_or_else(|| Error::InvalidMedia("artifact count overflow".into()))?;
@@ -254,11 +252,9 @@ mod tests {
     use tempfile::tempdir;
 
     fn artifact(root: &mut Artifacts, name: &str, bytes: &[u8]) -> PathBuf {
-        root.create(Path::new(name))
-            .unwrap()
-            .write_all(bytes)
-            .unwrap();
-        root.finish(Path::new(name)).unwrap();
+        let mut writer = root.create(Path::new(name)).unwrap();
+        writer.write_all(bytes).unwrap();
+        root.finish(writer).unwrap();
         PathBuf::from(name)
     }
 
@@ -319,7 +315,7 @@ mod tests {
                 &mut progress,
             )
             .expect("second append");
-        let component = archive.finish().expect("finish");
+        let component = archive.finish(&mut staging).expect("finish");
         assert_eq!(component.item_count, 7);
         assert_eq!(component.files.len(), 10);
         for (source, files, references) in [
@@ -346,6 +342,53 @@ mod tests {
         assert_eq!(rows[1]["duration_ns"], "5000000000");
         assert_eq!(rows[1]["slice"]["offset"], first_packet.len());
         assert!(!root.join("parts").exists());
+    }
+
+    #[test]
+    fn changed_artifact_is_bounded_and_never_indexed() {
+        for truncate in [false, true] {
+            let temp = tempdir().unwrap();
+            let mut staging = Artifacts::fixture(&temp.path().join("output"));
+            let mut source = Artifacts::fixture(&temp.path().join("source"));
+            let original = vec![1; 2 * COPY_BUFFER_SIZE + 7];
+            let relative = artifact(&mut source, "streams/packets.bin", &original);
+            let path = source.root.join(&relative);
+            let changed = if truncate {
+                COPY_BUFFER_SIZE
+            } else {
+                original.len() + 4096
+            };
+            let mut archive = SequenceArchive::new(&mut staging).unwrap();
+            let cancelled = AtomicBool::new(false);
+            let mut callback = |event: super::super::ExtractionProgress| {
+                if event.bytes_copied == COPY_BUFFER_SIZE as u64 {
+                    fs::OpenOptions::new()
+                        .write(true)
+                        .open(&path)
+                        .unwrap()
+                        .set_len(changed as u64)
+                        .unwrap();
+                }
+            };
+            let mut progress = ProgressTracker::new(&cancelled, &mut callback, 1, 0);
+            // Make the real first-chunk progress notification due immediately.
+            progress.last_emitted -= Duration::from_secs(1);
+            let result = archive.append(
+                &source,
+                0,
+                0,
+                Duration::ZERO,
+                Duration::ZERO,
+                &[relative],
+                &mut progress,
+            );
+            assert_eq!(path.metadata().unwrap().len(), changed as u64);
+            let bundle = &archive.bundles["streams"];
+            assert_eq!(bundle.size, original.len().min(changed) as u64);
+            assert!(result.is_err());
+            assert_eq!(bundle.count, 0);
+            assert!(bundle.index.buffer().is_empty());
+        }
     }
 
     #[test]
@@ -400,7 +443,7 @@ mod tests {
             ),
             Err(Error::Cancelled)
         ));
-        let component = archive.finish().expect("finish");
+        let component = archive.finish(&mut staging).expect("finish");
         assert_eq!(component.item_count, 0);
         for category in CATEGORIES {
             assert!(root.join("metadata").join(category).is_dir());

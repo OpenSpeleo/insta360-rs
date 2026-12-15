@@ -1,4 +1,4 @@
-use super::{ExportDirectory, VideoDestination};
+use super::{DirectoryPlan, PublishedVideo, VideoDestination};
 use std::time::Instant;
 
 use crate::{
@@ -11,7 +11,7 @@ use super::{ExportContext, ExportEvent, ExportPhase, ExportProgress};
 pub(super) fn export_frames(
     inputs: InputSet,
     config: StitchConfig,
-    output_dir: ExportDirectory,
+    output_dir: DirectoryPlan,
     selection: FrameSelection,
     options: ImageExportOptions,
     context: ExportContext,
@@ -37,7 +37,7 @@ pub(super) fn export_video(
     output: VideoDestination,
     options: VideoExportOptions,
     context: ExportContext,
-) -> Result<ExportResult> {
+) -> Result<(ExportResult, PublishedVideo)> {
     let started = Instant::now();
     context.check_cancelled()?;
     context.emit(ExportEvent::Progress(ExportProgress {

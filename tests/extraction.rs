@@ -634,6 +634,7 @@ fn unpack_preserves_late_additions_on_completion_or_cancellation() {
     check_archive_collision("metadata/metadata/recording.json", false);
     check_archive_collision("metadata/metadata/recording.json", true);
     check_archive_collision("unrelated", false);
+    check_archive_collision("unrelated", true);
 }
 
 #[test]
@@ -679,7 +680,14 @@ fn check_archive_collision(relative: &str, cancel: bool) {
         assert!(result.is_err());
     }
     assert!(!output.exists());
-    assert_eq!(fs::read(replacement.unwrap()).unwrap(), b"keep");
+    let replacement = replacement.unwrap();
+    assert_eq!(fs::read(&replacement).unwrap(), b"keep");
+    if relative == "unrelated" {
+        assert_eq!(
+            fs::read_dir(replacement.parent().unwrap()).unwrap().count(),
+            1
+        );
+    }
 }
 
 #[test]
@@ -812,6 +820,82 @@ fn extraction_rejects_a_replaced_source_with_matching_length_and_time() {
         Err(insta360_rs::Error::InvalidMedia(reason)) if reason.contains("input changed")
     ));
     assert!(!output.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn extraction_rejects_a_source_pipe_without_waiting_for_a_writer() {
+    use std::os::unix::fs::{symlink, FileTypeExt};
+    use std::sync::mpsc;
+    let temp = tempdir().unwrap();
+    let source = temp.path().join("recording.insv");
+    if fixture(&source).is_none() {
+        return;
+    }
+    let original = temp.path().join("original.insv");
+    let bytes = fs::read(&source).unwrap();
+    let selected = temp.path().join("selected.insv");
+    symlink(&source, &selected).unwrap();
+    let inputs = InputSet::new(vec![selected.clone()]).unwrap();
+    let media = MediaSource::open(inputs.clone()).unwrap();
+    let stream = media.video_streams().next().unwrap();
+    assert_eq!(
+        inputs.open_file(0).unwrap().metadata().unwrap().len(),
+        bytes.len() as u64
+    );
+    let output = temp.path().join("output");
+    let install_pipe = || {
+        fs::rename(&source, &original).unwrap();
+        assert!(Command::new("mkfifo")
+            .arg(&source)
+            .status()
+            .unwrap()
+            .success());
+    };
+    for already_open in [true, false] {
+        std::thread::scope(|scope| {
+            let (swapped, ready) = mpsc::channel();
+            let (finished, result) = mpsc::channel();
+            let (inputs, original, output, selected) = (&inputs, &original, &output, &selected);
+            let worker = scope.spawn(move || {
+                if already_open {
+                    let extraction =
+                        extract_controlled(inputs, output, &AtomicBool::new(false), |p| {
+                            if p.phase == ExtractionPhase::Streams && !original.exists() {
+                                install_pipe();
+                                swapped.send(()).unwrap();
+                            }
+                        });
+                    assert!(extraction.is_err());
+                } else {
+                    install_pipe();
+                    swapped.send(()).unwrap();
+                    assert!(inputs.open_file(0).is_err());
+                    assert!(stream.open_packets().is_err());
+                    assert!(extract(inputs, output).is_err());
+                    assert!(InputSet::new(vec![selected.clone(), original.to_owned()]).is_err());
+                }
+                finished.send(()).unwrap();
+            });
+            ready.recv().unwrap();
+            let completed = result.recv_timeout(Duration::from_secs(5));
+            // Release a blocking open on regression so the worker can exit.
+            let _release = completed.is_err().then(|| {
+                fs::File::options()
+                    .read(true)
+                    .write(true)
+                    .open(&source)
+                    .unwrap()
+            });
+            worker.join().unwrap();
+            completed.expect("source verification waited for a pipe writer");
+        });
+        assert!(source.symlink_metadata().unwrap().file_type().is_fifo());
+        assert_eq!(fs::read(&original).unwrap(), bytes);
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 3);
+        fs::remove_file(&source).unwrap();
+        fs::rename(&original, &source).unwrap();
+    }
 }
 
 #[test]
@@ -2125,4 +2209,16 @@ fn cli_extract_returns_a_completed_manifest() {
     assert!(report.manifest_path.is_file());
     assert!(report.stream_count >= 4);
     assert_eq!(report.record_count, 3);
+}
+
+#[test]
+fn sequence_rejects_modified_active_motion_record() {
+    for cancel in [false, true] {
+        check_staged_tree_change(true, cancel, ExtractionPhase::Finalizing, |stage, _| {
+            let path = stage.join("metadata/metadata/motion.jsonl");
+            assert_eq!(path.metadata().unwrap().len(), 0);
+            fs::write(&path, b"preserve").unwrap();
+            path
+        });
+    }
 }

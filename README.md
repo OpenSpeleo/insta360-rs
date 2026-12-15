@@ -53,7 +53,7 @@ those assets does not imply that their algorithms are implemented or qualified.
 - Runs calibrated stitching on CPU everywhere or through native `wgpu`
   Metal/D3D12/Vulkan compute backends.
 - Provides progress events, cancellation, bounded pipeline queues, whole-job
-  GPU-to-CPU fallback, and atomic output publication.
+  GPU-to-CPU fallback, and verified output publication.
 - Offers PyO3 bindings for standard CPython 3.11+ and free-threaded CPython
   3.15+.
 
@@ -346,8 +346,11 @@ insta360-rs extract \
 
 `extract` accepts exactly one or two inputs and no stitch, color, quality, or
 GPU options. With two inputs it validates and orders `_00_` before `_10_`. The
-destination must be absent or an empty, non-symlink directory; sibling staging
-is atomically published only after every input succeeds.
+destination must be absent or an empty, non-symlink directory. Extraction checks
+every staged input before publication. Windows keeps an existing empty directory
+on NTFS or ReFS and moves the manifest last. See
+[publication and recovery](docs/extraction.md#publication-and-recovery) before
+retrying an interrupted transfer.
 
 Each source is written below `input-00`, `input-01`, and so on. Every stream
 directory contains `packets.bin`, `packets.jsonl`, `extradata.bin`,
@@ -438,7 +441,8 @@ timestamp zero. Omit `--duration` to continue to the end.
 During export, `<output>.insta360-rs-part` is deliberately incomplete and will
 usually not open in VLC even if renamed to `.mp4`: FFmpeg has not written the
 MP4 trailer. On success the encoder is flushed, the trailer is written, and the
-temporary file is atomically renamed. Failure or cancellation removes it.
+temporary file is renamed into a vacant destination. Failure or cancellation
+removes the working file only when the job can still verify ownership.
 
 ### CLI options
 

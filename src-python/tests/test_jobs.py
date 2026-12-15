@@ -118,6 +118,20 @@ class ExportJobIntegrationTests(ExportFixtureMixin, unittest.TestCase):
         self.assertIsNone(job.cancel())
         self.assertEqual(list((self.root / "frames").iterdir()), [])
 
+    def test_selection_errors_are_reported_by_the_job(self):
+        occupied = self.root / "occupied"
+        occupied.write_bytes(b"preserved")
+        for job in (
+            self.start_frames("occupied"),
+            api.start_export_video(
+                self.source, occupied / "output.mp4", config=cpu_config()
+            ),
+        ):
+            self.assertIsInstance(job, api.ExportJob)
+            with self.assertRaises(api.Insta360IOError):
+                job.wait()
+            self.assertEqual(occupied.read_bytes(), b"preserved")
+
     def test_cancellation_is_idempotent_and_removes_partial_files(self):
         job = api.start_export_frames(
             self.source,

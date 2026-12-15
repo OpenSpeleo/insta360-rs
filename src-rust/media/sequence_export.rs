@@ -275,12 +275,8 @@ pub(super) fn export_video(
     options: VideoExportOptions,
     context: ExportContext,
     started: Instant,
-) -> Result<ExportResult> {
+) -> Result<(ExportResult, PublishedVideo)> {
     let requested = config.backend;
-    let VideoDestination {
-        path: output,
-        mut directory,
-    } = output;
     run_with_backend_fallback(
         requested,
         &context,
@@ -289,15 +285,7 @@ pub(super) fn export_video(
             let mut config = config.clone();
             config.backend = selected;
             export_attempt(
-                &sequence,
-                &config,
-                &output,
-                &mut directory,
-                &options,
-                &context,
-                started,
-                reported,
-                fallback,
+                &sequence, &config, &output, &options, &context, started, reported, fallback,
             )
         },
     )
@@ -307,20 +295,19 @@ pub(super) fn export_video(
 fn export_attempt(
     sequence: &RecordingSequence,
     config: &StitchConfig,
-    output: &Path,
-    directory: &mut ExportDirectory,
+    output: &VideoDestination,
     options: &VideoExportOptions,
     context: &ExportContext,
     started: Instant,
     requested: ProcessingBackend,
     fallback: Option<GpuFailure>,
-) -> Result<ExportResult> {
+) -> Result<(ExportResult, PublishedVideo)> {
     context.check_cancelled()?;
     let first = sequence
         .chapters
         .first()
         .ok_or_else(|| Error::InvalidMedia("recording sequence is empty".into()))?;
-    validate_video_export_config(&first.inputs, output, options)?;
+    validate_video_export_config(&first.inputs, output.path(), options)?;
     ffmpeg::init().map_err(|error| media_error("initializing FFmpeg", error))?;
     // Runtime GPU opening uses the typed failure path for whole-job Auto retry.
     let mut stitcher = StitchSession::select(config.backend, requested, fallback, context)?;
@@ -470,7 +457,6 @@ fn export_attempt(
                 }
                 let opened = HevcWriter::new_with_audio(
                     output,
-                    directory,
                     panorama.width(),
                     panorama.height(),
                     report.frame_rate,
@@ -535,16 +521,19 @@ fn export_attempt(
         started,
     );
     let video_bit_depth = Some(writer.encoder_report.bit_depth);
-    writer.finish(context)?;
-    Ok(ExportResult {
-        warnings: context.warnings(),
-        video_bit_depth,
-        outputs: vec![output.to_path_buf()],
-        frames_written,
-        elapsed: started.elapsed(),
-        backend: stitcher.report,
-        optics: last_optics,
-    })
+    let video = writer.finish(context)?;
+    Ok((
+        ExportResult {
+            warnings: context.warnings(),
+            video_bit_depth,
+            outputs: vec![output.path().to_path_buf()],
+            frames_written,
+            elapsed: started.elapsed(),
+            backend: stitcher.report,
+            optics: last_optics,
+        },
+        video,
+    ))
 }
 
 struct ProgressGate {

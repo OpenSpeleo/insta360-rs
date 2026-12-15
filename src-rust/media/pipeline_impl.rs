@@ -1,7 +1,7 @@
 use std::borrow::Cow;
-use std::fs::File;
+use std::ffi::{OsStr, OsString};
 use std::io::{BufWriter, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -20,13 +20,14 @@ use crate::{
     VideoExportOptions,
 };
 
+use super::destination::publication_error;
 use super::stabilization::{FileStabilizer, MotionSelection};
 use super::{
-    temporary_output_path, ExportContext, ExportDirectory, ExportEvent, ExportPhase,
-    ExportProgress, PublishedVideo, VideoDestination,
+    temporary_output_path, DirectoryPlan, ExportContext, ExportEvent, ExportPhase, ExportProgress,
+    MuxOutput, PublishedVideo, VideoDestination,
 };
 use crate::motion::FrameMotion;
-use crate::staging::{FileStamp, Rollback, StagedFile};
+use crate::staging::{OutputDirectory, Rollback, WritableFile};
 use crate::stitch::{PreparedStitchPlan, StitchPlanner, StitchSource};
 use crate::stream::{
     allocate_video_frame, convert_scaled_rgb, scale_video_frame, set_scaler_color, RgbScaler,
@@ -105,7 +106,7 @@ fn run_with_backend_fallback<T>(
 pub(super) fn export_frames(
     inputs: InputSet,
     config: StitchConfig,
-    mut directory: ExportDirectory,
+    directory: DirectoryPlan,
     selection: FrameSelection,
     options: ImageExportOptions,
     context: ExportContext,
@@ -122,7 +123,7 @@ pub(super) fn export_frames(
             export_frames_attempt(
                 inputs.clone(),
                 attempt_config,
-                &mut directory,
+                &directory,
                 &selection,
                 options.clone(),
                 context.clone(),
@@ -138,7 +139,7 @@ pub(super) fn export_frames(
 fn export_frames_attempt(
     inputs: InputSet,
     config: StitchConfig,
-    directory: &mut ExportDirectory,
+    directory: &DirectoryPlan,
     selection: &FrameSelection,
     options: ImageExportOptions,
     context: ExportContext,
@@ -200,7 +201,9 @@ fn export_frames_attempt(
     )));
     let total = selection.len() as u64;
 
-    let directory = directory.prepare()?;
+    let directory = directory
+        .prepare()
+        .map_err(|e| crate::error::io_error(directory.path(), e))?;
 
     // Selection errors historically leave an empty output directory after
     // successful media preparation, including for asynchronous callers.
@@ -211,7 +214,7 @@ fn export_frames_attempt(
         ImageFormat::Jpeg => "jpg",
     };
     let mut outputs = Vec::with_capacity(selection.len());
-    let mut created_outputs = Rollback::for_directory(directory);
+    let mut created_outputs = Rollback::for_directory(&directory);
     let mut last_progress_frame = 0_u64;
     let mut synchronized_index = 0_u64;
     let mut previous_source_time = None;
@@ -285,12 +288,16 @@ fn export_frames_attempt(
                 media_time,
                 started,
             );
-            let output = directory
-                .checked()
-                .map_err(|error| crate::error::io_error(directory.path(), error))?
-                .join(format!("frame_{output_key}.{extension}"));
-            write_image_atomically(&output, &panorama, &options, &context, &mut created_outputs)?;
-            outputs.push(output);
+            let name = format!("frame_{output_key}.{extension}");
+            write_image_atomically(
+                &directory,
+                OsStr::new(&name),
+                &panorama,
+                &options,
+                &context,
+                &mut created_outputs,
+            )?;
+            outputs.push(directory.path().join(name));
         }
         if selection.is_complete() {
             break;
@@ -313,7 +320,11 @@ fn export_frames_attempt(
         None,
         started,
     );
-    let result = ExportResult {
+    created_outputs.commit_with_checkpoints(
+        || context.check_cancelled(),
+        |e| crate::error::io_error(directory.path(), e),
+    )?;
+    Ok(ExportResult {
         warnings: context.warnings(),
         video_bit_depth: None,
         frames_written: outputs.len() as u64,
@@ -321,13 +332,7 @@ fn export_frames_attempt(
         elapsed: started.elapsed(),
         backend: renderer.report().clone(),
         optics: prepared.optics,
-    };
-    let prepared = created_outputs
-        .prepare()
-        .map_err(|error| crate::error::io_error(directory.path(), error))?;
-    context.check_cancelled()?;
-    prepared.commit();
-    Ok(result)
+    })
 }
 
 #[path = "audio.rs"]
@@ -346,7 +351,7 @@ pub(super) fn export_video(
     options: VideoExportOptions,
     context: ExportContext,
     started: Instant,
-) -> Result<ExportResult> {
+) -> Result<(ExportResult, PublishedVideo)> {
     sequence_export::export_video(inputs, config, output, options, context, started)
 }
 
@@ -1580,7 +1585,7 @@ fn video_projection(
 }
 
 struct HevcWriter {
-    output: Option<ffmpeg::format::context::Output>,
+    output: MuxOutput,
     encoder: ffmpeg::encoder::Video,
     scaler: Option<ffmpeg::software::scaling::Context>,
     width: u32,
@@ -1588,8 +1593,7 @@ struct HevcWriter {
     stream_index: usize,
     time_base: ffmpeg::Rational,
     frame_rate: f64,
-    temporary: StagedFile,
-    final_path: PathBuf,
+    final_name: OsString,
     rec709_output: bool,
     is_x265: bool,
     frames_submitted: u64,
@@ -1629,11 +1633,8 @@ impl HevcWriter {
         quality: u8,
         policy: HevcEncodingPolicy,
     ) -> Result<Self> {
-        let mut directory =
-            ExportDirectory::new(final_path.parent().unwrap_or_else(|| Path::new(".")))?;
         Self::new_with_audio(
-            final_path,
-            &mut directory,
+            &VideoDestination::new(final_path)?,
             width,
             height,
             frame_rate,
@@ -1643,10 +1644,8 @@ impl HevcWriter {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn new_with_audio(
-        final_path: &Path,
-        directory: &mut ExportDirectory,
+        destination: &VideoDestination,
         width: u32,
         height: u32,
         frame_rate: f64,
@@ -1669,13 +1668,13 @@ impl HevcWriter {
             }));
         }
 
-        directory.prepare()?;
-        let (temporary, file) = create_output(final_path)?;
-        // Keep the exclusively created file open. Reopening a relative name
-        // such as "file:clip.mp4" through FFmpeg would parse it as a URL.
-        let io = ffmpeg::format::context::StreamIo::from_write_seek(file)
-            .map_err(|error| media_error("opening seekable MP4 output", error))?;
-        let mut output = ffmpeg::format::output_to_stream(io, None, Some("mp4"))
+        let directory = destination
+            .directory()
+            .prepare()
+            .map_err(|e| crate::error::io_error(destination.directory().path(), e))?;
+        let file = create_output(&directory, destination.name())?;
+        // A stream keeps filesystem names such as "file:clip.mp4" out of the URL parser.
+        let mut output = MuxOutput::new(file, "mp4")
             .map_err(|error| media_error("creating the MP4 muxer", error))?;
         let global_header = output
             .format()
@@ -1774,7 +1773,7 @@ impl HevcWriter {
             Some(rgb_to_yuv_scaler(width, height)?)
         };
         Ok(Self {
-            output: Some(output),
+            output,
             encoder,
             scaler,
             width,
@@ -1782,8 +1781,7 @@ impl HevcWriter {
             stream_index,
             time_base,
             frame_rate,
-            temporary,
-            final_path: final_path.to_path_buf(),
+            final_name: destination.name().to_owned(),
             rec709_output: policy.converted_rec709,
             is_x265: codec.name() == "libx265",
             frames_submitted: 0,
@@ -1939,10 +1937,7 @@ impl HevcWriter {
             .position(|track| track.source_index == packet.stream())
             .ok_or_else(|| Error::InvalidMedia("audio packet refers to an unknown track".into()))?;
         let output_index = self.audio_indices[track_index];
-        let output = self
-            .output
-            .as_mut()
-            .expect("writer remains open until finalization");
+        let output = &mut self.output;
         let time_base = output
             .stream(output_index)
             .expect("created audio stream")
@@ -2112,14 +2107,15 @@ impl HevcWriter {
             let mut packet = ffmpeg::Packet::empty();
             match self.encoder.receive_packet(&mut packet) {
                 Ok(()) => {}
-                Err(ffmpeg::Error::Other { errno }) if errno == ffmpeg::ffi::EAGAIN => break,
-                Err(ffmpeg::Error::Eof) => break,
+                Err(ffmpeg::Error::Other { errno })
+                    if errno == ffmpeg::ffi::EAGAIN && !self.flushing =>
+                {
+                    break
+                }
+                Err(ffmpeg::Error::Eof) if self.flushing => break,
                 Err(error) => return Err(media_error("receiving an HEVC packet", error)),
             }
-            let output = self
-                .output
-                .as_mut()
-                .expect("output remains open until finish");
+            let output = &mut self.output;
             let output_time_base = output
                 .stream(self.stream_index)
                 .expect("created stream remains present")
@@ -2142,41 +2138,16 @@ impl HevcWriter {
         Ok(())
     }
 
-    fn finish(mut self, context: &ExportContext) -> Result<()> {
+    fn finish(mut self, context: &ExportContext) -> Result<PublishedVideo> {
         context.check_cancelled()?;
         self.encoder
             .send_eof()
             .map_err(|error| media_error("flushing the HEVC encoder", error))?;
         self.flushing = true;
         self.drain_packets()?;
-        self.output
-            .as_mut()
-            .expect("output remains open until finish")
-            .write_trailer()
-            .map_err(|error| media_error("writing the MP4 trailer", error))?;
-        // SAFETY: the muxer owns this writable AVIOContext. Destruction cannot
-        // report a buffered write failure, so flush and check it before publish.
-        unsafe {
-            let io = (*self.output.as_mut().expect("open output").as_mut_ptr()).pb;
-            if !io.is_null() {
-                ffmpeg::ffi::avio_flush(io);
-                if (*io).error < 0 {
-                    return Err(media_error(
-                        "flushing the MP4 output",
-                        ffmpeg::Error::from((*io).error),
-                    ));
-                }
-            }
-        }
-        drop(self.output.take());
+        let temporary = self.output.finish()?;
         context.check_cancelled()?;
-        let video = PublishedVideo::capture(&self.temporary, &self.final_path)
-            .map_err(|error| crate::error::io_error(&self.final_path, error))?;
-        publish_output(self.temporary, &self.final_path)?;
-        context
-            .video
-            .set(video)
-            .map_err(|_| Error::Media("video already published".into()))
+        PublishedVideo::publish(temporary, &self.final_name)
     }
 }
 
@@ -2216,21 +2187,25 @@ fn copy_rgb_into_frame(rgb: &[u8], frame: &mut ffmpeg::frame::Video) -> Result<(
 }
 
 fn write_image_atomically(
-    output: &Path,
+    directory: &OutputDirectory,
+    name: &OsStr,
     panorama: &crate::PanoramaFrame,
     options: &ImageExportOptions,
     context: &ExportContext,
     created: &mut Rollback,
 ) -> Result<()> {
     context.check_cancelled()?;
+    let output = directory.path().join(name);
     if output.exists() {
         return Err(Error::InvalidMedia(format!(
             "refusing to overwrite existing output {}",
             output.display()
         )));
     }
-    let (guard, file) = create_output(output)?;
-    let mut writer = BufWriter::new(file);
+    let temporary = temporary_output_path(Path::new(name));
+    let mut file = WritableFile::checked_content(directory, temporary.as_os_str())
+        .map_err(|e| crate::error::io_error(directory.path().join(temporary), e))?;
+    let mut writer = BufWriter::new(&mut file);
     match options.format {
         ImageFormat::Png => image::codecs::png::PngEncoder::new(&mut writer)
             .write_image(
@@ -2253,35 +2228,27 @@ fn write_image_atomically(
     }
     writer
         .flush()
-        .and_then(|()| writer.get_ref().sync_all())
-        .map_err(|error| crate::error::io_error(guard.path(), error))?;
-    // Capture the encoded file before closing it. A path lookup here could
-    // record someone else's file for rollback on cancellation or CPU retry.
-    let stamp = FileStamp::capture(writer.get_ref())
-        .map_err(|error| crate::error::io_error(guard.path(), error))?;
+        .map_err(|error| crate::error::io_error(writer.get_ref().path(), error))?;
     drop(writer);
+    file.sync_all()
+        .map_err(|error| crate::error::io_error(file.path(), error))?;
+    let sealed = file
+        .finish()
+        .map_err(|error| crate::error::io_error(&output, error))?;
     context.check_cancelled()?;
-    publish_output(guard, output)?;
-    created.track(output.to_owned(), stamp);
-    Ok(())
+    created
+        .publish(sealed, name)
+        .map_err(|e| publication_error(&output, e))
 }
 
-fn create_output(output: &Path) -> Result<(StagedFile, File)> {
-    let path = temporary_output_path(output);
-    StagedFile::create(&path).map_err(|error| crate::error::io_error(path, error))
-}
-
-fn publish_output(temporary: StagedFile, output: &Path) -> Result<()> {
-    temporary
-        .publish_noclobber(output)
-        .map_err(|error| match error.kind() {
-            std::io::ErrorKind::AlreadyExists => Error::InvalidMedia(format!(
-                "refusing to overwrite existing output {}",
-                output.display()
-            )),
-            std::io::ErrorKind::Other => Error::Media(error.to_string()),
-            _ => crate::error::io_error(output, error),
-        })
+fn create_output(directory: &OutputDirectory, name: &OsStr) -> Result<WritableFile> {
+    #[cfg(target_os = "macos")]
+    directory
+        .require_publication()
+        .map_err(|e| crate::error::io_error(directory.path(), e))?;
+    let temporary = temporary_output_path(Path::new(name));
+    WritableFile::create(directory, temporary.as_os_str())
+        .map_err(|error| crate::error::io_error(directory.path().join(temporary), error))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -2554,8 +2521,8 @@ fn media_error(action: &str, error: ffmpeg::Error) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::staging::OutputDirectory;
     use crate::PanoramaFrame;
+    use std::fs::File;
     use std::sync::atomic::AtomicBool;
     use std::sync::Arc;
 
@@ -2565,7 +2532,6 @@ mod tests {
             cancel: Arc::new(AtomicBool::new(false)),
             events,
             warnings: Default::default(),
-            video: Default::default(),
         }
     }
 
@@ -4008,7 +3974,8 @@ mod tests {
         let mut attempt = Rollback::for_directory(&parent);
         let panorama = PanoramaFrame::new(2, 1, vec![255, 0, 0, 0, 255, 0]).unwrap();
         write_image_atomically(
-            path,
+            &parent,
+            path.file_name().unwrap(),
             &panorama,
             &ImageExportOptions::default(),
             &test_context(),
@@ -4049,6 +4016,28 @@ mod tests {
     }
 
     #[test]
+    fn still_receipt_rejects_alias_edit_with_original_attributes() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("tracked.png");
+        let attempt = publish_test_image(&path);
+        let alias = root.path().join("alias");
+        std::fs::hard_link(&path, &alias).unwrap();
+        let modified = path.metadata().unwrap().modified().unwrap();
+        let mut bytes = std::fs::read(&path).unwrap();
+        bytes[0] ^= 1;
+        std::fs::write(&alias, &bytes).unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&alias)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        assert!(attempt.verify().is_err());
+        drop(attempt);
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+    }
+
+    #[test]
     fn failed_frame_attempt_preserves_an_in_place_edit() {
         let directory = tempfile::tempdir().unwrap();
         let tracked = directory.path().join("tracked.png");
@@ -4063,7 +4052,7 @@ mod tests {
     fn frame_batch_rejects_a_replaced_directory_across_attempts() {
         let tmp = tempfile::tempdir().unwrap();
         let selected = tmp.path().join("images");
-        let mut destination = ExportDirectory::new(&selected).unwrap();
+        let destination = DirectoryPlan::new(&selected).unwrap();
         assert!(!selected.exists());
         let parent = destination.prepare().unwrap();
         let tracked = parent.checked().unwrap().join("first.png");
@@ -4089,7 +4078,7 @@ mod tests {
         let images = tmp.path().join("images");
         std::fs::create_dir(&images).unwrap();
         std::os::unix::fs::symlink(&images, &selected).unwrap();
-        let mut destination = ExportDirectory::new(&selected).unwrap();
+        let destination = DirectoryPlan::new(&selected).unwrap();
         let parent = destination.prepare().unwrap();
         assert_eq!(parent.checked().unwrap(), selected);
         let attempt = publish_test_image(&selected.join("first.png"));
@@ -4108,7 +4097,7 @@ mod tests {
         let tracked = directory.path().join("tracked.png");
         let attempt = publish_test_image(&tracked);
         let original = std::fs::read(&tracked).unwrap();
-        attempt.prepare().unwrap().commit();
+        attempt.prepare().unwrap().commit().unwrap();
         assert_eq!(std::fs::read(tracked).unwrap(), original);
     }
 
@@ -4154,14 +4143,15 @@ mod tests {
         let parent = OutputDirectory::open_selected(directory.path()).unwrap();
         let mut attempt = Rollback::for_directory(&parent);
         write_image_atomically(
-            &output,
+            &parent,
+            output.file_name().unwrap(),
             &panorama,
             &ImageExportOptions::default(),
             &test_context(),
             &mut attempt,
         )
         .expect("image output");
-        attempt.prepare().unwrap().commit();
+        attempt.prepare().unwrap().commit().unwrap();
 
         assert!(output.is_file());
         assert!(!temporary_output_path(&output).exists());
@@ -4174,12 +4164,13 @@ mod tests {
         let directory = tempfile::tempdir().expect("temp directory");
         let output = directory.path().join("panorama.mp4");
         let staging = temporary_output_path(&output);
-        let (guard, mut file) = create_output(&output).unwrap();
+        let parent = OutputDirectory::open(directory.path()).unwrap();
+        let mut file = create_output(&parent, output.file_name().unwrap()).unwrap();
         file.write_all(b"encoded video").unwrap();
-        drop(file);
+        let guard = file.finish().unwrap();
         std::fs::write(&output, b"another export").expect("competing output");
         assert!(matches!(
-            publish_output(guard, &output),
+            PublishedVideo::publish(guard, output.file_name().unwrap()),
             Err(Error::InvalidMedia(_))
         ));
         assert_eq!(
@@ -4195,17 +4186,18 @@ mod tests {
         let output = directory.path().join("frame.png");
         let barrier = std::sync::Barrier::new(2);
         std::thread::scope(|scope| {
-            let jobs = [b"first".as_slice(), b"second".as_slice()].map(|bytes| {
+            let jobs = ["first", "second"].map(|name| {
                 let output = &output;
                 let barrier = &barrier;
                 let directory = directory.path();
                 scope.spawn(move || {
-                    let staging = tempfile::NamedTempFile::new_in(directory).expect("staged file");
-                    let (guard, mut file) = StagedFile::from_tempfile(staging).unwrap();
+                    let parent = OutputDirectory::open(directory).unwrap();
+                    let mut file = create_output(&parent, OsStr::new(name)).unwrap();
+                    let bytes = name.as_bytes();
                     file.write_all(bytes).expect("complete image");
-                    drop(file);
+                    let guard = file.finish().unwrap();
                     barrier.wait();
-                    publish_output(guard, output).map(|()| bytes)
+                    PublishedVideo::publish(guard, output.file_name().unwrap()).map(|_| bytes)
                 })
             });
             let mut winners = jobs
@@ -4403,20 +4395,74 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let output = directory.path().join("frame.png");
         let staging = temporary_output_path(&output);
-        let (guard, mut file) = StagedFile::create(&staging).unwrap();
+        let parent = OutputDirectory::open(directory.path()).unwrap();
+        let mut file = create_output(&parent, output.file_name().unwrap()).unwrap();
         file.write_all(b"original").unwrap();
-        drop(file);
+        let guard = file.finish().unwrap();
         let moved = directory.path().join("moved");
         std::fs::rename(&staging, &moved).unwrap();
         std::os::unix::fs::symlink(&moved, &staging).unwrap();
 
-        assert!(matches!(
-            publish_output(guard, &output),
-            Err(Error::Media(_))
-        ));
+        let mut attempt = Rollback::for_directory(&parent);
+        let result = attempt
+            .publish(guard, output.file_name().unwrap())
+            .map_err(|e| publication_error(&output, e));
+        assert!(matches!(result, Err(Error::Media(_))));
+        drop(attempt);
         assert!(!output.exists());
         assert_eq!(std::fs::read_link(&staging).unwrap(), moved);
         assert_eq!(std::fs::read(moved).unwrap(), b"original");
+    }
+
+    fn software_writer(output: &Path) -> HevcWriter {
+        HevcWriter::new(
+            output,
+            128,
+            64,
+            30.0,
+            80,
+            HevcEncodingPolicy {
+                bit_depth: VideoBitDepth::Eight,
+                acceleration: MediaAcceleration::Software,
+                direct_bt709_yuv: false,
+                converted_rec709: false,
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn hevc_finish_requires_ffmpeg_to_release_the_seekable_writer() {
+        ffmpeg::init().unwrap();
+        if hevc_encoder_candidates(MediaAcceleration::Software).is_empty() {
+            return;
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let output = directory.path().join("movie.mp4");
+        let mut writer = software_writer(&output);
+        let panorama = PanoramaFrame::new(128, 64, vec![96; 128 * 64 * RGB_CHANNELS]).unwrap();
+        writer.write(&panorama, FrameTimestamp::Pts(0), 0).unwrap();
+
+        // A real stream-derived handle keeps the output context and its stream
+        // alive. A successful trailer alone is insufficient to publish.
+        let parameters = writer
+            .output
+            .stream(writer.stream_index)
+            .unwrap()
+            .parameters();
+        let result = writer.finish(&test_context());
+        assert!(
+            matches!(result, Err(Error::Io { ref source, .. }) if source.to_string().contains("still in use"))
+        );
+        assert!(!output.exists());
+        drop(parameters);
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 0);
+
+        let mut retry = software_writer(&output);
+        retry.write(&panorama, FrameTimestamp::Pts(0), 0).unwrap();
+        let published = retry.finish(&test_context()).unwrap();
+        published.verify().unwrap();
+        assert_eq!(std::fs::read_dir(directory.path()).unwrap().count(), 1);
     }
 
     #[test]
@@ -4428,20 +4474,7 @@ mod tests {
         for finish in [false, true] {
             let directory = tempfile::tempdir().unwrap();
             let output = directory.path().join("movie.mp4");
-            let mut writer = HevcWriter::new(
-                &output,
-                128,
-                64,
-                30.0,
-                80,
-                HevcEncodingPolicy {
-                    bit_depth: VideoBitDepth::Eight,
-                    acceleration: MediaAcceleration::Software,
-                    direct_bt709_yuv: false,
-                    converted_rec709: false,
-                },
-            )
-            .unwrap();
+            let mut writer = software_writer(&output);
             let panorama = PanoramaFrame::new(128, 64, vec![96; 128 * 64 * RGB_CHANNELS]).unwrap();
             writer.write(&panorama, FrameTimestamp::Pts(0), 0).unwrap();
             let staging = temporary_output_path(&output);

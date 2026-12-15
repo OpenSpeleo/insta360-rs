@@ -76,20 +76,18 @@ impl SequenceCopies {
                 )?;
             }
             let mut media_file = None;
-            if let Some(mut muxer) = track.muxer.take() {
-                match muxer
-                    .context
-                    .write_trailer()
-                    .and_then(|()| muxer.check_io())
-                {
-                    Ok(()) => {
+            if let Some(muxer) = track.muxer.take() {
+                match muxer.context.finish() {
+                    Ok(sealed) => {
+                        staging.register(sealed)?;
                         media_file = Some(muxer.relative.clone());
-                        files.push(muxer.relative.clone());
+                        files.push(muxer.relative);
                     }
-                    Err(error) => {
+                    Err(Error::Media(error)) => {
                         self.warnings.push(format!("Continuous stream {input_index}:{stream_index} could not finalize: {error}; original packets are preserved in the metadata archive."));
-                        muxer.discard(staging)?;
+                        staging.discard(&muxer.relative)?;
                     }
+                    Err(error) => return Err(error),
                 }
             }
             descriptions.push(json!({

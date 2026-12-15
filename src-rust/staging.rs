@@ -1,53 +1,68 @@
-//! Ownership of INSV output files across encoding, publication and rollback.
+//! Ownership and publication for INSV exports. Only a finished writer yields
+//! a publishable file. Receipts alone never confer deletion authority.
 //!
-//! Keep live handles for bounded sets. Use compact receipts for large batches.
-//! A path is checked again before a destructive operation. These checks detect
-//! displacement between operations, but cannot serialize concurrent renames.
-use std::fs::{self, File, Metadata};
-use std::io;
-use std::path::{Component, Path, PathBuf};
+//! ```compile_fail,E0599
+//! use insta360_rs::staging::WritableFile;
+//! fn unfinished(file: WritableFile) { file.publish_noclobber("movie.mp4".as_ref()); }
+//! ```
+//! ```compile_fail,E0599
+//! use insta360_rs::staging::SealedFile;
+//! use std::io::Write;
+//! fn edited(mut file: SealedFile) { file.write_all(b"changed"); }
+//! ```
+//! ```compile_fail,E0599
+//! use insta360_rs::staging::WritableFile;
+//! fn escaped(file: &WritableFile) { file.try_clone(); }
+//! ```
+//! ```compile_fail,E0382
+//! use insta360_rs::staging::VerifiedOutputs;
+//! fn duplicate(outputs: VerifiedOutputs) { outputs.commit(); outputs.commit(); }
+//! ```
+//! ```compile_fail,E0308
+//! use insta360_rs::staging::WritableFile;
+//! fn bypass(path: &std::path::Path) { WritableFile::create(path, "part".as_ref()); }
+//! ```
+//! ```compile_fail,E0308
+//! use insta360_rs::staging::{PublishedMarker,SealedFile};
+//! fn overwrite(file: std::fs::File, replacement: SealedFile) {
+//!     PublishedMarker::replace(file,replacement);
+//! }
+//! ```
+use sha2::{Digest, Sha256};
+use std::ffi::OsStr;
+use std::fs::{File, Metadata};
+use std::io::{self, Read};
+use std::path::Path;
 use std::time::SystemTime;
 
-use same_file::Handle;
-use tempfile::{NamedTempFile, TempPath};
-
+mod directory;
+mod file;
+mod platform;
 mod rollback;
+pub use directory::{DirectoryPlan, OutputDirectory};
+pub(crate) use file::ActiveFile;
+pub use file::{OutputWriter, PublishedMarker, SealedFile, WritableFile};
+#[cfg(any(windows, test))]
+pub(crate) use platform::windows_tree::Tree;
+pub(crate) use platform::{check_vacant, path_len};
 pub use rollback::{RetainedOutputs, Rollback, VerifiedOutputs};
 
 fn replaced(path: &Path) -> io::Error {
     io::Error::other(format!("staging path was replaced: {}", path.display()))
 }
 
-fn handle(file: &File) -> io::Result<Handle> {
-    Handle::from_file(file.try_clone()?)
-}
-
-fn require_file(path: &Path) -> io::Result<()> {
-    if path.symlink_metadata()?.is_file() {
-        Ok(())
-    } else {
-        Err(replaced(path))
-    }
-}
-
-/// Verify a regular directory entry against a still-open output. A symlink
-/// back to the same file is a different entry and must never be published.
+/// Verify a regular entry against a live file, rejecting links and special files.
 pub fn verify_file(path: &Path, file: &File) -> io::Result<()> {
-    require_file(path)?;
-    if Handle::from_path(path)? == handle(file)? {
-        Ok(())
-    } else {
-        Err(replaced(path))
-    }
+    FileKey::read(file)?.verify(path)
 }
 
-/// The stable part of an identity, even while a writer is changing the file.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct FileKey {
+    #[cfg(windows)]
+    id: (u64, [u8; 16]),
     #[cfg(unix)]
     id: (u64, u64),
-    #[cfg(not(unix))]
-    id: u64,
+    #[cfg(unix)]
     created: Option<SystemTime>,
 }
 
@@ -55,305 +70,152 @@ impl FileKey {
     pub(crate) fn read(file: &File) -> io::Result<Self> {
         Self::with_metadata(file, &file.metadata()?)
     }
-
-    #[cfg(unix)]
-    fn unix_id(metadata: &Metadata) -> (u64, u64) {
-        use std::os::unix::fs::MetadataExt;
-        (metadata.dev(), metadata.ino())
-    }
-
-    pub(crate) fn with_metadata(_file: &File, metadata: &Metadata) -> io::Result<Self> {
-        #[cfg(unix)]
-        let id = Self::unix_id(metadata);
-        #[cfg(not(unix))]
-        let id = {
-            use std::hash::{DefaultHasher, Hash, Hasher};
-            let mut hash = DefaultHasher::new();
-            handle(_file)?.hash(&mut hash);
-            hash.finish()
-        };
+    pub(crate) fn with_metadata(file: &File, metadata: &Metadata) -> io::Result<Self> {
         Ok(Self {
-            id,
+            id: platform::key(file, metadata)?,
+            #[cfg(unix)]
             created: metadata.created().ok(),
         })
     }
+    pub(crate) fn verify(&self, path: &Path) -> io::Result<()> {
+        let m = path.symlink_metadata()?;
+        if !m.is_file()
+            || !platform::ordinary(&m)
+            || platform::entry_from_metadata(path, &m)? != *self
+        {
+            return Err(replaced(path));
+        }
+        Ok(())
+    }
 }
 
-/// Compact receipt for a *finished* output. A change to length, modification
-/// time or file identity prevents rollback of that entry.
-/// Serialized receipts are for private, same-job journals only. They grant
-/// no deletion rights and are neither content hashes nor portable file IDs.
-#[derive(Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+/// A compact, non-deleting receipt for private, same-job journals.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FileStamp {
     key: FileKey,
     modified: SystemTime,
-    length: u64,
+    pub(crate) length: u64,
+    digest: Option<[u8; 32]>,
+    // A deserialized journal entry never grants cleanup authority.
+    #[serde(skip)]
+    companion: platform::Companion,
 }
 
 impl FileStamp {
-    /// Capture from the writer's handle after flushing buffered writes.
-    pub fn capture(file: &File) -> io::Result<Self> {
-        let metadata = file.metadata()?;
-        if !metadata.is_file() {
-            return Err(io::Error::other("expected a regular output file"));
+    /// Bind an existing media input to one read-only cursor. Only an active
+    /// output reservation can ever use a receipt for cleanup.
+    pub(crate) fn read_existing(
+        parent: &OutputDirectory,
+        name: &OsStr,
+    ) -> io::Result<(File, Self)> {
+        let file = parent.lease()?.read(name)?;
+        let stamp = Self::capture(&file, None, &platform::Companion::default())?;
+        stamp.attributes(&parent.path().join(name))?;
+        Ok((file, stamp))
+    }
+
+    fn capture(
+        file: &File,
+        digest: Option<[u8; 32]>,
+        companion: &platform::Companion,
+    ) -> io::Result<Self> {
+        let m = file.metadata()?;
+        if !m.is_file() || !platform::ordinary(&m) {
+            return Err(io::Error::other("expected regular file"));
         }
         Ok(Self {
-            key: FileKey::with_metadata(file, &metadata)?,
-            modified: metadata.modified()?,
-            length: metadata.len(),
+            key: FileKey::with_metadata(file, &m)?,
+            modified: m.modified()?,
+            length: m.len(),
+            digest,
+            companion: companion.clone(),
         })
     }
 
-    /// Check that the completed file still occupies this regular directory entry.
-    pub fn verify(&self, path: &Path) -> io::Result<()> {
-        // On Unix a single lstat contains the complete receipt, including
-        // for very large batches. Other platforms use the open-file identity.
-        #[cfg(unix)]
-        let matches = {
-            let m = path.symlink_metadata()?;
-            m.is_file()
-                && self.key.id == FileKey::unix_id(&m)
-                && self.key.created == m.created().ok()
-                && self.modified == m.modified()?
-                && self.length == m.len()
-        };
-        #[cfg(not(unix))]
-        let matches = {
-            require_file(path)?;
-            Self::capture(&File::open(path)?)? == *self
-        };
-        if !matches {
-            return Err(replaced(path));
-        }
-        Ok(())
-    }
-}
-
-/// Compact identity for a prepared directory. Adding files does not change it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct DirectoryStamp(FileKey);
-
-impl DirectoryStamp {
-    /// Record a real directory, excluding links at the final component.
-    pub fn capture(path: &Path) -> io::Result<Self> {
-        OutputDirectory::open(path)?.stamp()
+    /// SHA-256 of the bytes supplied to a content-checked writer.
+    pub fn sha256(&self) -> Option<[u8; 32]> {
+        self.digest
     }
 
-    /// Reject a missing, substituted or redirected directory.
-    pub fn verify(&self, path: &Path) -> io::Result<()> {
-        if Self::capture(path)? == *self {
-            Ok(())
-        } else {
-            Err(replaced(path))
-        }
-    }
-}
-
-/// A bounded directory lease for creating files under the selected parent.
-#[derive(Clone, Debug)]
-pub struct OutputDirectory {
-    path: PathBuf,
-    handle: std::sync::Arc<Handle>,
-    follow_selected_link: bool,
-}
-
-impl OutputDirectory {
-    /// Pin a real directory created or prepared by the export.
-    pub fn open(path: &Path) -> io::Result<Self> {
-        Self::acquire(path, false)
-    }
-
-    /// Pin an explicitly selected parent. A user-selected link may continue
-    /// resolving to its original directory. Generated children never follow links.
-    pub fn open_selected(path: &Path) -> io::Result<Self> {
-        Self::acquire(path, true)
-    }
-
-    // same_file opens a path for reading on Unix. Reject non-directories
-    // first so a named pipe cannot block selection, rechecks or cleanup.
-    fn directory_handle(path: &Path, follow_selected_link: bool) -> io::Result<Handle> {
-        let metadata = if follow_selected_link {
-            path.metadata()?
-        } else {
-            path.symlink_metadata()?
-        };
-        if !metadata.is_dir() {
-            return Err(replaced(path));
-        }
-        Handle::from_path(path)
-    }
-
-    fn acquire(path: &Path, follow_selected_link: bool) -> io::Result<Self> {
-        let path = if path.as_os_str().is_empty() {
-            Path::new(".")
-        } else {
-            path
-        };
-        let handle = Self::directory_handle(path, follow_selected_link)?;
-        if !handle.as_file().metadata()?.is_dir() {
-            return Err(replaced(path));
-        }
-        Ok(Self {
-            path: path.to_owned(),
-            handle: std::sync::Arc::new(handle),
-            follow_selected_link,
-        })
-    }
-
-    fn stamp(&self) -> io::Result<DirectoryStamp> {
-        FileKey::read(self.handle.as_file()).map(DirectoryStamp)
-    }
-
-    /// Original path for diagnostics and relative names.
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
-    /// Revalidate the original directory immediately before using its name.
-    pub fn checked(&self) -> io::Result<&Path> {
-        if Self::directory_handle(&self.path, self.follow_selected_link)? != *self.handle {
-            return Err(io::Error::other(format!(
-                "output directory was replaced: {}",
-                self.path.display()
-            )));
-        }
-        Ok(&self.path)
-    }
-
-    /// Exclusively create one immediate child. Nested paths must be resolved
-    /// one verified directory at a time.
-    pub fn create_file(&self, name: &str) -> io::Result<File> {
-        File::create_new(self.child(name)?)
-    }
-
-    fn child(&self, name: &str) -> io::Result<PathBuf> {
-        let mut parts = Path::new(name).components();
-        if !matches!(parts.next(), Some(Component::Normal(part)) if part == name)
-            || parts.next().is_some()
+    fn attributes(&self, path: &Path) -> io::Result<()> {
+        let m = path.symlink_metadata()?;
+        if !m.is_file()
+            || !platform::ordinary(&m)
+            || m.len() != self.length
+            || m.modified()? != self.modified
+            || platform::entry_from_metadata(path, &m)? != self.key
         {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "expected one file name",
-            ));
-        }
-        Ok(self.checked()?.join(name))
-    }
-}
-
-/// An exclusively created temporary file whose name and parent remain pinned.
-pub struct StagedFile {
-    path: Option<TempPath>,
-    original: File,
-    parent: OutputDirectory,
-}
-
-impl StagedFile {
-    /// Reserve an unused temporary name. Write through the returned open file.
-    pub fn create(path: &Path) -> io::Result<(Self, File)> {
-        let mut temporary = TempPath::try_from_path(path)?;
-        temporary.disable_cleanup(true);
-        let parent = OutputDirectory::open_selected(parent_of(&temporary)?)?;
-        let file = File::create_new(&temporary)?;
-        Self::new(temporary, file, parent)
-    }
-
-    /// Transfer cleanup from tempfile to the checked guard before any fallible work.
-    pub fn from_tempfile(mut file: NamedTempFile) -> io::Result<(Self, File)> {
-        file.disable_cleanup(true);
-        let (file, path) = file.into_parts();
-        let parent = OutputDirectory::open_selected(parent_of(&path)?)?;
-        Self::new(path, file, parent)
-    }
-
-    fn new(path: TempPath, file: File, parent: OutputDirectory) -> io::Result<(Self, File)> {
-        let guard = Self {
-            path: Some(path),
-            original: file,
-            parent,
-        };
-        guard.verify()?;
-        let writer = guard.original.try_clone()?;
-        Ok((guard, writer))
-    }
-
-    /// Original parent for rollback of a bounded group of published links.
-    pub(crate) fn parent(&self) -> &OutputDirectory {
-        &self.parent
-    }
-
-    /// Temporary name for a checked same-directory link or diagnostic.
-    pub fn path(&self) -> &Path {
-        self.path.as_deref().expect("unpublished temporary file")
-    }
-
-    /// Verify both the parent directory and the file's current entry.
-    pub fn verify(&self) -> io::Result<()> {
-        self.parent.checked()?;
-        verify_file(self.path(), &self.original)
-    }
-
-    fn verify_destination(&self, output: &Path) -> io::Result<()> {
-        self.verify()?;
-        if OutputDirectory::directory_handle(parent_of(output)?, true)? != *self.parent.handle {
-            return Err(replaced(output));
+            return Err(replaced(path));
         }
         Ok(())
     }
 
-    /// Sync and atomically replace an existing marker identified by its live
-    /// handle. Flush user-space buffers and verify application-specific content
-    /// first. The filesystem checks and rename are separate operations.
-    pub fn replace_verified(mut self, output: &Path, original: &File) -> io::Result<()> {
-        self.original.sync_all()?;
-        self.verify_destination(output)?;
-        verify_file(output, original)?;
-        fs::rename(self.path(), output)?;
-        self.path.take();
-        Ok(())
-    }
-
-    /// Publish into a vacant name while keeping the guard responsible for
-    /// cleanup when publication fails.
-    pub fn publish_noclobber(mut self, output: &Path) -> io::Result<()> {
-        self.verify_destination(output)?;
-        let path = self.path.take().expect("unpublished temporary file");
-        if let Err(error) = path.persist_noclobber(output) {
-            self.path = Some(error.path);
-            return Err(error.error);
+    fn check_bytes(&self, path: &Path, file: &File) -> io::Result<()> {
+        if let Some(expected) = self.digest {
+            let mut hash = Sha256::new();
+            let mut reader = file.take(self.length);
+            let mut buffer = [0; 65536];
+            loop {
+                let size = reader.read(&mut buffer)?;
+                if size == 0 {
+                    break;
+                }
+                hash.update(&buffer[..size]);
+            }
+            if <[u8; 32]>::from(hash.finalize()) != expected
+                || Self::capture(file, self.digest, &self.companion)? != *self
+            {
+                return Err(replaced(path));
+            }
+            self.attributes(path)?;
         }
         Ok(())
     }
 
-    pub(crate) fn reader(&self) -> io::Result<File> {
-        // Independent read-only cursor for the next processing stage. Check
-        // against the writer before transferring the temporary name.
-        self.verify()?;
-        let reader = File::open(self.path())?;
-        if handle(&reader)? != handle(&self.original)? {
-            return Err(replaced(self.path()));
+    /// Verify the regular entry, including its content when a digest was promised.
+    pub fn verify(&self, path: &Path) -> io::Result<()> {
+        self.attributes(path)?;
+        if self.digest.is_some() {
+            let file = platform::open_readonly(path)?;
+            if Self::capture(&file, self.digest, &self.companion)? != *self {
+                return Err(replaced(path));
+            }
+            self.check_bytes(path, &file)?;
         }
-        Ok(reader)
+        Ok(())
     }
-}
 
-impl Drop for StagedFile {
-    fn drop(&mut self) {
-        if self.path.is_some() && self.verify().is_ok() {
-            let _ = fs::remove_file(self.path());
+    pub(crate) fn open(&self, parent: &OutputDirectory, name: &OsStr) -> io::Result<File> {
+        let file = parent.lease()?.read(name)?;
+        let path = parent.path().join(name);
+        if Self::capture(&file, self.digest, &self.companion)? != *self {
+            return Err(replaced(&path));
         }
+        self.attributes(&path)?;
+        self.check_bytes(&path, &file)?;
+        if self.digest.is_some() {
+            use std::io::Seek;
+            (&file).rewind()?;
+        }
+        Ok(file)
     }
-}
 
-fn parent_of(path: &Path) -> io::Result<&Path> {
-    match path.parent() {
-        Some(p) if p.as_os_str().is_empty() => Ok(Path::new(".")),
-        Some(p) => Ok(p),
-        None => Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "output must name a file",
-        )),
+    pub(crate) fn remove(&self, parent: &OutputDirectory, name: &OsStr) -> io::Result<()> {
+        let lease = parent.lease()?;
+        platform::validate(name)?;
+        self.verify(&parent.path().join(name))?;
+        lease.remove(name, false, &self.companion)
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
+
+/// ```compile_fail,E0308
+/// use insta360_rs::staging::OutputWriter;
+/// fn substitute(writer: &mut OutputWriter<'_>, other: std::fs::File) {
+///     *writer = other;
+/// }
+/// ```
+#[cfg(doctest)]
+struct WriterSubstitution;

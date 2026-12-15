@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 
 use self::artifacts::Artifacts;
 use crate::error::io_error;
-use crate::staging::OutputDirectory;
+use crate::staging::{DirectoryPlan, OutputDirectory};
 use crate::{Error, InputSet, RecordingSequence, Result};
 
 mod archive;
@@ -160,7 +160,7 @@ pub(super) struct ComponentExtraction {
 /// This synchronous operation requires the `media` feature and no encoder,
 /// camera model, calibration, stabilization, or GPU configuration.
 pub fn extract(inputs: &InputSet, output_dir: impl AsRef<Path>) -> Result<ExtractionReport> {
-    extract_controlled(inputs, output_dir, &AtomicBool::new(false), |_| {})
+    ExtractionDestination::new(output_dir.as_ref())?.extract(inputs)
 }
 
 /// Extracts original components with cooperative cancellation and byte progress.
@@ -174,7 +174,7 @@ pub fn extract_controlled(
     extract_impl(
         &[(inputs, Duration::ZERO)],
         None,
-        output_dir.as_ref(),
+        ExtractionDestination::new(output_dir.as_ref())?,
         cancelled,
         &mut progress,
     )
@@ -189,23 +189,93 @@ pub fn extract_sequence(
     sequence: &RecordingSequence,
     output_dir: impl AsRef<Path>,
     cancelled: &AtomicBool,
-    mut progress: impl FnMut(ExtractionProgress),
+    progress: impl FnMut(ExtractionProgress),
 ) -> Result<ExtractionReport> {
-    if sequence.chapters.is_empty() {
-        return Err(Error::InvalidMedia("recording sequence is empty".into()));
+    ExtractionDestination::new(output_dir.as_ref())?.extract_sequence(sequence, cancelled, progress)
+}
+
+/// A selected extraction target and its enclosing directory. Capture this
+/// before discovering inputs if discovery and extraction happen separately.
+pub struct ExtractionDestination {
+    target: PathBuf,
+    parent: DirectoryPlan,
+    original: Option<OutputDirectory>,
+}
+
+impl ExtractionDestination {
+    /// Remember the selected parent and an absent or empty real target without
+    /// creating anything. Missing parent directories are created only at use.
+    pub fn new(path: &Path) -> Result<Self> {
+        let name = path
+            .file_name()
+            .ok_or_else(|| Error::InvalidMedia("extraction target must name a directory".into()))?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."));
+        let parent = std::path::absolute(parent).map_err(|e| io_error(parent, e))?;
+        let target = parent.join(name);
+        let parent = DirectoryPlan::new(&parent).map_err(|e| io_error(&parent, e))?;
+        let selected = parent.child(name).map_err(|e| {
+            if target
+                .symlink_metadata()
+                .is_ok_and(|m| !m.is_dir() || m.is_symlink())
+            {
+                Error::InvalidMedia(format!(
+                    "extraction target must be an absent or empty directory: {}",
+                    target.display()
+                ))
+            } else {
+                io_error(&target, e)
+            }
+        })?;
+        let original = selected.existing().map_err(|e| io_error(&target, e))?;
+        if original.is_some()
+            && fs::read_dir(&target)
+                .and_then(|mut entries| entries.next().transpose())
+                .map_err(|e| io_error(&target, e))?
+                .is_some()
+        {
+            return Err(Error::InvalidMedia(format!(
+                "extraction target is not empty: {}",
+                target.display()
+            )));
+        }
+        Ok(Self {
+            target,
+            parent,
+            original,
+        })
     }
-    let inputs = sequence
-        .chapters
-        .iter()
-        .map(|chapter| (&chapter.inputs, chapter.timeline_start))
-        .collect::<Vec<_>>();
-    extract_impl(
-        &inputs,
-        Some(sequence),
-        output_dir.as_ref(),
-        cancelled,
-        &mut progress,
-    )
+
+    /// Extract one input set to this selected destination.
+    pub fn extract(self, inputs: &InputSet) -> Result<ExtractionReport> {
+        extract_impl(
+            &[(inputs, Duration::ZERO)],
+            None,
+            self,
+            &AtomicBool::new(false),
+            &mut |_| {},
+        )
+    }
+
+    /// Unpack a sequence into this selected destination after discovery.
+    pub fn extract_sequence(
+        self,
+        sequence: &RecordingSequence,
+        cancelled: &AtomicBool,
+        mut progress: impl FnMut(ExtractionProgress),
+    ) -> Result<ExtractionReport> {
+        if sequence.chapters.is_empty() {
+            return Err(Error::InvalidMedia("recording sequence is empty".into()));
+        }
+        let inputs = sequence
+            .chapters
+            .iter()
+            .map(|chapter| (&chapter.inputs, chapter.timeline_start))
+            .collect::<Vec<_>>();
+        extract_impl(&inputs, Some(sequence), self, cancelled, &mut progress)
+    }
 }
 
 /// The container, packet and telemetry passes must observe the same original.
@@ -217,7 +287,7 @@ struct ExtractionInput<'a> {
 
 impl<'a> ExtractionInput<'a> {
     fn open(path: &'a Path) -> Result<Self> {
-        let handle = File::open(path)
+        let handle = crate::container::open_original(path)
             .and_then(same_file::Handle::from_file)
             .map_err(|error| io_error(path, error))?;
         Ok(Self { path, handle })
@@ -246,7 +316,7 @@ impl<'a> ExtractionInput<'a> {
 fn extract_impl(
     chapters: &[(&InputSet, Duration)],
     sequence: Option<&RecordingSequence>,
-    output_dir: &Path,
+    destination: ExtractionDestination,
     cancelled: &AtomicBool,
     callback: &mut dyn FnMut(ExtractionProgress),
 ) -> Result<ExtractionReport> {
@@ -271,7 +341,7 @@ fn extract_impl(
         progress.progress.total_bytes_estimate = bytes.saturating_mul(3);
     }
     progress.check()?;
-    let mut staging = StagingDirectory::create(output_dir)?;
+    let mut staging = StagingDirectory::prepare(destination)?;
     let mut descriptions = Vec::with_capacity(input_count);
     let mut relative_files = Vec::new();
     let mut warnings = Vec::new();
@@ -390,9 +460,7 @@ fn extract_impl(
             let after = input.metadata()?;
             if before.len() != after.len()
                 || before.modified().ok() != after.modified().ok()
-                || same_file::Handle::from_path(&source)
-                    .map_err(|error| io_error(&source, error))?
-                    != input.handle
+                || ExtractionInput::open(&source)?.handle != input.handle
             {
                 return Err(Error::InvalidMedia(format!(
                     "input changed during extraction: {}",
@@ -435,17 +503,13 @@ fn extract_impl(
         }
     }
 
-    let mut finish_component =
-        |outputs: &mut Artifacts, component: ComponentExtraction| -> Result<Value> {
-            for file in &component.files {
-                outputs.finish(file)?;
-            }
-            relative_files.extend(component.files);
-            warnings.extend(component.warnings);
-            Ok(component.description)
-        };
+    let mut describe = |component: ComponentExtraction| {
+        relative_files.extend(component.files);
+        warnings.extend(component.warnings);
+        component.description
+    };
     let archive_description = match archive {
-        Some(archive) => finish_component(&mut staging.outputs, archive.finish()?)?,
+        Some(archive) => describe(archive.finish(&mut staging.outputs)?),
         None => Value::Null,
     };
     progress.phase(ExtractionPhase::Finalizing, index.saturating_sub(1))?;
@@ -453,7 +517,7 @@ fn extract_impl(
     let continuous_description = match continuous {
         Some(copies) => {
             let component = copies.finish(&mut staging.outputs)?;
-            finish_component(&mut staging.outputs, component)?
+            describe(component)
         }
         None => Value::Null,
     };
@@ -462,7 +526,7 @@ fn extract_impl(
         (Some(metadata), Some(sequence)) => {
             let component =
                 metadata.finish(&mut staging.outputs, sequence, &continuous_description)?;
-            finish_component(&mut staging.outputs, component)?
+            describe(component)
         }
         _ => Value::Null,
     };
@@ -494,10 +558,8 @@ fn extract_impl(
         .map_err(|error| Error::Media(format!("serializing extraction manifest: {error}")))?;
     writer
         .write_all(b"\n")
-        .and_then(|()| writer.flush())
         .map_err(|error| io_error(&manifest_path, error))?;
-    drop(writer);
-    staging.outputs.finish(Path::new("manifest.json"))?;
+    staging.outputs.finish_buffered(writer)?;
     relative_files.push(PathBuf::from("manifest.json"));
     relative_files.sort();
     progress.check()?;
@@ -527,54 +589,6 @@ fn manifest_source(path: &Path) -> Result<&str> {
     })
 }
 
-fn validate_empty_target(path: &Path) -> Result<bool> {
-    match fs::symlink_metadata(path) {
-        Ok(metadata) => {
-            if !metadata.is_dir() || metadata.file_type().is_symlink() {
-                return Err(Error::InvalidMedia(format!(
-                    "extraction target must be an absent or empty directory: {}",
-                    path.display()
-                )));
-            }
-            if fs::read_dir(path)
-                .map_err(|error| io_error(path, error))?
-                .next()
-                .transpose()
-                .map_err(|error| io_error(path, error))?
-                .is_some()
-            {
-                return Err(Error::InvalidMedia(format!(
-                    "extraction target is not empty: {}",
-                    path.display()
-                )));
-            }
-            Ok(true)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(io_error(path, error)),
-    }
-}
-
-fn prepare_output(path: &Path) -> Result<(PathBuf, OutputDirectory, Option<OutputDirectory>)> {
-    let name = path
-        .file_name()
-        .ok_or_else(|| Error::InvalidMedia("extraction target must name a directory".into()))?;
-    let parent = path
-        .parent()
-        .filter(|parent| !parent.as_os_str().is_empty())
-        .unwrap_or_else(|| Path::new("."));
-    fs::create_dir_all(parent).map_err(|error| io_error(parent, error))?;
-    let parent = fs::canonicalize(parent).map_err(|error| io_error(parent, error))?;
-    let parent = OutputDirectory::open(&parent).map_err(|e| io_error(&parent, e))?;
-    let target = parent.path().join(name);
-    let original = if validate_empty_target(&target)? {
-        Some(OutputDirectory::open(&target).map_err(|e| io_error(&target, e))?)
-    } else {
-        None
-    };
-    Ok((target, parent, original))
-}
-
 /// One owner for the entire extraction including the original target state.
 /// The two inventories are disjoint so a single demux can write both.
 struct StagingDirectory {
@@ -582,33 +596,55 @@ struct StagingDirectory {
     original: Option<OutputDirectory>,
     outputs: Artifacts,
     inputs: Vec<Artifacts>,
-    published: bool,
+    preserve: bool,
 }
 
 impl StagingDirectory {
+    #[cfg(test)]
     fn create(output: &Path) -> Result<Self> {
+        Self::prepare(ExtractionDestination::new(output)?)
+    }
+
+    fn prepare(destination: ExtractionDestination) -> Result<Self> {
         static NEXT_STAGING_ID: AtomicU64 = AtomicU64::new(0);
-        let (target, parent, original) = prepare_output(output)?;
+        let target = destination.target;
+        let parent = destination
+            .parent
+            .prepare()
+            .map_err(|e| io_error(&target, e))?;
+        #[cfg(target_os = "macos")]
+        parent
+            .require_publication()
+            .map_err(|e| io_error(&target, e))?;
+        let original = destination.original;
+        if let Some(directory) = &original {
+            directory.checked().map_err(|e| io_error(&target, e))?;
+        } else {
+            match target.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(io_error(&target, e)),
+                Ok(_) => {
+                    return Err(Error::Media(
+                        "extraction destination changed during discovery".into(),
+                    ))
+                }
+            }
+        }
         for _ in 0..128 {
             let id = NEXT_STAGING_ID.fetch_add(1, Ordering::Relaxed);
-            let path = parent
-                .checked()
-                .map_err(|e| io_error(parent.path(), e))?
-                .join(format!(
-                    ".insta360-extract-{}-{id}.part",
-                    std::process::id()
-                ));
+            let name = format!(".insta360-extract-{}-{id}.part", std::process::id());
+            let path = parent.path().join(&name);
             if path == target {
                 continue;
             }
-            match fs::create_dir(&path) {
-                Ok(()) => {
+            match parent.create_child(name.as_ref()) {
+                Ok(directory) => {
                     return Ok(Self {
                         target,
                         original,
-                        outputs: Artifacts::shared(&path, parent)?,
+                        outputs: Artifacts::new(directory),
                         inputs: Vec::new(),
-                        published: false,
+                        preserve: false,
                     })
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -639,46 +675,45 @@ impl StagingDirectory {
             input.require_finished()?;
         }
         self.verify()?;
-        // Never consume a newly appeared empty directory. It belongs to
-        // whoever created it after the extraction began.
-        match (self.original.take(), validate_empty_target(&self.target)?) {
-            (None, false) => {}
-            (Some(original), true) => {
-                original.checked().map_err(|e| io_error(&self.target, e))?;
-                drop(original);
-                // Unix rename atomically replaces an empty directory and
-                // leaves the original intact if the rename fails.
-                #[cfg(not(unix))]
-                fs::remove_dir(&self.target).map_err(|e| io_error(&self.target, e))?;
-            }
-            _ => {
-                return Err(Error::Media(
-                    "extraction destination changed during export".into(),
-                ))
-            }
-        }
-        // Windows can refuse a directory rename while a child remains open.
-        // If publication fails after release, preserve the unverified tree.
+        let directory = self.outputs.directory();
+        let published = directory
+            .resolved()
+            .with_file_name(self.target.file_name().expect("selected target"));
+        self.outputs
+            .check_relocation(&self.inputs, &self.target, &published)?;
         #[cfg(windows)]
-        {
-            self.inputs.clear();
-            self.outputs.release_children();
+        let tree = self
+            .original
+            .as_ref()
+            .map(|_| self.outputs.tree(&self.inputs))
+            .transpose()
+            .map_err(|e| io_error(&self.target, e))?;
+        if let Err(error) = directory.publish_tree(
+            &self.target,
+            self.original.as_ref(),
+            #[cfg(windows)]
+            tree,
+        ) {
+            // Incomplete recovery leaves material in both trees. Preserve
+            // each tree for inspection, even the entries still in staging.
+            #[cfg(windows)]
+            if crate::staging::Tree::recovery_incomplete(&error) {
+                self.preserve = true;
+            }
+            return Err(io_error(&self.target, error));
         }
-        fs::rename(&self.outputs.root, &self.target).map_err(|e| io_error(&self.target, e))?;
-        self.published = true;
-        Ok(self.target.clone())
+        self.preserve = true;
+        Ok(published)
     }
 }
 
 impl Drop for StagingDirectory {
     fn drop(&mut self) {
-        if self.published || self.verify().is_err() {
+        if self.preserve {
             return;
         }
-        for input in &mut self.inputs {
-            if input.remove_verified().is_err() {
-                return;
-            }
+        for input in self.inputs.iter_mut().rev() {
+            let _ = input.remove_verified();
         }
         let _ = self.outputs.remove_verified();
     }
@@ -688,6 +723,161 @@ impl Drop for StagingDirectory {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    fn completed(inventory: &mut Artifacts, name: &str, bytes: &[u8]) {
+        let mut file = inventory.create(Path::new(name)).unwrap();
+        file.write_all(bytes).unwrap();
+        inventory.finish(file).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn relocated_tree_rejects_an_unreachable_manifest_or_deeper_member() {
+        for existing in [false, true] {
+            for manifest_fits in [false, true] {
+                let root = tempdir().unwrap();
+                let parent = crate::staging::tests::directory_near_path_limit(root.path(), 235);
+                let target = parent.join("x".repeat(if manifest_fits { 219 } else { 225 }));
+                let original = existing.then(|| {
+                    fs::create_dir(&target).unwrap();
+                    OutputDirectory::open(&target).unwrap()
+                });
+                let mut stage = StagingDirectory::create(&target).unwrap();
+                completed(&mut stage.outputs, "manifest.json", b"{}");
+                if manifest_fits {
+                    let mut input = stage.outputs.create_input(Path::new("input-00")).unwrap();
+                    completed(&mut input, "streams/packets", b"packets");
+                    stage.inputs.push(input);
+                }
+                assert!(stage.publish().is_err());
+                assert_eq!(fs::read_dir(parent).unwrap().count(), usize::from(existing));
+                if let Some(original) = original {
+                    original.checked().unwrap();
+                    assert_eq!(fs::read_dir(target).unwrap().count(), 0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn discovery_preserves_the_selection_including_missing_parents() {
+        for existing in [false, true] {
+            let temp = tempdir().unwrap();
+            let parent = temp.path().join("chosen");
+            let target = parent.join("unpacked");
+            if existing {
+                fs::create_dir_all(&target).unwrap();
+            }
+            let destination = ExtractionDestination::new(&target).unwrap();
+            assert_eq!(parent.exists(), existing);
+            if existing {
+                fs::rename(&parent, temp.path().join("moved")).unwrap();
+            }
+            fs::create_dir(&parent).unwrap();
+            if existing {
+                fs::rename(temp.path().join("moved/unpacked"), &target).unwrap();
+            }
+            assert!(StagingDirectory::prepare(destination).is_err());
+            assert_eq!(target.exists(), existing);
+            assert_eq!(
+                fs::read_dir(&parent).unwrap().count(),
+                usize::from(existing)
+            );
+        }
+    }
+
+    #[test]
+    fn aborted_buffered_writer_never_supplies_completion_evidence() {
+        let temp = tempdir().unwrap();
+        let target = temp.path().join("unpacked");
+        let mut staging = StagingDirectory::create(&target).unwrap();
+        let mut writer = BufWriter::new(staging.outputs.create(Path::new("payload.bin")).unwrap());
+        writer.write_all(b"interrupted").unwrap();
+        drop(writer);
+        completed(&mut staging.outputs, "manifest.json", b"{}");
+        assert!(staging.publish().is_err());
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn sealed_entries_cannot_be_adopted_by_another_inventory() {
+        let temp = tempdir().unwrap();
+        let target = temp.path().join("unpacked");
+        let mut staging = StagingDirectory::create(&target).unwrap();
+        let mut input = staging.outputs.create_input(Path::new("input")).unwrap();
+        let file = input.create(Path::new("payload.bin")).unwrap();
+        assert!(staging.outputs.register(file.finish().unwrap()).is_err());
+        staging.inputs.push(input);
+        assert!(staging.publish().is_err());
+        assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn child_publication_preserves_the_target_and_moves_the_marker_last() {
+        for fail in [false, true] {
+            let temp = tempdir().unwrap();
+            let target = temp.path().join("unpacked");
+            fs::create_dir(&target).unwrap();
+            let mut staging = StagingDirectory::create(&target).unwrap();
+            let mut input = staging.outputs.create_input(Path::new("input")).unwrap();
+            completed(&mut input, "streams/index", b"packets");
+            staging.inputs.push(input);
+            completed(&mut staging.outputs, "video.mp4", b"video");
+            completed(&mut staging.outputs, "manifest.json", b"{}");
+            let original = staging.original.as_ref().unwrap();
+            let staged = &staging.outputs.root;
+            staging.verify().unwrap();
+            let tree = staging.outputs.tree(&staging.inputs).unwrap();
+            if fail {
+                fs::write(staged.join("manifest.json"), b"changed").unwrap();
+            }
+            let result = tree.publish(staging.outputs.directory(), original);
+            original.checked().unwrap();
+            if fail {
+                assert!(result.is_err());
+                assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+                assert_eq!(
+                    fs::read(staged.join("input/streams/index")).unwrap(),
+                    b"packets"
+                );
+                assert_eq!(fs::read(staged.join("video.mp4")).unwrap(), b"video");
+                assert_eq!(fs::read(staged.join("manifest.json")).unwrap(), b"changed");
+            } else {
+                result.unwrap();
+                assert!(!staged.exists());
+                assert_eq!(fs::read_dir(&target).unwrap().count(), 3);
+                assert_eq!(fs::read(target.join("manifest.json")).unwrap(), b"{}");
+                assert_eq!(fs::read(target.join("video.mp4")).unwrap(), b"video");
+                assert_eq!(
+                    fs::read(target.join("input/streams/index")).unwrap(),
+                    b"packets"
+                );
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn sharing_violation_on_the_marker_rolls_back_without_replacing_the_target() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::{FILE_SHARE_READ, FILE_SHARE_WRITE};
+        let temp = tempdir().unwrap();
+        let target = temp.path().join("unpacked");
+        fs::create_dir(&target).unwrap();
+        let original = OutputDirectory::open(&target).unwrap();
+        let mut staging = StagingDirectory::create(&target).unwrap();
+        completed(&mut staging.outputs, "video.mp4", b"video");
+        completed(&mut staging.outputs, "manifest.json", b"{}");
+        let marker = File::options()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(staging.outputs.root.join("manifest.json"))
+            .unwrap();
+        assert!(staging.publish().is_err());
+        original.checked().unwrap();
+        assert_eq!(fs::read_dir(&target).unwrap().count(), 0);
+        drop(marker);
+    }
 
     #[cfg(unix)]
     #[test]
@@ -730,12 +920,39 @@ mod tests {
         assert!(!path.exists());
         staging.verify().unwrap();
 
-        drop(staging.outputs.create(Path::new("camera_A.mp4")).unwrap());
+        let writer = staging.outputs.create(Path::new("camera_A.mp4")).unwrap();
         fs::rename(&path, temp.path().join("moved")).unwrap();
         fs::write(&path, b"keep").unwrap();
+        drop(writer);
         assert!(staging.outputs.discard(Path::new("camera_A.mp4")).is_err());
         drop(staging);
         assert_eq!(fs::read(&path).unwrap(), b"keep");
+    }
+
+    #[test]
+    fn rollback_cleans_verified_siblings_of_an_uncertain_tree() {
+        let temp = tempdir().unwrap();
+        let target = temp.path().join("output");
+        let mut staging = StagingDirectory::create(&target).unwrap();
+        let root = staging.outputs.root.clone();
+        for input in ["input-00", "input-01"] {
+            let mut inventory = staging.outputs.create_input(Path::new(input)).unwrap();
+            completed(&mut inventory, "streams/packets", b"private media");
+            completed(&mut inventory, "metadata/record", b"private metadata");
+            staging.inputs.push(inventory);
+        }
+        completed(&mut staging.outputs, "manifest.json", b"{}");
+        let foreign = root.join("input-00/streams/foreign");
+        fs::write(&foreign, b"keep").unwrap();
+        let changed = root.join("input-00/streams/packets");
+        fs::write(&changed, b"external edit").unwrap();
+        assert!(staging.publish().is_err());
+        assert!(!target.exists());
+        assert_eq!(fs::read(foreign).unwrap(), b"keep");
+        assert_eq!(fs::read(changed).unwrap(), b"external edit");
+        assert!(!root.join("input-01").exists());
+        assert!(!root.join("input-00/metadata").exists());
+        assert!(!root.join("manifest.json").exists());
     }
 
     #[test]
@@ -770,12 +987,9 @@ mod tests {
             stage
                 .inputs
                 .push(stage.outputs.create_input(Path::new("input")).unwrap());
-            stage.inputs[0]
-                .create(Path::new("data"))
-                .unwrap()
-                .write_all(b"preserve")
-                .unwrap();
-            stage.inputs[0].finish(Path::new("data")).unwrap();
+            let mut data = stage.inputs[0].create(Path::new("data")).unwrap();
+            data.write_all(b"preserve").unwrap();
+            stage.inputs[0].finish(data).unwrap();
             fs::rename(&parent, &moved).unwrap();
             fs::create_dir(&parent).unwrap();
             fs::rename(moved.join(root.file_name().unwrap()), &root).unwrap();
@@ -829,8 +1043,8 @@ mod tests {
             }
             let mut stage = StagingDirectory::create(&target).unwrap();
             let staging = stage.outputs.root.clone();
-            stage.outputs.create(Path::new("data")).unwrap();
-            stage.outputs.finish(Path::new("data")).unwrap();
+            let data = stage.outputs.create(Path::new("data")).unwrap();
+            stage.outputs.finish(data).unwrap();
             if existed {
                 fs::rename(&target, temp.path().join("moved")).unwrap();
             }
@@ -848,7 +1062,8 @@ mod tests {
         let temp = tempdir().unwrap();
         let root = temp.path().join("private");
         let mut inventory = Artifacts::fixture(&root);
-        inventory.create(Path::new("nested/registered")).unwrap();
+        let writer = inventory.create(Path::new("nested/registered")).unwrap();
+        inventory.finish(writer).unwrap();
         inventory.verify(&[]).unwrap();
         fs::write(root.join("nested/late"), b"keep").unwrap();
         assert!(inventory.remove_verified().is_err());
@@ -860,13 +1075,10 @@ mod tests {
         let temp = tempdir().expect("tempdir");
         let output = temp.path().join("output");
         let mut staging = StagingDirectory::create(&output).expect("staging");
-        staging
-            .outputs
-            .create(Path::new("done"))
-            .unwrap()
-            .write_all(b"complete")
-            .expect("artifact");
-        staging.outputs.finish(Path::new("done")).unwrap();
+        let mut writer = staging.outputs.create(Path::new("done")).unwrap();
+        writer.write_all(b"complete").expect("artifact");
+        staging.outputs.finish(writer).unwrap();
+        completed(&mut staging.outputs, "manifest.json", b"{}");
         assert!(!output.exists());
         staging.publish().expect("publish");
         assert_eq!(
@@ -891,8 +1103,8 @@ mod tests {
         let real = temp.path().join("real");
         let link = temp.path().join("link");
         std::os::unix::fs::symlink(&real, &link).expect("dangling link");
-        assert!(prepare_output(&link).is_err());
+        assert!(ExtractionDestination::new(&link).is_err());
         fs::create_dir(&real).expect("real");
-        assert!(prepare_output(&link).is_err());
+        assert!(ExtractionDestination::new(&link).is_err());
     }
 }

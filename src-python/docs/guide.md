@@ -107,11 +107,19 @@ maps these artifacts back to each input. Unsupported record encodings remain
 available as raw bytes. V2 and V3 tails can be extracted independently of camera
 and calibration support.
 
-The target must be absent or empty and must not be a symbolic link. Successful
-extraction publishes the completed folder atomically. `ExtractionReport` has
-read-only `output_dir`, `manifest_path`, `input_count`, `stream_count`,
-`record_count`, `files`, and `warnings` properties; its paths are absolute. The
-call blocks and releases the GIL while the Rust implementation runs.
+Choose a vacant target name for portability. Symbolic links and nonempty targets
+are rejected. Allow room for nested files under the destination. If a temporary
+or published path is too long, retry with a shorter output path. Leave staging
+files untouched while extraction runs. An edit inside a growing packet file can
+enter the archive or be discarded if the job stops. Extraction verifies the
+staged inventory before publication. On failure it preserves unrecognized
+entries and removes independently verified temporary files. On Windows an
+existing empty target requires NTFS or ReFS. Readers can see individual entries
+before the manifest arrives. If recovery is interrupted, preserve the reported
+directories and retry in a new one. `ExtractionReport` has read-only
+`output_dir`, `manifest_path`, `input_count`, `stream_count`, `record_count`,
+`files`, and `warnings` properties; its paths are absolute. The call blocks and
+releases the GIL while the Rust implementation runs.
 
 ```python
 from insta360_rs import Housing, StitchConfig, export_frames, probe
@@ -186,10 +194,10 @@ CLI. Cross-platform wheel qualification remains release work.
 
 During a video job, `<output>.insta360-rs-part` is intentionally incomplete and
 may be rejected by VLC even after manually renaming it. Wait for
-`export_video()` or `ExportJob.wait()` to return: only then has FFmpeg written
-the MP4 trailer and the exporter atomically published the artifact to the final
-path without replacing any existing file. Failed, cancelled, and automatically
-retried attempts remove their own temporary file.
+`export_video()` or `ExportJob.wait()` to succeed. The exporter checks the MP4
+trailer and final writes before publishing to a vacant name. Failed, cancelled
+and automatically retried attempts remove their own temporary file where
+ownership can still be verified.
 
 Long-running native operations release the GIL. Asynchronous jobs expose
 polling, waiting, and cancellation; Rust worker threads never call arbitrary

@@ -35,11 +35,11 @@ frameworks. It exposes:
 - `stitch`: owned RGB8 lens/panorama frames and deterministic CPU stitching.
 
 The `media` feature adds FFmpeg decoding, selected PNG/JPEG export, HEVC video
-export, progress, cancellation, and atomic output. The `cli` feature adds the
-conversion executable. Licensed Insta360 and Studio resources are embedded in
-the default build through `BundledAssetProvider`. The `gpu` feature adds adapter
-discovery and an explicit portable `GpuStitcher` implemented with safe `wgpu`
-compute on the platform backend.
+export, progress, cancellation, and exclusive publication. The `cli` feature
+adds the conversion executable. Licensed Insta360 and Studio resources are
+embedded in the default build through `BundledAssetProvider`. The `gpu` feature
+adds adapter discovery and an explicit portable `GpuStitcher` implemented with
+safe `wgpu` compute on the platform backend.
 
 `gpu::GpuNv12Frame` borrows 8-bit Y and interleaved U/V planes with explicit
 strides, matrix, range and chroma location.
@@ -56,9 +56,10 @@ conversion fallback for P010.
 - `ProcessingBackend::Cpu` uses the deterministic reference renderer.
 - `ProcessingBackend::Gpu` strictly requests the opt-in GPU renderer.
 - `ProcessingBackend::Auto` attempts GPU, then reruns the complete operation on
-  CPU only when initialization or processing returns a typed GPU failure.
-  Attempt-owned image outputs or the video temporary file are removed before
-  retry; non-GPU errors are returned without fallback.
+  CPU only when initialization or processing returns a typed GPU failure. Before
+  retry, rollback removes unchanged outputs of the failed attempt under their
+  original directories. Changed entries stay in place and can prevent a retry.
+  Non-GPU errors end the job.
 
 The rendering backend is independent of MNN inference backend selection. A CPU
 renderer can consume AI corrections computed through Metal or Vulkan; inspect
@@ -438,36 +439,63 @@ camera profile, and codec combination has passed release qualification.
 `ExportResult::backend` records the requested and selected stitch renderer and
 adapter/fallback information.
 
-Video output uses a sibling `<output>.insta360-rs-part` path for atomic
-publication. That file is an internal, incomplete muxing artifact while the job
-runs: its MP4 trailer has not been written, so renaming it to `.mp4` does not
-make it a valid completion check. `ExportJob::wait()` succeeding and returning
-the final requested path is the completion contract. The writer flushes the
-encoder, writes the trailer, closes the muxer, and atomically publishes the file
-without replacing an existing destination, including one created while the job
-runs. Failure and cancellation remove the temporary artifact only while its
-identity and parent remain valid. Image publication uses the same no-overwrite
-operation.
+### Selecting and publishing exports
 
-Image and video exports pin the nearest existing output directory when
-submitted. The SDK creates missing descendants exclusively after preparation. To
-include application preflight in this interval, select the movie with
-`media::VideoDestination::new` and pass it to `Exporter::export_video_to`. The
-standard `export_video` entry point makes the selection at submission.
+`Exporter::export_frames` and `Exporter::export_video` select their output
+directory before dispatching a worker. The same `staging::DirectoryPlan` binds
+both attempts of an automatic GPU retry. It records existing ancestors and
+creates missing components exclusively after media preparation. Relative paths
+keep their original spelling. Substitution of an ancestor, a redirected link or
+occupation of a planned missing component fails the operation.
 
-`ExportJob::wait_with_video()` returns the report and a `PublishedVideo`. Its
-`file()` method borrows a read-only cursor opened before publication, positioned
-at the start of the encoded MP4. Replacing the name while the caller collects
-the result cannot redirect that cursor. Call `verify()` before and after
-consuming the movie to detect a changed parent, file identity, length or
-modification time. Use `wait()` for frame jobs and whenever the report alone is
-sufficient.
+To include input discovery and application preflight in that interval, pass a
+`staging::DirectoryPlan` to `Exporter::export_frames_to` or use
+`media::VideoDestination::new` with `Exporter::export_video_to`. The CLI and
+Python adapters select both kinds of output before inspecting the recordings. A
+Python background job still reports a selection error through its job result.
+The movie path must end in a file name. Plan a sibling image folder with
+`destination.directory().child("frames".as_ref())?` before moving the
+destination into the exporter. Keep the returned plan and call `prepare()?` when
+image processing starts. Passing a checked path back to a selection constructor
+would lose the original ancestor checks.
 
-The Rust-only [output ownership API](architecture.md#output-ownership) supports
-downstream applications that publish derived files. Use `Rollback::prepare`
-before registering a group and call `VerifiedOutputs::commit` only after
-registration succeeds. The existing CLI and Python export calls retain their
-result formats.
+The exporter flushes each image encoder's buffer, syncs the reserved file and
+seals it before publication. Each final name must be vacant. A failed or
+cancelled attempt rolls back its own unchanged images until the group commits.
+Other processes can see individual files during this interval. The SDK checks
+cancellation between final image checks and before releasing rollback. Its
+reported elapsed time includes this verification. The diagnostic capture example
+seals and publishes each PNG and its final report independently.
+
+A sibling `<output>.insta360-rs-part` is working storage for the movie. Wait for
+a successful job result before consuming the requested file. The HEVC encoder
+must drain through EOF. Both stitched movies and remuxed original streams use
+one seekable writer adapter that writes the trailer, flushes and checks FFmpeg's
+buffered I/O, closes the muxer and recovers exclusive ownership before sealing.
+A retained stream handle can delay closure. If the adapter cannot recover its
+writer, it refuses publication. The final movie name must still be vacant,
+including after a competing export.
+
+`ExportJob::wait_with_video()` returns the report and a `PublishedVideo`
+together. Its `file()` borrows a read-only cursor opened before publication,
+positioned at the start of the encoded MP4. Replacing the name while the caller
+collects the result cannot redirect that cursor. Call `verify()?` before and
+after consuming the movie to detect changes to the directory selection, file
+identity, length or modification time. This avoids rereading large movies. An
+edit preserving all these attributes can go undetected. Use `wait()` for frame
+jobs or whenever the report alone is sufficient.
+
+Standalone sampling of an existing movie starts with
+`PublishedVideo::open_existing(path)`. This selects a regular file for reading.
+It cannot publish, overwrite or delete it. Keep the reader across segments and
+decoder retries and verify it again after the final progress callback. When
+continuing an export, keep the original reader returned by `wait_with_video()`
+so a new selection cannot adopt a different MP4.
+
+The Rust-only [output ownership API](architecture.md#output-ownership) describes
+the consuming lifecycle and migration from `StagedFile`. Keep rollback armed
+through fallible registration and propagate errors from the final
+`verified.commit()?` call. The CLI and Python calls retain their result formats.
 
 Both stitched exports and original stream readers propagate demuxer and file
 read errors. Decoded previews and stitched exports reject frames that FFmpeg
@@ -507,8 +535,10 @@ decoded frames are tightly packed RGB24.
 packets, timing indexes, side data, codec parameters, container metadata,
 ExtraInfo, and individual records. Compatible video/audio tracks get additional
 playable copies without re-encoding. It returns `ExtractionReport` with absolute
-file paths, counts, and warnings. The destination must be absent or empty;
-staged output is published only on success. See
+file paths, counts, and warnings. To bind the target before input discovery,
+construct `extraction::ExtractionDestination` and consume it with `extract` or
+`extract_sequence`. Use a vacant name for portability. Replacing an empty
+directory requires filesystem support. See
 [stream access and extraction](extraction.md) for the complete API examples and
 manifest/path contract.
 

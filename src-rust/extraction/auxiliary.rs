@@ -86,11 +86,7 @@ impl Extractor<'_, '_> {
                     writeln!(output, "{sample}")
                         .map_err(|e| io_error(self.output.root.join(&path), e))?;
                 }
-                output
-                    .flush()
-                    .map_err(|e| io_error(self.output.root.join(&path), e))?;
-                drop(output);
-                self.output.finish(&path)?;
+                self.output.finish_buffered(output)?;
                 self.files.push(path.clone());
                 Ok(Some((
                     "aaa",

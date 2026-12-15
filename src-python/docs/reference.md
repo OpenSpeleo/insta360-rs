@@ -23,17 +23,17 @@ original input files to remain present and unchanged.
 
 ## Functions
 
-| Function                                         | Behavior and return value                                                                                                                                              |
-| ------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `probe(input)`                                   | Read INSV metadata without decoding; returns `MediaInfo`.                                                                                                              |
-| `open_media(input)`                              | Open original container streams without calibration or materializing files; returns `MediaSource`.                                                                     |
-| `extract(input, output_dir)`                     | Preserve streams, metadata, and trailer records; returns `ExtractionReport`. Target must be absent or empty and cannot be a symlink; successful publication is atomic. |
-| `capabilities()`                                 | Detect compiled media/GPU support and available encoder names; returns `Capabilities`. Encoder registration does not guarantee the device can open an export.          |
-| `mnn_runtime_version()`                          | Return the actual linked independent MNN version (`3.6.2`); raise `MissingCapabilityError` when underwater AI was not compiled.                                        |
-| `export_frames(input, output_dir, *, ...)`       | Block until selected stitched images are written; returns `ExportResult`.                                                                                              |
-| `start_export_frames(input, output_dir, *, ...)` | Same parameters as `export_frames`, returns `ExportJob`.                                                                                                               |
-| `export_video(input, output, *, ...)`            | Block until a stitched HEVC MP4 is completed; returns `ExportResult`.                                                                                                  |
-| `start_export_video(input, output, *, ...)`      | Same parameters as `export_video`, returns `ExportJob`.                                                                                                                |
+| Function                                         | Behavior and return value                                                                                                                                     |
+| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `probe(input)`                                   | Read INSV metadata without decoding; returns `MediaInfo`.                                                                                                     |
+| `open_media(input)`                              | Open original container streams without calibration or materializing files; returns `MediaSource`.                                                            |
+| `extract(input, output_dir)`                     | Preserve packets and records. Return an `ExtractionReport`. Use a vacant name. Empty folders require safe replacement support. Target links are rejected.     |
+| `capabilities()`                                 | Detect compiled media/GPU support and available encoder names; returns `Capabilities`. Encoder registration does not guarantee the device can open an export. |
+| `mnn_runtime_version()`                          | Return the actual linked independent MNN version (`3.6.2`); raise `MissingCapabilityError` when underwater AI was not compiled.                               |
+| `export_frames(input, output_dir, *, ...)`       | Block until selected stitched images are written; returns `ExportResult`.                                                                                     |
+| `start_export_frames(input, output_dir, *, ...)` | Same parameters as `export_frames`, returns `ExportJob`.                                                                                                      |
+| `export_video(input, output, *, ...)`            | Block until a stitched HEVC MP4 is completed; returns `ExportResult`.                                                                                         |
+| `start_export_video(input, output, *, ...)`      | Same parameters as `export_video`, returns `ExportJob`.                                                                                                       |
 
 ### Frame options
 
@@ -69,11 +69,10 @@ rejected.
 | `acceleration` | `MediaAcceleration.AUTO` | Encoder candidate policy, independent of the stitch backend. Export decoding remains software. |
 
 Output MP4 is published only after successful finalization. Temporary
-`<output>.insta360-rs-part` files are incomplete. Failed/cancelled attempts
-clean up their own temporary files; do not use them as previews. Publication
-never replaces an existing final path, including a file created by another
-process while the export runs. Demuxer, I/O, and decoded-frame corruption errors
-fail the export and remove its incomplete outputs.
+`<output>.insta360-rs-part` files are incomplete. Publication requires a vacant
+final path, including when another process creates a file during export.
+Demuxer, I/O and decoded-frame corruption errors fail the export. Cancellation
+and failure clean up job-owned files where ownership can still be verified.
 
 ## Configuration and enums
 

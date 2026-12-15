@@ -11,13 +11,14 @@ use super::archive::ArtifactReferences;
 use super::{Artifacts, ComponentExtraction, ExtractionInput, ProgressTracker};
 use crate::container::{InsvMetadata, VideoPtsMapType};
 use crate::error::io_error;
+use crate::staging::WritableFile;
 use crate::timing::exposure::ExposureTracks;
 use crate::timing::{gyro_adjustment_micros, ExposureTimeline};
 use crate::{Error, RecordingSequence, Result};
 
 struct Artifact {
     path: PathBuf,
-    writer: BufWriter<File>,
+    writer: BufWriter<WritableFile>,
 }
 
 impl Artifact {
@@ -34,12 +35,6 @@ impl Artifact {
             .map_err(|error| Error::Media(format!("writing unified metadata: {error}")))?;
         self.writer
             .write_all(b"\n")
-            .map_err(|error| io_error(&self.path, error))
-    }
-
-    fn flush(&mut self) -> Result<()> {
-        self.writer
-            .flush()
             .map_err(|error| io_error(&self.path, error))
     }
 }
@@ -140,11 +135,8 @@ impl SequenceMetadata {
                 continue;
             };
             let path = source_root.root.join(relative);
-            let file = source_root.open(&path)?;
-            let size = file
-                .metadata()
-                .map_err(|error| io_error(&path, error))?
-                .len();
+            let (file, stamp) = source_root.open(&path)?;
+            let size = stamp.length;
             let mut record = record.clone();
             references.rewrite(&mut record);
             self.records.line(&json!({
@@ -372,9 +364,9 @@ impl SequenceMetadata {
         sequence: &RecordingSequence,
         continuous: &Value,
     ) -> Result<ComponentExtraction> {
-        self.records.flush()?;
-        self.motion.flush()?;
-        self.exposure.flush()?;
+        staging.finish_buffered(self.records.writer)?;
+        staging.finish_buffered(self.motion.writer)?;
+        staging.finish_buffered(self.exposure.writer)?;
         let mut common = self.common.unwrap_or_default();
         for key in [
             "first_frame_timestamp",
@@ -406,7 +398,7 @@ impl SequenceMetadata {
         });
         let mut output = Artifact::new(staging, "metadata/metadata/recording.json")?;
         output.line(&description)?;
-        output.flush()?;
+        staging.finish_buffered(output.writer)?;
         Ok(ComponentExtraction {
             description: json!({"path": "metadata/metadata/recording.json", "records": self.record_count,
                 "motion_samples": self.motion_count, "exposure_samples": self.exposure_count}),

@@ -1,144 +1,61 @@
-//! Private extraction trees have exclusive membership. Both the shared output
-//! and each per-input tree use the same creation, consumption and removal rules.
-use std::collections::BTreeMap;
+//! Private extraction trees require a closed inventory in addition to ordinary
+//! output receipts. Writers own cleanup until a sealed file enters the tree.
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
+use std::io::{self, BufWriter};
 use std::path::{Component, Path, PathBuf};
 
 use crate::error::io_error;
-use crate::staging::{verify_file, FileKey, FileStamp, OutputDirectory};
+use crate::staging::{ActiveFile, FileStamp, OutputDirectory, SealedFile, WritableFile};
 use crate::{Error, Result};
 
-/// Pin the bounded number of shared writers. The per-input box and telemetry
-/// counts can be very large and require compact identities instead.
-enum Identity {
-    Open(File),
-    Compact(FileKey),
+enum Artifact {
+    Writing(ActiveFile),
     Finished(FileStamp),
-}
-
-impl Identity {
-    fn check(&self, path: &Path) -> Result<()> {
-        match self {
-            Self::Open(file) => verify_file(path, file).map_err(|e| io_error(path, e)),
-            Self::Compact(_) => self.open(path).map(drop),
-            Self::Finished(stamp) => stamp.verify(path).map_err(|e| io_error(path, e)),
-        }
-    }
-
-    fn open(&self, path: &Path) -> Result<File> {
-        if !path
-            .symlink_metadata()
-            .map_err(|e| io_error(path, e))?
-            .is_file()
-        {
-            return Err(unexpected(path));
-        }
-        let file = File::open(path).map_err(|e| io_error(path, e))?;
-        let matches = match self {
-            Self::Open(original) => {
-                FileKey::read(original).map_err(|e| io_error(path, e))?
-                    == FileKey::read(&file).map_err(|e| io_error(path, e))?
-            }
-            Self::Compact(original) => {
-                *original == FileKey::read(&file).map_err(|e| io_error(path, e))?
-            }
-            Self::Finished(stamp) => {
-                *stamp == FileStamp::capture(&file).map_err(|e| io_error(path, e))?
-            }
-        };
-        if !matches {
-            return Err(unexpected(path));
-        }
-        Ok(file)
-    }
 }
 
 pub(super) struct Artifacts {
     pub(super) root: PathBuf,
-    ancestors: Vec<OutputDirectory>,
     directories: BTreeMap<PathBuf, OutputDirectory>,
-    files: BTreeMap<PathBuf, Identity>,
-    pin_files: bool,
+    files: BTreeMap<PathBuf, Artifact>,
 }
 
 impl Artifacts {
-    fn new(root: OutputDirectory, ancestors: Vec<OutputDirectory>, pin_files: bool) -> Self {
+    pub(super) fn new(root: OutputDirectory) -> Self {
         let path = root.path().to_owned();
         Self {
             root: path.clone(),
-            ancestors,
             directories: BTreeMap::from([(path, root)]),
             files: BTreeMap::new(),
-            pin_files,
         }
     }
 
-    pub(super) fn shared(path: &Path, parent: OutputDirectory) -> Result<Self> {
-        Ok(Self::new(
-            OutputDirectory::open(path).map_err(|e| io_error(path, e))?,
-            vec![parent],
-            true,
-        ))
+    pub(super) fn directory(&self) -> &OutputDirectory {
+        &self.directories[&self.root]
     }
 
     pub(super) fn create_input(&self, name: &Path) -> Result<Self> {
-        let mut components = name.components();
-        let (Some(Component::Normal(part)), None) = (components.next(), components.next()) else {
-            return Err(unexpected(name));
-        };
-        self.check_directory(&self.root)?;
-        let path = self.root.join(part);
-        fs::create_dir(&path).map_err(|e| io_error(&path, e))?;
-        let mut ancestors = self.ancestors.clone();
-        ancestors.push(self.directories[&self.root].clone());
-        Ok(Self::new(
-            OutputDirectory::open(&path).map_err(|e| io_error(&path, e))?,
-            ancestors,
-            false,
-        ))
+        self.directory()
+            .create_child(name.as_os_str())
+            .map(Self::new)
+            .map_err(|e| io_error(self.root.join(name), e))
     }
 
     #[cfg(test)]
     pub(super) fn fixture(path: &Path) -> Self {
         fs::create_dir_all(path).unwrap();
-        Self::new(OutputDirectory::open(path).unwrap(), Vec::new(), false)
+        Self::new(OutputDirectory::open(path).unwrap())
     }
 
-    fn check_directory(&self, path: &Path) -> Result<()> {
-        if path == self.root {
-            for ancestor in &self.ancestors {
-                ancestor
-                    .checked()
-                    .map_err(|e| io_error(ancestor.path(), e))?;
-            }
-        }
-        self.directories
-            .get(path)
-            .ok_or_else(|| unexpected(path))?
-            .checked()
-            .map(drop)
-            .map_err(|e| io_error(path, e))
+    fn parent(&self, path: &Path) -> Result<&OutputDirectory> {
+        path.parent()
+            .and_then(|parent| self.directories.get(parent))
+            .ok_or_else(|| unexpected(path))
     }
 
-    fn check_parents(&self, path: &Path) -> Result<()> {
-        let relative = path
-            .strip_prefix(&self.root)
-            .map_err(|_| unexpected(path))?;
-        let mut parent = self.root.clone();
-        self.check_directory(&parent)?;
-        for part in relative
-            .parent()
-            .ok_or_else(|| unexpected(path))?
-            .components()
-        {
-            parent.push(part);
-            self.check_directory(&parent)?;
-        }
-        Ok(())
-    }
-
-    /// Every new component must be vacant. Reuse only a pinned parent.
-    pub(super) fn create(&mut self, relative: &Path) -> Result<File> {
+    /// Create missing components exclusively and bind the writer before
+    /// returning control to an interruptible extraction phase.
+    pub(super) fn create(&mut self, relative: &Path) -> Result<WritableFile> {
         if !relative
             .components()
             .all(|p| matches!(p, Component::Normal(_)))
@@ -146,119 +63,114 @@ impl Artifacts {
             return Err(unexpected(relative));
         }
         let mut path = self.root.clone();
-        self.check_directory(&path)?;
         let mut components = relative.components().peekable();
         while let Some(component) = components.next() {
             path.push(component);
             if components.peek().is_none() {
-                let file = File::create_new(&path).map_err(|e| io_error(&path, e))?;
-                let identity = if self.pin_files {
-                    file.try_clone().map(Identity::Open)
-                } else {
-                    FileKey::read(&file).map(Identity::Compact)
+                if self.files.contains_key(&path) {
+                    return Err(unexpected(&path));
                 }
-                .map_err(|e| io_error(&path, e))?;
-                self.files.insert(path, identity);
+                let file = WritableFile::create(self.parent(&path)?, component.as_os_str())
+                    .map_err(|e| io_error(&path, e))?;
+                self.files.insert(path, Artifact::Writing(file.active()));
                 return Ok(file);
             }
-            if self.directories.contains_key(&path) {
-                self.check_directory(&path)?;
-            } else {
-                fs::create_dir(&path).map_err(|e| io_error(&path, e))?;
-                let directory = OutputDirectory::open(&path).map_err(|e| io_error(&path, e))?;
+            if !self.directories.contains_key(&path) {
+                let directory = self
+                    .parent(&path)?
+                    .create_child(component.as_os_str())
+                    .map_err(|e| io_error(&path, e))?;
                 self.directories.insert(path.clone(), directory);
             }
         }
         Err(unexpected(relative))
     }
 
-    /// Once a writer closes, capture its size and modification time through
-    /// the original identity. Never refresh an existing receipt from disk.
-    pub(super) fn finish(&mut self, relative: &Path) -> Result<()> {
-        let path = self.root.join(relative);
-        self.check_parents(&path)?;
-        let identity = self.files.get_mut(&path).ok_or_else(|| unexpected(&path))?;
-        if matches!(identity, Identity::Finished(_)) {
-            return Err(unexpected(&path));
+    /// Never infer completion from a path. The reservation must be consumed
+    /// directly or reclaimed after the muxer and its stream have closed.
+    pub(super) fn register(&mut self, sealed: SealedFile) -> Result<()> {
+        let path = sealed.path();
+        let entry = self.files.get_mut(path).ok_or_else(|| unexpected(path))?;
+        if !matches!(entry, Artifact::Writing(key) if key.completed_by(&sealed)) {
+            return Err(unexpected(path));
         }
-        let file = identity.open(&path)?;
-        if matches!(identity, Identity::Open(_)) {
-            // Release the last writable handle before sampling Windows times.
-            *identity = Identity::Compact(FileKey::read(&file).map_err(|e| io_error(&path, e))?);
-        }
-        *identity = Identity::Finished(FileStamp::capture(&file).map_err(|e| io_error(&path, e))?);
+        *entry = Artifact::Finished(sealed.into_receipt());
         Ok(())
     }
 
-    /// Box and record writers can number in the hundreds of thousands.
-    /// Record their receipts directly instead of reopening each path.
-    pub(super) fn finish_record(&mut self, relative: &Path, writer: File) -> Result<()> {
-        #[cfg(unix)]
-        {
-            let path = self.root.join(relative);
-            let identity = self.files.get_mut(&path).ok_or_else(|| unexpected(&path))?;
-            let key = FileKey::read(&writer).map_err(|e| io_error(&path, e))?;
-            if !matches!(identity, Identity::Compact(original) if *original == key) {
-                return Err(unexpected(&path));
-            }
-            *identity =
-                Identity::Finished(FileStamp::capture(&writer).map_err(|e| io_error(&path, e))?);
-            Ok(())
-        }
-        #[cfg(not(unix))]
-        {
-            // Windows can defer updating the timestamp until the writer closes.
-            drop(writer);
-            self.finish(relative)
-        }
+    pub(super) fn finish(&mut self, file: WritableFile) -> Result<()> {
+        let sealed = file.finish().map_err(|e| io_error(&self.root, e))?;
+        self.register(sealed)
+    }
+
+    pub(super) fn finish_buffered(&mut self, writer: BufWriter<WritableFile>) -> Result<()> {
+        let file = writer
+            .into_inner()
+            .map_err(|e| io_error(&self.root, e.into_error()))?;
+        self.finish(file)
     }
 
     pub(super) fn require_finished(&self) -> Result<()> {
-        for (path, identity) in &self.files {
-            if !matches!(identity, Identity::Finished(_)) {
+        for (path, entry) in &self.files {
+            if matches!(entry, Artifact::Writing(_)) {
                 return Err(unexpected(path));
             }
         }
         Ok(())
     }
 
-    pub(super) fn open(&self, path: &Path) -> Result<File> {
-        self.check_parents(path)?;
-        self.files
-            .get(path)
-            .filter(|entry| matches!(entry, Identity::Finished(_)))
-            .ok_or_else(|| unexpected(path))?
-            .open(path)
+    pub(super) fn open(&self, path: &Path) -> Result<(File, &FileStamp)> {
+        let Some(Artifact::Finished(stamp)) = self.files.get(path) else {
+            return Err(unexpected(path));
+        };
+        let name = path.file_name().ok_or_else(|| unexpected(path))?;
+        stamp
+            .open(self.parent(path)?, name)
+            .map(|file| (file, stamp))
+            .map_err(|e| io_error(path, e))
     }
 
+    /// A failed optional muxer drops its own reservation. Retire the slot
+    /// only if the name really was released, never unlink a new occupant.
     pub(super) fn discard(&mut self, relative: &Path) -> Result<()> {
         let path = self.root.join(relative);
-        self.check_parents(&path)?;
-        self.files
-            .get(&path)
-            .ok_or_else(|| unexpected(&path))?
-            .check(&path)?;
-        fs::remove_file(&path).map_err(|e| io_error(&path, e))?;
-        self.files.remove(&path);
-        Ok(())
+        self.parent(&path)?
+            .checked()
+            .map_err(|e| io_error(&path, e))?;
+        if !matches!(self.files.get(&path), Some(Artifact::Writing(_))) {
+            return Err(unexpected(&path));
+        }
+        match fs::symlink_metadata(&path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                self.files.remove(&path);
+                Ok(())
+            }
+            Err(e) => Err(io_error(&path, e)),
+            Ok(_) => Err(unexpected(&path)),
+        }
     }
 
     /// A published tree is closed to extra entries, even in empty directories.
     pub(super) fn verify(&self, inputs: &[Self]) -> Result<()> {
-        for directory in self.directories.keys() {
-            self.check_directory(directory)?;
-            for entry in fs::read_dir(directory).map_err(|e| io_error(directory, e))? {
-                let path = entry.map_err(|e| io_error(directory, e))?.path();
-                if !self.directories.contains_key(&path)
-                    && !self.files.contains_key(&path)
-                    && !inputs.iter().any(|input| input.root == path)
+        let roots: BTreeSet<_> = inputs.iter().map(|input| &input.root).collect();
+        for (path, directory) in &self.directories {
+            directory.checked().map_err(|e| io_error(path, e))?;
+            for entry in fs::read_dir(path).map_err(|e| io_error(path, e))? {
+                let child = entry.map_err(|e| io_error(path, e))?.path();
+                if !self.directories.contains_key(&child)
+                    && !self.files.contains_key(&child)
+                    && !roots.contains(&child)
                 {
-                    return Err(unexpected(&path));
+                    return Err(unexpected(&child));
                 }
             }
         }
-        for (path, original) in &self.files {
-            original.check(path)?;
+        for (path, entry) in &self.files {
+            match entry {
+                Artifact::Writing(key) => key.verify(path),
+                Artifact::Finished(stamp) => stamp.verify(path),
+            }
+            .map_err(|e| io_error(path, e))?;
         }
         for input in inputs {
             input.verify(&[])?;
@@ -266,31 +178,70 @@ impl Artifacts {
         Ok(())
     }
 
-    #[cfg(windows)]
-    pub(super) fn release_children(&mut self) {
-        self.directories.retain(|path, _| path == &self.root);
-        self.files.clear();
-    }
-
-    /// After verifying the complete inventory, unlink only registered files.
-    /// An entry added mid-cleanup makes remove_dir fail and is left in place.
-    pub(super) fn remove_verified(&mut self) -> Result<()> {
-        self.check_directory(&self.root)?;
-        for (path, original) in &self.files {
-            self.check_parents(path)?;
-            original.check(path)?;
-            fs::remove_file(path).map_err(|e| io_error(path, e))?;
-        }
-        self.files.clear();
-        while let Some((path, directory)) = self.directories.pop_last() {
-            if path != self.root {
-                self.check_parents(&path)?;
+    /// All generated components already fit at the staging location. The
+    /// common prefix changes at publication, so a single longest member tests
+    /// the new path budget for every file and directory, including inputs.
+    pub(super) fn check_relocation(
+        &self,
+        inputs: &[Self],
+        target: &Path,
+        resolved: &Path,
+    ) -> Result<()> {
+        let members = std::iter::once(self)
+            .chain(inputs)
+            .flat_map(|inventory| inventory.directories.keys().chain(inventory.files.keys()));
+        if let Some(path) = members.max_by_key(|path| crate::staging::path_len(path)) {
+            let relative = path
+                .strip_prefix(&self.root)
+                .map_err(|_| unexpected(path))?;
+            if !relative.as_os_str().is_empty() {
+                crate::staging::check_vacant(target, resolved, relative)
+                    .map_err(|e| io_error(resolved.join(relative), e))?;
             }
-            directory.checked().map_err(|e| io_error(&path, e))?;
-            drop(directory);
-            fs::remove_dir(&path).map_err(|e| io_error(&path, e))?;
         }
         Ok(())
+    }
+
+    /// Existing Windows targets retain their original directory. Borrow the
+    /// complete inventory for verified child moves and reverse recovery.
+    #[cfg(any(windows, test))]
+    pub(super) fn tree<'a>(&'a self, inputs: &'a [Self]) -> io::Result<crate::staging::Tree<'a>> {
+        let mut tree = crate::staging::Tree::new(&self.root, "manifest.json".as_ref());
+        for inventory in std::iter::once(self).chain(inputs) {
+            for (path, directory) in &inventory.directories {
+                if path != &self.root {
+                    tree.directory(directory)?;
+                }
+            }
+            for (path, artifact) in &inventory.files {
+                let Artifact::Finished(stamp) = artifact else {
+                    return Err(io::Error::other("unfinished extraction artifact"));
+                };
+                tree.file(path, stamp)?;
+            }
+        }
+        Ok(tree)
+    }
+
+    /// Writers clean their own partial entries. A changed file or ancestor
+    /// blocks its own removal, never the cleanup of independent siblings.
+    /// Report the first failure when retiring a required sequence input.
+    pub(super) fn remove_verified(&mut self) -> Result<()> {
+        let mut result = Ok(());
+        while let Some((path, entry)) = self.files.pop_last() {
+            let Artifact::Finished(stamp) = entry else {
+                continue;
+            };
+            let removal = self.parent(&path).and_then(|parent| {
+                let name = path.file_name().ok_or_else(|| unexpected(&path))?;
+                stamp.remove(parent, name).map_err(|e| io_error(&path, e))
+            });
+            result = result.and(removal);
+        }
+        while let Some((path, directory)) = self.directories.pop_last() {
+            result = result.and(directory.remove_empty().map_err(|e| io_error(path, e)));
+        }
+        result
     }
 }
 
@@ -299,4 +250,16 @@ fn unexpected(path: &Path) -> Error {
         "unexpected or replaced extraction artifact: {}",
         path.display()
     ))
+}
+
+#[cfg(test)]
+#[test]
+fn directory_removal_rechecks_hidden_entries_after_verification() {
+    let root = tempfile::tempdir().unwrap();
+    let mut inventory = Artifacts::fixture(&root.path().join("staging"));
+    inventory.verify(&[]).unwrap();
+    let path = inventory.root.join("._foreign");
+    fs::write(&path, b"unrelated").unwrap();
+    assert!(inventory.remove_verified().is_err());
+    assert_eq!(fs::read(path).unwrap(), b"unrelated");
 }

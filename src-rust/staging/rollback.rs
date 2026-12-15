@@ -1,134 +1,101 @@
-//! Public outputs may coexist with user files. Only undo the exact entries
-//! registered by this job. Retained checkpoints have no deletion authority.
-use super::{
-    handle, parent_of, replaced, verify_file, DirectoryStamp, FileStamp, OutputDirectory,
-    StagedFile,
-};
-use same_file::Handle;
+//! A group has destructive authority only until a successful consuming commit.
+use super::{replaced, FileStamp, OutputDirectory, OutputWriter, SealedFile, WritableFile};
 use std::collections::BTreeMap;
-use std::fs::{self, File};
-use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::ffi::OsStr;
+use std::io::{self, Read};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-/// Compact, non-deleting receipts for files referenced by later output stages.
+/// Compact, non-deleting receipts for outputs referenced by later stages.
 #[derive(Default)]
 pub struct RetainedOutputs {
     parents: BTreeMap<PathBuf, OutputDirectory>,
-    directories: BTreeMap<PathBuf, DirectoryStamp>,
     files: Vec<(PathBuf, FileStamp)>,
     incomplete: bool,
 }
 
 impl RetainedOutputs {
-    /// Register an output through its live handle, after finishing writes.
-    pub fn track_file(&mut self, path: &Path, file: &File) -> io::Result<()> {
-        let parent = parent_of(path)?;
-        if !self.has_directory(parent) {
-            self.bind(&OutputDirectory::open(parent)?)?;
+    fn bind(&mut self, parent: &OutputDirectory) -> io::Result<()> {
+        for ancestor in parent.path().ancestors() {
+            if let Some(d) = self.parents.get(ancestor) {
+                // The operation checks its own parent. A different selection
+                // must also satisfy the earlier binding for this path.
+                if !d.same_selection(parent) {
+                    d.checked()?;
+                }
+            }
         }
-        self.check_parent(parent)?;
-        verify_file(path, file)?;
-        self.files
-            .push((path.to_owned(), FileStamp::capture(file)?));
+        self.parents
+            .entry(parent.path().to_owned())
+            .or_insert_with(|| parent.clone());
         Ok(())
     }
 
-    /// Exclusively create a file and register its final or partially written
-    /// state even if the writer returns an error or unwinds. Incomplete writes
-    /// prevent verification of the set.
+    fn record(&mut self, file: SealedFile) {
+        self.files
+            .push((file.path().to_owned(), file.into_receipt()));
+    }
+
+    /// Retain a finished sidecar without creating a rollback authority.
+    pub fn retain(&mut self, file: SealedFile) -> io::Result<()> {
+        self.bind(file.parent())?;
+        file.verify()?;
+        self.record(file);
+        Ok(())
+    }
+
+    /// Create a content-checked sidecar, poisoning the set on interruption.
     pub fn write<T, E: From<io::Error>>(
         &mut self,
         directory: &OutputDirectory,
         name: &str,
-        write: impl FnOnce(&mut File) -> Result<T, E>,
+        write: impl FnOnce(&mut OutputWriter<'_>) -> Result<T, E>,
     ) -> Result<T, E> {
+        let prior = std::mem::replace(&mut self.incomplete, true);
         self.bind(directory)?;
-        let mut pending = Pending {
-            file: directory.create_file(name)?,
-            path: directory.path().join(name),
-            entries: Some(self),
-        };
-        // A callback may replace a &mut File. Only the originally reserved
-        // handle can grant rollback rights, including during unwinding.
-        let mut writer = pending.file.try_clone()?;
-        let result = write(&mut writer);
-        if result.is_ok() && Handle::from_file(writer)? != handle(&pending.file)? {
-            return Err(replaced(&pending.path).into());
-        }
-        pending.register(result.is_ok())?;
-        result
+        let mut file = WritableFile::checked_content(directory, OsStr::new(name))?;
+        let result = write(&mut OutputWriter(&mut file))?;
+        let sealed = file.finish()?;
+        self.record(sealed);
+        self.incomplete = prior;
+        Ok(result)
     }
 
-    fn has_directory(&self, path: &Path) -> bool {
-        self.directories.contains_key(path) || self.parents.contains_key(path)
-    }
-
-    // A fresh lease at a displaced path cannot supersede a prior receipt.
-    // Walk only the ancestors of this entry, never its siblings or the file
-    // inventory. The same check protects both creation and rollback.
-    fn check_ancestry(&self, path: &Path) -> io::Result<()> {
-        for ancestor in path.ancestors() {
-            let ancestor = if ancestor.as_os_str().is_empty() {
-                Path::new(".")
-            } else {
-                ancestor
-            };
-            if let Some(parent) = self.parents.get(ancestor) {
-                parent.checked()?;
-            } else if let Some(directory) = self.directories.get(ancestor) {
-                directory.verify(ancestor)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn bind(&mut self, directory: &OutputDirectory) -> io::Result<()> {
-        let path = directory.path();
-        self.check_ancestry(path)?;
-        if !self.has_directory(path) {
-            self.parents.insert(path.to_owned(), directory.clone());
-        }
-        Ok(())
-    }
-
-    // A displaced sibling cannot invalidate an independent parent's receipt.
-    fn check_parent(&self, path: &Path) -> io::Result<()> {
-        if !self.has_directory(path) {
-            return Err(io::Error::other("unregistered output directory"));
-        }
-        self.check_ancestry(path)
-    }
-
-    /// Verify every directory and file before publishing a reference to the set.
+    /// Check every parent and file once, independent of the number of siblings.
     pub fn verify(&self) -> io::Result<()> {
+        self.verify_with(|| Ok(()), std::convert::identity)
+    }
+
+    fn verify_with<E>(
+        &self,
+        mut checkpoint: impl FnMut() -> Result<(), E>,
+        error: impl Fn(io::Error) -> E,
+    ) -> Result<(), E> {
         if self.incomplete {
-            return Err(io::Error::other("incomplete output write"));
-        }
-        for (path, stamp) in &self.directories {
-            stamp.verify(path)?;
+            return Err(error(io::Error::other("incomplete output write")));
         }
         for parent in self.parents.values() {
-            parent.checked()?;
+            checkpoint()?;
+            parent.checked().map_err(&error)?;
         }
         for (path, stamp) in &self.files {
-            stamp.verify(path)?;
+            checkpoint()?;
+            stamp.verify(path).map_err(&error)?;
         }
-        Ok(())
+        checkpoint()
     }
 }
 
-/// Undo an unfinished group of outputs in reverse creation order.
-/// Only still-owned, unchanged files and empty owned directories are removed.
+/// Undo only unchanged public entries, in reverse creation order.
 #[derive(Default)]
 #[must_use = "dropping an uncommitted group rolls back its unchanged outputs"]
 pub struct Rollback {
-    // Keep the small linked group open through registration and rollback.
-    linked: Vec<File>,
     entries: RetainedOutputs,
+    created: Vec<OutputDirectory>,
 }
 
 impl Rollback {
-    /// Bind a batch to its selected directory without taking ownership of it.
+    /// Bind the group to an existing prepared directory without owning it.
     pub fn for_directory(parent: &OutputDirectory) -> Self {
         let mut batch = Self::default();
         batch
@@ -138,154 +105,206 @@ impl Rollback {
         batch
     }
 
-    /// Publish one member of a bounded group alongside its temporary file.
-    /// On volumes without hard links, reserve a vacant name and copy from the
-    /// verified reader. Both paths participate in the same rollback.
-    pub fn publish_copy(&mut self, staged: &StagedFile, name: &str) -> io::Result<()> {
-        staged.verify()?;
-        let parent = staged.parent();
-        let destination = parent.child(name)?;
+    /// Create a new immediate child and own it until commit.
+    pub fn create_directory(
+        &mut self,
+        parent: &OutputDirectory,
+        name: &str,
+    ) -> io::Result<OutputDirectory> {
         self.entries.bind(parent)?;
-        let original = staged.original.try_clone()?;
-        let published = match fs::hard_link(staged.path(), &destination) {
-            Ok(()) => {
-                self.entries.track_file(&destination, &original)?;
-                original
-            }
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Err(e),
-            Err(_) => {
-                let mut reader = staged.reader()?;
-                self.write(parent, name, |out| {
-                    io::copy(&mut reader, out)?;
-                    out.flush()?;
-                    out.try_clone()
-                })?
-            }
-        };
-        self.linked.push(published);
-        Ok(())
-    }
-
-    /// Create a new directory. The first directory pins its existing parent.
-    /// Use that parent or a registered directory for each subsequent child,
-    /// keeping the same spelling so all ancestors can be checked on rollback.
-    pub fn create_directory(&mut self, path: &Path) -> io::Result<OutputDirectory> {
-        if self.entries.has_directory(path) {
-            return Err(replaced(path));
+        let path = parent.path().join(name);
+        if self.entries.parents.contains_key(&path) {
+            return Err(replaced(&path));
         }
-        let parent = parent_of(path)?;
-        if self.entries.parents.is_empty() && self.entries.directories.is_empty() {
-            self.entries
-                .bind(&OutputDirectory::open_selected(parent)?)?;
-        }
-        self.entries.check_parent(parent)?;
-        fs::create_dir(path)?;
-        let directory = OutputDirectory::open(path)?;
-        self.entries
-            .directories
-            .insert(path.to_owned(), directory.stamp()?);
-        Ok(directory)
+        let dir = parent.create_child(OsStr::new(name))?;
+        self.created.push(dir.clone());
+        self.entries.parents.insert(path, dir.clone());
+        Ok(dir)
     }
 
-    pub(crate) fn track(&mut self, path: PathBuf, stamp: FileStamp) {
-        self.entries.files.push((path, stamp));
-    }
-
-    /// Exclusively create a file and register its final or partially written
-    /// state even if the writer returns an error or unwinds. An interrupted
-    /// write keeps the group under rollback protection and prevents preparation.
+    /// Write a sidecar under rollback protection without exposing a raw writer.
     pub fn write<T, E: From<io::Error>>(
         &mut self,
         directory: &OutputDirectory,
         name: &str,
-        write: impl FnOnce(&mut File) -> Result<T, E>,
+        write: impl FnOnce(&mut OutputWriter<'_>) -> Result<T, E>,
     ) -> Result<T, E> {
         self.entries.write(directory, name, write)
     }
 
-    /// Check the entire group immediately before committing.
+    /// Transfer a sealed sibling to a vacant name under rollback protection.
+    pub fn publish(&mut self, file: SealedFile, name: &OsStr) -> io::Result<()> {
+        let prior = std::mem::replace(&mut self.entries.incomplete, true);
+        self.entries.bind(file.parent())?;
+        let published = file.move_to(name)?;
+        self.entries.record(published);
+        self.entries.incomplete = prior;
+        Ok(())
+    }
+
+    /// Publish one copy. A successful link inherits its sealed receipt, never
+    /// a new baseline. Register it before the next fallible operation.
+    pub fn publish_copy(&mut self, file: &mut SealedFile, name: &str) -> io::Result<()> {
+        let prior = std::mem::replace(&mut self.entries.incomplete, true);
+        self.entries.bind(file.parent())?;
+        let destination = file.parent().path().join(name);
+        let name = OsStr::new(name);
+        if file.try_link(name)? {
+            self.entries.files.push((destination, file.stamp().clone()));
+        } else {
+            self.copy(file, name)?;
+        }
+        self.entries.incomplete = prior;
+        Ok(())
+    }
+
+    fn copy(&mut self, source: &SealedFile, name: &OsStr) -> io::Result<()> {
+        let mut reader = source.reader()?.take(source.stamp().length);
+        let mut output = WritableFile::checked_content(source.parent(), name)?;
+        let count = io::copy(&mut reader, &mut output)?;
+        let copied = output.finish()?;
+        if count != source.stamp().length
+            || source
+                .stamp()
+                .digest
+                .is_some_and(|d| Some(d) != copied.stamp().digest)
+        {
+            return Err(replaced(source.path()));
+        }
+        source.verify()?;
+        copied.verify()?;
+        self.entries.record(copied);
+        Ok(())
+    }
+
+    /// Check the group without transferring authority.
     pub fn verify(&self) -> io::Result<()> {
         self.entries.verify()
     }
 
-    /// Freeze the set after validation. The guard still rolls back if the
-    /// application cannot register these outputs or receives cancellation.
+    /// Freeze a validated set. Failed registration still rolls back.
     pub fn prepare(self) -> io::Result<VerifiedOutputs> {
         self.verify()?;
         Ok(VerifiedOutputs(self))
     }
-}
 
-/// A validated output set awaiting its application's final publication step.
-#[must_use = "dropping the guard still rolls back the group"]
-pub struct VerifiedOutputs(Rollback);
-
-impl VerifiedOutputs {
-    /// The validated files in registration order, for recording the exact
-    /// published entries without opening the paths again.
-    pub fn files(&self) -> &[(PathBuf, FileStamp)] {
-        &self.0.entries.files
-    }
-
-    /// Complete the batch and retain non-deleting receipts if needed.
-    pub fn commit(mut self) -> RetainedOutputs {
-        std::mem::take(&mut self.0.entries)
-    }
-
-    /// Write a final marker only after verifying its dependencies. A failed
-    /// write leaves the marker and dependencies under rollback protection.
-    pub fn commit_with_file<T, E: From<io::Error>>(
-        mut self,
+    /// Validate dependencies, write the initial marker privately and recheck
+    /// the group before publication. Poll cancellation throughout both checks.
+    pub fn commit_marker<E: From<io::Error>>(
+        self,
         directory: &OutputDirectory,
         name: &str,
-        write: impl FnOnce(&mut File) -> Result<T, E>,
-    ) -> Result<(T, RetainedOutputs), E> {
-        let result = self.0.write(directory, name, write)?;
-        // The marker writer can run arbitrary code after preparation. Do not
-        // commit a reference to a dependency changed during that callback.
-        self.0.verify()?;
-        Ok((result, self.commit()))
+        cancel: &AtomicBool,
+        cancelled: impl Fn() -> E,
+        write: impl FnOnce(&mut OutputWriter<'_>) -> Result<(), E>,
+    ) -> Result<(super::PublishedMarker, RetainedOutputs), E> {
+        let checkpoint = || {
+            if cancel.load(Ordering::Relaxed) {
+                Err(cancelled())
+            } else {
+                Ok(())
+            }
+        };
+        self.entries.verify_with(checkpoint, E::from)?;
+        VerifiedOutputs(self).commit_with_file_checked(directory, name, write, checkpoint)
     }
-}
 
-struct Pending<'a> {
-    file: File,
-    path: PathBuf,
-    entries: Option<&'a mut RetainedOutputs>,
-}
+    /// Verify and release a group in one pass when no registration is needed.
+    /// Use prepare and VerifiedOutputs::commit around any fallible callback.
+    pub fn commit_unregistered(self) -> io::Result<()> {
+        self.commit_with_checkpoints(|| Ok(()), std::convert::identity)
+    }
 
-impl Pending<'_> {
-    fn register(&mut self, complete: bool) -> io::Result<()> {
-        if let Some(entries) = self.entries.take() {
-            let registered = entries.track_file(&self.path, &self.file);
-            entries.incomplete |= !complete || registered.is_err();
-            registered?;
-        }
+    pub(crate) fn commit_with_checkpoints<E>(
+        self,
+        checkpoint: impl FnMut() -> Result<(), E>,
+        error: impl Fn(io::Error) -> E,
+    ) -> Result<(), E> {
+        self.entries.verify_with(checkpoint, error)?;
+        VerifiedOutputs(self).retain();
         Ok(())
     }
 }
 
-impl Drop for Pending<'_> {
-    fn drop(&mut self) {
-        let _ = self.register(false);
+/// A validated set with one consuming, fallible commit.
+#[must_use = "dropping a prepared group still rolls back its unchanged outputs"]
+pub struct VerifiedOutputs(Rollback);
+impl VerifiedOutputs {
+    /// Exact files in registration order, including each overlap copy.
+    pub fn files(&self) -> &[(PathBuf, FileStamp)] {
+        &self.0.entries.files
+    }
+
+    /// Original resolved destination for relative metadata references.
+    pub fn relative_path(
+        &self,
+        root: &OutputDirectory,
+        path: &std::path::Path,
+    ) -> io::Result<PathBuf> {
+        let parent = path
+            .parent()
+            .and_then(|p| self.0.entries.parents.get(p))
+            .ok_or_else(|| replaced(path))?;
+        let dir = parent
+            .resolved()
+            .strip_prefix(root.resolved())
+            .map_err(|_| replaced(path))?;
+        Ok(dir.join(path.file_name().ok_or_else(|| replaced(path))?))
+    }
+
+    /// Recheck after registration, then relinquish rollback rights.
+    pub fn commit(self) -> io::Result<RetainedOutputs> {
+        self.0.verify()?;
+        Ok(self.retain())
+    }
+
+    fn retain(mut self) -> RetainedOutputs {
+        self.0.created.clear();
+        std::mem::take(&mut self.0.entries)
+    }
+
+    /// Stage the initial marker privately and validate dependencies again
+    /// after the callback. Keep rollback armed through the last verification.
+    pub fn commit_with_file<E: From<io::Error>>(
+        self,
+        directory: &OutputDirectory,
+        name: &str,
+        write: impl FnOnce(&mut OutputWriter<'_>) -> Result<(), E>,
+    ) -> Result<(super::PublishedMarker, RetainedOutputs), E> {
+        self.commit_with_file_checked(directory, name, write, || Ok(()))
+    }
+
+    fn commit_with_file_checked<E: From<io::Error>>(
+        mut self,
+        directory: &OutputDirectory,
+        name: &str,
+        write: impl FnOnce(&mut OutputWriter<'_>) -> Result<(), E>,
+        mut checkpoint: impl FnMut() -> Result<(), E>,
+    ) -> Result<(super::PublishedMarker, RetainedOutputs), E> {
+        let mut marker = WritableFile::temporary(directory, ".insv-marker-")?;
+        write(&mut OutputWriter(&mut marker))?;
+        let marker = marker.finish()?;
+        let authority = super::PublishedMarker::prepare(&marker, name)?;
+        self.0.entries.bind(directory)?;
+        self.0.entries.verify_with(&mut checkpoint, E::from)?;
+        let published = marker.move_to_checked(OsStr::new(name), checkpoint)?;
+        self.0.entries.record(published);
+        Ok((authority, self.retain()))
     }
 }
 
 impl Drop for Rollback {
     fn drop(&mut self) {
-        for (path, original) in self.entries.files.iter().rev() {
-            if parent_of(path)
-                .and_then(|p| self.entries.check_parent(p))
-                .is_ok()
-                && original.verify(path).is_ok()
-            {
-                let _ = fs::remove_file(path);
+        for (path, stamp) in self.entries.files.iter().rev() {
+            if let (Some(parent), Some(name)) = (
+                path.parent().and_then(|p| self.entries.parents.get(p)),
+                path.file_name(),
+            ) {
+                let _ = stamp.remove(parent, name);
             }
         }
-        for path in self.entries.directories.keys().rev() {
-            if self.entries.check_ancestry(path).is_ok() {
-                let _ = fs::remove_dir(path);
-            }
+        for dir in self.created.iter().rev() {
+            let _ = dir.remove_empty();
         }
     }
 }

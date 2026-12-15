@@ -229,6 +229,27 @@ impl PartialEq for InputSet {
     }
 }
 
+// Selected recordings may be links. Check the handle actually opened and
+// never wait for a FIFO writer if an input changes during export.
+pub(crate) fn open_original(path: &Path) -> std::io::Result<File> {
+    #[cfg(all(unix, feature = "media"))]
+    let file = {
+        use rustix::fs::{open, Mode, OFlags};
+        File::from(open(
+            path,
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+        )?)
+    };
+    #[cfg(not(all(unix, feature = "media")))]
+    let file = File::open(path)?;
+    #[cfg(feature = "media")]
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::other("expected a regular recording file"));
+    }
+    Ok(file)
+}
+
 impl InputSet {
     fn ordered(paths: Vec<PathBuf>) -> Self {
         Self {
@@ -246,7 +267,7 @@ impl InputSet {
             .paths
             .get(index)
             .ok_or_else(|| Error::InvalidMedia("input index is outside the recording".into()))?;
-        let file = File::open(path).map_err(|error| io_error(path, error))?;
+        let file = open_original(path).map_err(|error| io_error(path, error))?;
         #[cfg(feature = "media")]
         self.verify_file(index, &file)?;
         Ok(file)
@@ -2549,7 +2570,7 @@ impl<R: Read + Seek> InsvReader<R> {
 }
 
 fn inspect_path(path: &Path) -> Result<InsvInspection> {
-    let file = File::open(path).map_err(|error| io_error(path, error))?;
+    let file = open_original(path).map_err(|error| io_error(path, error))?;
     inspect_file(file, path, false).map(|(inspection, ..)| inspection)
 }
 

@@ -63,17 +63,29 @@ supplies data for native playback; it is not an HTTP MP4 endpoint or a browser
 
 ## Folder extraction
 
-Rust:
+Rust callers can select a destination before input discovery. The CLI, Python
+binding and FrameForge unpacker use this boundary so a long discovery step
+cannot silently change the selected destination.
 
 ```rust,no_run
-use insta360_rs::{extract, InputSet};
+use std::path::Path;
+use insta360_rs::{extraction::ExtractionDestination, InputSet};
 
 fn main() -> insta360_rs::Result<()> {
-    let report = extract(&InputSet::discover("recording.insv")?, "extracted")?;
+    let destination = ExtractionDestination::new(Path::new("extracted"))?;
+    let inputs = InputSet::discover("recording.insv")?;
+    let report = destination.extract(&inputs)?;
     println!("{}", report.manifest_path.display());
     Ok(())
 }
 ```
+
+For chapters, pass the discovered sequence to
+`destination.extract_sequence(&sequence, &cancelled, callback)`. Each method
+consumes the selection. The free functions `extract`, `extract_controlled` and
+`extract_sequence` select the target when called. Use the prepared object if
+other work separates selection from extraction. Parent creation is deferred
+until the processing stage, and each missing component must still be vacant.
 
 CLI:
 
@@ -248,9 +260,11 @@ bounded reads and buffered writes. Only one input's temporary artifacts exist at
 a time; its staging-only directory is removed before the next input. Muxer
 fragments and telemetry sample processing are bounded, and no decoded frames are
 allocated. Bundling adds a sequential read/write pass over the original
-artifacts. Cancellation checks apply throughout and remove the entire job-owned
-staging directory, including incomplete bundles and continuous files, while
-leaving sources and any pre-existing empty destination intact.
+artifacts. The last cancellation check follows manifest completion and precedes
+final inventory verification. Cancellation before this cutoff releases the
+partial writers and cleans up the verified private tree, including incomplete
+bundles and continuous copies. Requests during publication cannot relabel a
+successfully published archive as canceled.
 
 Generated fixtures recover original artifact bytes from indexed slices, verify
 all published references and the five-category layout, and cover independent
@@ -264,8 +278,10 @@ directory. For each input, the container, stream and telemetry passes rewind the
 same open source file in sequence. This keeps them on one recording even if
 another file takes its name. Before accepting that input, extraction compares
 the open handle with the current path and checks length and modification time.
-This detects replacement even if the new file preserves both attributes. It does
-not detect an in-place edit that preserves them.
+Unix source opens accept links to regular recordings and reject substituted
+named pipes without waiting for a writer. This detects replacement even if the
+new file preserves both attributes. An in-place edit that preserves them can
+escape detection.
 
 The auxiliary AAA, simulation and flicker readers also use the open original.
 Each record has a bounded buffer and its own offset. A refill seeks to that
@@ -274,42 +290,78 @@ The regression in `tests/extraction.rs` swaps the path during the container pass
 and restores it before packet extraction. The raw bytes and decoded rows must
 come from the same original throughout.
 
+### Publication and recovery
+
 The target must remain absent or remain the same empty directory that the caller
-supplied. The job pins the enclosing directory as well as the staging root and
-per-input directories. Moving an intact tree into a substituted parent
-invalidates it. On Unix, a single rename replaces a verified empty target,
-preserving that directory if the rename fails. On Windows, removing an existing
-empty target and renaming the staging tree remain separate steps. A failed
-rename there can leave the destination absent.
+supplied. The SDK tracks the original selection, ancestor identities and
+approved parent link resolution. Returning the same staging tree under another
+parent invalidates the selection. A generated output directory cannot be a link.
 
-One `Artifacts` inventory implementation handles recording-wide outputs and
-per-input work using the
-[SDK ownership primitives](architecture.md#output-ownership). The job registers
-each input before an interruptible callback. Bounded writers keep open handles.
-Numerous box and telemetry files use compact identities. After writers finish,
-receipts also record size and modification time. Publication requires every
-registered writer to have finished.
+A short staging name can hide a length problem in the final tree. Before
+publication the SDK checks the longest inventoried descendant under the selected
+and resolved destination paths. This covers nested files even when the manifest
+itself would be readable. The check uses the existing inventory and reads no
+additional media bytes. A path length failure leaves a vacant target absent and
+a pre-existing empty directory intact.
 
-The stream transition, bundling, metadata completion, publication and cleanup
-check the relevant entries. An unregistered or displaced entry prevents a tree
-move or cleanup. Sequence extraction releases each input after bundling. Removal
-visits registered files and then empty directories in child-first order. An
-unrelated file added after inventory validation cannot be swept up by a
-recursive delete. Verification work scales with the number of artifacts.
+The shared and per-input `Artifacts` inventories use the
+[SDK ownership primitives](architecture.md#output-ownership). Each reservation
+records the writer's identity. A buffered writer must return its inner writer
+successfully. A playable copy must finish the trailer, flush and check FFmpeg
+I/O, release its stream and recover the unique writer. Only a sealed file with
+the original identity can supply a finished receipt. An incompatible optional
+muxer can relinquish its own name and leave a warning. The raw packets remain
+available. An unexpected occupant blocks that recovery.
 
-Receipts cannot identify writes made while a writer is active or changes that
-preserve all recorded attributes. A filesystem operation can also race the
-preceding check. New metadata files require vacant names. Regression tests
-substitute a different source with matching attributes, place a hard link at a
-metadata filename and redirect a category directory during finalization. If a
-path has been replaced, the job leaves the uncertain tree in place. Tests
-replace both the staging root and an input directory during extraction. They
-also replace a temporary tail, introduce an unrelated file and redirect the
-stream directory between extraction phases. The identity check and filesystem
-operation are separate, so a concurrent rename between them remains possible.
-Sequential processing releases each temporary input handle as its artifacts are
-bundled. `ExtractionReport` contains absolute output paths, input/stream/ record
-counts, generated files, and warnings.
+Before publication every writer must have finished, every receipt must match and
+every directory entry must be registered. Indexed lookups avoid scanning other
+files for each entry. Completed files carry compact receipts for identity, size
+and modification time. Active writers and short-lived directory leases hold
+handles. Large packet files and archives incur no extra full content pass.
+Active writers check the expected output length, including backpatches. Do not
+edit staging files. Rewriting bytes inside the current extent of a growing
+packet file can change the finished archive without changing that extent. Its
+modification time is captured at completion, so an interrupted export can also
+remove such an edit. The archive reader stops at the sealed length. A short read
+or a change to the sealed attributes blocks indexing the slice. Later edits
+preserving those attributes can evade detection. The receipts stay private to
+the job.
+
+- A vacant destination uses an exclusive rename. If the filesystem cannot
+  perform the operation, publication fails without replacing another entry.
+- On macOS and Linux, one rename replaces a verified empty target. A failed
+  rename leaves that destination in place.
+- On Windows, an existing empty target keeps its identity. This requires NTFS or
+  ReFS. Other volumes are refused before the first child moves because
+  [file IDs can change on rename](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/ns-fileapi-by_handle_file_information).
+  Choose a vacant destination on those volumes. Directory leases restrict
+  renames while
+  [MoveFileW](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-movefilew)
+  transfers the registered top-level children without replacing any entry. This
+  sequence is visible to readers. The SDK checks membership and original
+  receipts at the destination before moving `manifest.json` last. That move
+  commits the result. Cleanup of the empty staging directory is best effort.
+- If a Windows move fails, recovery retraces earlier moves in reverse. Each
+  subtree must still match its inventory and the staging name must remain
+  vacant. Sharing violations, changed contents or collisions can block recovery.
+  The error identifies both directories for inspection. Preserve any partial
+  files and retry in a fresh directory. Treat a tree without its manifest as
+  incomplete.
+
+Publication requires the entire inventory to match. On abort, cleanup checks
+each owned file separately, then removes verified empty directories, children
+first. A changed file or an unexpected entry remains in place. A substituted
+parent protects the whole affected subtree. Independent siblings can still be
+cleaned up. Verification and mutation are separate operations. Concurrent
+changes to a leaf can race the last check, and no crash or power-loss recovery
+is promised. `ExtractionReport` contains absolute output paths, input, stream
+and record counts, generated files and warnings.
+
+Tests exercise interrupted writers, replaced parents, unregistered entries,
+redirected metadata destinations and movement of verified subtrees. The Windows
+recovery algorithm also runs against real exclusive renames on Unix. Native
+Windows tests exercise sharing restrictions separately. A macOS test uses the
+immutable flag to force a directory rename failure.
 
 ## Single-input output structure
 

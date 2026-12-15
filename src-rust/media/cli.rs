@@ -13,7 +13,7 @@ use crate::{
     UnderwaterColorOptions, VideoBitDepth, VideoExportOptions,
 };
 
-use super::{ExportEvent, ExportJob, Exporter, MediaCapabilities};
+use super::{ExportEvent, ExportJob, Exporter, MediaCapabilities, VideoDestination};
 
 #[derive(Debug, Parser)]
 #[command(name = "insta360-rs", version, about)]
@@ -227,11 +227,12 @@ pub fn run() -> crate::Result<()> {
             output_dir,
             json,
         } => {
+            let destination = crate::extraction::ExtractionDestination::new(&output_dir)?;
             let inputs = match input.as_slice() {
                 [path] => InputSet::discover(path)?,
                 _ => InputSet::new(input)?,
             };
-            let report = crate::extract(&inputs, output_dir)?;
+            let report = destination.extract(&inputs)?;
             if json {
                 println!(
                     "{}",
@@ -291,9 +292,11 @@ pub fn run() -> crate::Result<()> {
                     "provide --indices or --timestamps".into(),
                 ));
             };
+            let destination = crate::staging::DirectoryPlan::new(&output_dir)
+                .map_err(|e| crate::error::io_error(output_dir, e))?;
             let exporter = Exporter::new(InputSet::new(input)?, stitch.config())?;
-            let job = exporter.export_frames(
-                output_dir,
+            let job = exporter.export_frames_to(
+                destination,
                 selection,
                 ImageExportOptions {
                     scale_width: width,
@@ -317,6 +320,7 @@ pub fn run() -> crate::Result<()> {
             media_acceleration,
             stitch,
         } => {
+            let destination = VideoDestination::new(&output)?;
             let exporter = Exporter::new(InputSet::new(input)?, stitch.config())?;
             let options = VideoExportOptions {
                 quality,
@@ -337,7 +341,7 @@ pub fn run() -> crate::Result<()> {
                 start: start.map(seconds_to_duration).transpose()?,
                 duration: duration.map(seconds_to_duration).transpose()?,
             };
-            let result = wait_for_export(exporter.export_video(output, options))?;
+            let result = wait_for_export(exporter.export_video_to(destination, options))?;
             if let Some(depth) = result.video_bit_depth {
                 let bits = match depth {
                     VideoBitDepth::Ten => 10,

@@ -5,6 +5,7 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     use insta360_rs::calibration::OffsetSource;
     use insta360_rs::media::{NativeColorProcessor, RecordingFrameRenderer};
+    use insta360_rs::staging::{DirectoryPlan, WritableFile};
     use insta360_rs::stitch::diagnostics;
     use insta360_rs::{
         CalibrationResolver, ColorConversion, EquirectangularProjection, InputSet, PairedReader,
@@ -12,32 +13,15 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         StitchConfig, UnderwaterColorOptions,
     };
     use std::io::{Read, Seek, SeekFrom};
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
     use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
 
-    fn save(
-        path: &Path,
-        width: u32,
-        height: u32,
-        rgb: &[u8],
-    ) -> Result<(), Box<dyn std::error::Error>> {
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)?;
-        image::codecs::png::PngEncoder::new(file).write_image(
-            rgb,
-            width,
-            height,
-            image::ExtendedColorType::Rgb8,
-        )?;
-        Ok(())
-    }
     use image::ImageEncoder;
 
     let input = PathBuf::from(std::env::var("INSTA360_STITCH_INPUT")?);
     let output = PathBuf::from(std::env::var("INSTA360_STITCH_OUTPUT")?);
+    let directory = DirectoryPlan::new(&output)?;
     let seconds: f64 = std::env::var("INSTA360_STITCH_TIME")
         .unwrap_or_else(|_| "0".into())
         .parse()?;
@@ -103,24 +87,39 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let lenses = native.process(&pair, None, &cancel)?;
     let diagnostics = diagnostics::inspect(&lenses, &calibration, projection)?;
-    std::fs::create_dir_all(&output)?;
+    let directory = directory.prepare()?;
+    let save = |name: String,
+                width: u32,
+                height: u32,
+                rgb: &[u8]|
+     -> Result<(), Box<dyn std::error::Error>> {
+        let mut file = WritableFile::temporary(&directory, ".diagnostic-")?;
+        image::codecs::png::PngEncoder::new(&mut file).write_image(
+            rgb,
+            width,
+            height,
+            image::ExtendedColorType::Rgb8,
+        )?;
+        file.finish()?.publish_noclobber(name.as_ref())?;
+        Ok(())
+    };
     for (index, source) in lenses.iter().enumerate() {
         save(
-            &output.join(format!("source-{index}.png")),
+            format!("source-{index}.png"),
             source.width(),
             source.height(),
             source.as_rgb8(),
         )?;
         let mask = &diagnostics.source_masks[index];
         save(
-            &output.join(format!("mask-{index}.png")),
+            format!("mask-{index}.png"),
             mask.width(),
             mask.height(),
             mask.as_rgb8(),
         )?;
         let projected = &diagnostics.projected[index];
         save(
-            &output.join(format!("projected-{index}.png")),
+            format!("projected-{index}.png"),
             projected.width(),
             projected.height(),
             projected.as_rgb8(),
@@ -132,7 +131,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ("illumination-weights", diagnostics.illumination_weights),
     ] {
         save(
-            &output.join(format!("{name}.png")),
+            format!("{name}.png"),
             frame.width(),
             frame.height(),
             frame.as_rgb8(),
@@ -181,7 +180,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             match run {
                 Ok((frame, cold_ms, durations, identical)) => {
                     save(
-                        &output.join(format!("{mode}-{label}.png")),
+                        format!("{mode}-{label}.png"),
                         frame.frame.width(),
                         frame.frame.height(),
                         frame.frame.as_rgb8(),
@@ -214,11 +213,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "crop": metadata.crop_window, "calibration": calibration, "config": config, "results": results,
         "qualification": "Diagnostic output; not independent Studio or physical-camera quality evidence"
     });
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(output.join("report.json"))?;
-    serde_json::to_writer_pretty(file, &report)?;
+    let mut file = WritableFile::temporary(&directory, ".diagnostic-")?;
+    serde_json::to_writer_pretty(&mut file, &report)?;
+    file.finish()?.publish_noclobber("report.json".as_ref())?;
     println!("{}", output.join("report.json").display());
     Ok(())
 }

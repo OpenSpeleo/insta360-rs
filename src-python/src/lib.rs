@@ -1342,8 +1342,9 @@ fn py_extract(
     output_dir: PathBuf,
 ) -> PyResult<PyExtractionReport> {
     py.detach(move || {
+        let destination = insta360_rs::extraction::ExtractionDestination::new(&output_dir)?;
         let inputs = make_input_set(inputs)?;
-        insta360_rs::extract(&inputs, output_dir)
+        destination.extract(&inputs)
     })
     .map(PyExtractionReport::from)
     .map_err(to_py_error)
@@ -1503,9 +1504,14 @@ fn start_video_job(
 ) -> PyResult<CoreExportJob> {
     validate_quality(quality)?;
     let (start, duration) = make_video_interval(start, duration).map_err(to_py_error)?;
+    let destination = insta360_rs::media::VideoDestination::new(&output);
     let exporter = make_exporter(inputs, config)?;
-    Ok(exporter.export_video(
-        output,
+    let destination = match destination {
+        Ok(destination) => destination,
+        Err(error) => return Ok(CoreExportJob::failed(error)),
+    };
+    Ok(exporter.export_video_to(
+        destination,
         VideoExportOptions {
             quality,
             audio: audio.into(),
@@ -1569,9 +1575,19 @@ fn start_frames_job(request: FrameExportRequest) -> PyResult<CoreExportJob> {
         request.frames_per_second,
     )
     .map_err(to_py_error)?;
+    let destination = insta360_rs::staging::DirectoryPlan::new(&request.output_dir);
     let exporter = make_exporter(request.inputs, request.config)?;
-    Ok(exporter.export_frames(
-        request.output_dir,
+    let destination = match destination {
+        Ok(destination) => destination,
+        Err(source) => {
+            return Ok(CoreExportJob::failed(CoreError::Io {
+                path: request.output_dir,
+                source,
+            }))
+        }
+    };
+    Ok(exporter.export_frames_to(
+        destination,
         selection,
         ImageExportOptions {
             format: request.image_format.into(),

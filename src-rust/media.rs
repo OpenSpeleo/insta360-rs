@@ -17,8 +17,10 @@ use crate::{
 #[cfg(feature = "cli")]
 pub mod cli;
 mod destination;
-use destination::ExportDirectory;
+use crate::staging::DirectoryPlan;
 pub use destination::{PublishedVideo, VideoDestination};
+mod mux_output;
+pub(crate) use mux_output::MuxOutput;
 mod pipeline;
 mod pipeline_impl;
 mod stabilization;
@@ -219,15 +221,29 @@ impl Exporter {
         pipeline_impl::preflight_video(sequence, &self.config, options, cancel)
     }
 
+    /// Select the image directory before dispatching any work or backend retry.
     pub fn export_frames(
         &self,
         output_dir: impl AsRef<Path>,
         selection: FrameSelection,
         options: ImageExportOptions,
     ) -> ExportJob {
+        let output_dir = output_dir.as_ref();
+        match DirectoryPlan::new(output_dir) {
+            Ok(destination) => self.export_frames_to(destination, selection, options),
+            Err(error) => ExportJob::failed(crate::error::io_error(output_dir, error)),
+        }
+    }
+
+    /// Use a still-image directory selected before input discovery.
+    pub fn export_frames_to(
+        &self,
+        output_dir: DirectoryPlan,
+        selection: FrameSelection,
+        options: ImageExportOptions,
+    ) -> ExportJob {
         let inputs = self.inputs.clone();
         let config = self.config.clone();
-        let output_dir = ExportDirectory::new(output_dir.as_ref());
         let multiple_chapters = self
             .sequence
             .as_ref()
@@ -236,14 +252,20 @@ impl Exporter {
             if multiple_chapters {
                 return Err(crate::Error::MissingCapability("stitched still export currently accepts one chapter; use paired stream access for sequence fisheye images".into()));
             }
-            pipeline::export_frames(inputs, config, output_dir?, selection, options, context)
+            let report =
+                pipeline::export_frames(inputs, config, output_dir, selection, options, context)?;
+            Ok(CompletedExport {
+                report,
+                video: None,
+            })
         })
     }
 
+    /// Select the movie parent at submission and keep the selection across retries.
     pub fn export_video(&self, output: impl AsRef<Path>, options: VideoExportOptions) -> ExportJob {
         match VideoDestination::new(output.as_ref()) {
             Ok(destination) => self.export_video_to(destination, options),
-            Err(error) => spawn_export(move |_| Err(error)),
+            Err(error) => ExportJob::failed(error),
         }
     }
 
@@ -260,16 +282,27 @@ impl Exporter {
             let sequence = sequence
                 .map(Ok)
                 .unwrap_or_else(|| RecordingSequence::single(inputs))?;
-            pipeline::export_video(sequence, config, output, options, context)
+            let (report, video) =
+                pipeline::export_video(sequence, config, output, options, context)?;
+            Ok(CompletedExport {
+                report,
+                video: Some(video),
+            })
         })
     }
+}
+
+// Return the movie through the worker result. No separate registration can
+// fail after publication, and no shared slot survives a failed GPU attempt.
+struct CompletedExport {
+    report: ExportResult,
+    video: Option<PublishedVideo>,
 }
 
 pub struct ExportJob {
     cancel: Arc<AtomicBool>,
     events: Receiver<ExportEvent>,
-    worker: Option<JoinHandle<Result<ExportResult>>>,
-    video: Arc<std::sync::OnceLock<PublishedVideo>>,
+    worker: Option<JoinHandle<Result<CompletedExport>>>,
 }
 
 impl std::fmt::Debug for ExportJob {
@@ -283,6 +316,11 @@ impl std::fmt::Debug for ExportJob {
 }
 
 impl ExportJob {
+    /// Return a selection error through the same asynchronous job API.
+    pub fn failed(error: crate::Error) -> Self {
+        spawn_export(move |_| Err(error))
+    }
+
     pub fn cancel(&self) {
         self.cancel.store(true, Ordering::Release);
     }
@@ -303,15 +341,19 @@ impl ExportJob {
     /// following decode stage. The reader was opened before publication and
     /// remains bound to that file even if the destination is replaced.
     pub fn wait_with_video(self) -> Result<(ExportResult, PublishedVideo)> {
-        let video = self.video.clone();
-        let result = self.wait()?;
-        let file = Arc::into_inner(video)
-            .and_then(std::sync::OnceLock::into_inner)
+        let result = self.join()?;
+        let file = result
+            .video
             .ok_or_else(|| crate::Error::Media("job did not publish a video".into()))?;
-        Ok((result, file))
+        Ok((result.report, file))
     }
 
-    pub fn wait(mut self) -> Result<ExportResult> {
+    /// Wait for the export and return its completed report.
+    pub fn wait(self) -> Result<ExportResult> {
+        Ok(self.join()?.report)
+    }
+
+    fn join(mut self) -> Result<CompletedExport> {
         let worker = self.worker.take().ok_or_else(|| {
             crate::Error::Media("export worker result was already consumed".into())
         })?;
@@ -338,7 +380,6 @@ pub(crate) struct ExportContext {
     cancel: Arc<AtomicBool>,
     events: Sender<ExportEvent>,
     warnings: Arc<std::sync::Mutex<Vec<String>>>,
-    video: Arc<std::sync::OnceLock<PublishedVideo>>,
 }
 
 impl ExportContext {
@@ -369,14 +410,12 @@ impl ExportContext {
 }
 
 fn spawn_export(
-    operation: impl FnOnce(ExportContext) -> Result<ExportResult> + Send + 'static,
+    operation: impl FnOnce(ExportContext) -> Result<CompletedExport> + Send + 'static,
 ) -> ExportJob {
     const EVENT_CAPACITY: usize = 32;
     let cancel = Arc::new(AtomicBool::new(false));
     let (events_tx, events_rx) = crossbeam_channel::bounded(EVENT_CAPACITY);
-    let video = Arc::new(std::sync::OnceLock::new());
     let context = ExportContext {
-        video: video.clone(),
         cancel: Arc::clone(&cancel),
         events: events_tx,
         warnings: Default::default(),
@@ -390,7 +429,6 @@ fn spawn_export(
         cancel,
         events: events_rx,
         worker: Some(worker),
-        video,
     }
 }
 

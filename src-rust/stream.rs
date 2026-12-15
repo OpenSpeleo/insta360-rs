@@ -249,8 +249,8 @@ impl MediaStream {
 
     /// Opens an independent reader for original encoded packets of this stream.
     pub fn open_packets(&self) -> Result<PacketReader> {
-        let file =
-            File::open(&self.path).map_err(|error| crate::error::io_error(&self.path, error))?;
+        let file = crate::container::open_original(&self.path)
+            .map_err(|error| crate::error::io_error(&self.path, error))?;
         self.identity.verify(&file, &self.path)?;
         let input = open_file(file)?;
         let selected = input.stream(self.info.stream_index).ok_or_else(|| {

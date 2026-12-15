@@ -12,6 +12,8 @@ use ffmpeg_next as ffmpeg;
 use serde_json::{json, Value};
 
 use super::{Artifacts, ComponentExtraction, ProgressTracker};
+use crate::media::MuxOutput;
+use crate::staging::WritableFile;
 use crate::{Error, Result};
 
 mod sequence;
@@ -343,22 +345,18 @@ impl StreamOutput {
                 self.index
             ));
         }
-        if let Some(mut muxer) = self.muxer.take() {
-            match muxer
-                .context
-                .write_trailer()
-                .and_then(|()| muxer.check_io())
-            {
-                Ok(()) => {
-                    drop(muxer.context);
-                    output_dir.finish(&muxer.relative)?;
+        if let Some(muxer) = self.muxer.take() {
+            match muxer.context.finish() {
+                Ok(sealed) => {
+                    output_dir.register(sealed)?;
                     self.description["media_file"] = json!(muxer.relative);
-                    self.files.push(muxer.relative.clone());
+                    self.files.push(muxer.relative);
                 }
-                Err(error) => {
+                Err(Error::Media(error)) => {
                     warnings.push(format!("Stream {} could not finish remuxing: {error}; original packets are preserved.", self.index));
-                    muxer.discard(output_dir)?;
+                    output_dir.discard(&muxer.relative)?;
                 }
+                Err(error) => return Err(error),
             }
         }
         self.description["packet_count"] = json!(self.packet_count);
@@ -374,7 +372,7 @@ impl StreamOutput {
 }
 
 struct Muxer {
-    context: ffmpeg::format::context::Output,
+    context: MuxOutput,
     time_base: ffmpeg::Rational,
     relative: PathBuf,
 }
@@ -409,8 +407,7 @@ impl Muxer {
             let relative = PathBuf::from(format!("{relative_stem}.{extension}"));
             let file = destination.create(&relative)?;
             let attempt = (|| {
-                let io = ffmpeg::format::context::StreamIo::from_write_seek(file)?;
-                let mut context = ffmpeg::format::output_to_stream(io, None, Some(format))?;
+                let mut context = MuxOutput::new(file, format)?;
                 {
                     let mut output = context.add_stream(None::<ffmpeg::Codec>)?;
                     // SAFETY: both live streams own their parameters/dictionaries.
@@ -524,20 +521,6 @@ impl Muxer {
         Ok(None)
     }
 
-    fn check_io(&mut self) -> std::result::Result<(), ffmpeg::Error> {
-        // SAFETY: the output owns a writable AVIOContext. Explicit flushing is
-        // required because its destructor cannot return final write failures.
-        unsafe {
-            let io = (*self.context.as_mut_ptr()).pb;
-            ffmpeg::ffi::avio_flush(io);
-            if (*io).error < 0 {
-                Err(ffmpeg::Error::from((*io).error))
-            } else {
-                Ok(())
-            }
-        }
-    }
-
     fn discard(self, destination: &mut Artifacts) -> Result<()> {
         drop(self.context);
         destination.discard(&self.relative)
@@ -547,7 +530,7 @@ impl Muxer {
 struct OutputFile {
     relative: PathBuf,
     absolute: PathBuf,
-    writer: BufWriter<File>,
+    writer: BufWriter<WritableFile>,
     offset: u64,
 }
 
@@ -581,12 +564,8 @@ impl OutputFile {
         self.append(b"\n")
     }
 
-    fn finish(mut self, output_dir: &mut Artifacts) -> Result<PathBuf> {
-        self.writer
-            .flush()
-            .map_err(|error| crate::error::io_error(&self.absolute, error))?;
-        drop(self.writer);
-        output_dir.finish(&self.relative)?;
+    fn finish(self, output_dir: &mut Artifacts) -> Result<PathBuf> {
+        output_dir.finish_buffered(self.writer)?;
         Ok(self.relative)
     }
 }

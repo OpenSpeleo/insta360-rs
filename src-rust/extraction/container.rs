@@ -255,7 +255,7 @@ impl Extractor<'_, '_> {
             remaining -= count as u64;
             copied = count;
         }
-        self.output.finish_record(relative, destination)?;
+        self.output.finish(destination)?;
         self.progress.copied(copied)?;
         self.files.push(relative.to_path_buf());
         Ok(())
@@ -267,7 +267,7 @@ impl Extractor<'_, '_> {
         destination
             .write_all(bytes)
             .map_err(|error| io_error(self.output.root.join(relative), error))?;
-        self.output.finish_record(relative, destination)?;
+        self.output.finish(destination)?;
         self.progress.copied(bytes.len())?;
         self.files.push(relative.to_path_buf());
         Ok(())
@@ -285,7 +285,7 @@ impl Extractor<'_, '_> {
         destination
             .write_all(b"\n")
             .map_err(|error| io_error(self.output.root.join(relative), error))?;
-        self.output.finish_record(relative, destination)?;
+        self.output.finish(destination)?;
         self.files.push(relative.to_path_buf());
         Ok(())
     }

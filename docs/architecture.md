@@ -57,7 +57,7 @@ INSV → bounded container parser → camera registry + calibration/profile reso
   calibration data, input uploads, reusable frame resources, and readback. It
   does not own FFmpeg or native codec handles.
 - `media` is optional and owns FFmpeg, bounded pipeline queues, jobs, progress,
-  cancellation, and atomic outputs.
+  cancellation, and output publication.
 - `staging` owns filesystem identity, exclusive creation, publication and
   rollback for media exports and applications built on the SDK. The workflow
   decides which outputs belong to a transaction and when it may commit.
@@ -78,49 +78,137 @@ applications can also provide external bundles.
 
 ## Output ownership
 
-A filename tells a job where to put an output. Another process can give that
-name to a different file while the job is running. The media feature exposes
-`staging` so applications can use the same verification rules as SDK jobs. All
-writes start with an exclusive reservation. A live `OutputDirectory` pins a
-parent, while `DirectoryStamp` records many prepared segment folders without
-keeping every directory open. Only an explicitly selected directory may follow a
-link. A job checks the original destination again on retries.
+The `media` feature exposes `staging` for jobs that export INSV media. Select
+the destination before scheduling work and pass that selection through retries.
+A path is suitable for reporting. It cannot authorize a later mutation.
 
-`StagedFile` binds an open writer to a temporary entry. Publication normally
-claims a vacant name. An application updating its own marker can instead call
-`replace_verified` with the original open marker. It flushes the staged file to
-disk and checks both entries and their parent before the rename.
+### Migrating Rust callers
 
-`Rollback` groups outputs that may coexist with user files. It can link a staged
-image or copy it to an exclusively created file on a volume without hard links.
-The first directory creation binds its parent. Further creations require a
-registered parent using the same path. Writes keep the reserved handle private
-and lend a duplicate to the callback. An error, an unwind or a substituted
-writer prevents an incomplete group from passing verification.
+Replace a path plus `DirectoryStamp` with a cloned `DirectoryPlan`. Use `new`
+for a user selection, `child` for a generated segment and `camera_child` for a
+camera folder whose existing link may resolve within the selected root. A
+selected root may itself be a directory link. Each missing component must still
+be vacant on first `prepare`. Clones share the resulting `OutputDirectory`.
+Existing directories can also be selected directly with `open` (ordinary leaf)
+or `open_selected` (user selection). The SDK preserves relative names, records
+both spelled and resolved ancestors and checks the selection on use. This
+includes intermediate links and their parents, even when replacing a link would
+leave the final resolution unchanged. A trailing separator or final dot does not
+hide the identity of the selected link. Generated names must be single
+components.
 
-`prepare` checks the registered files and returns `VerifiedOutputs`.
-Applications can read `files()` to record each path and its `FileStamp` in a
-private journal during registration. Dropping either guard rolls back unchanged
-entries with verified ancestry. A displaced directory blocks cleanup there and
-below it. Other branches remain eligible for cleanup. `commit_with_file`
-rechecks dependencies after the marker callback. `commit` passes the receipts to
-`RetainedOutputs` for later verification. These receipts have no automatic
-deletion behavior. Serialized stamps are local to the running job and grant no
-deletion rights.
+Replace `StagedFile` and registration by path with a consuming sequence. For
+example, an image publisher can use the following Rust function.
 
-Private extraction has an additional requirement. Every directory member must be
-accounted for because publication moves the entire tree. The
-[archive inventory](extraction.md) checks both shared and per-input entries. All
-cleanup removes individual files and then empty directories. A late unregistered
-file therefore survives even if it appeared after verification.
+```rust
+use insta360_rs::staging::{OutputDirectory, RetainedOutputs, Rollback, WritableFile};
+use std::io::{self, Write};
 
-Compact receipts use filesystem identity with creation time when available.
-Completed files also carry length and modification time. The final check is
-linear in the number of receipts and does no pixel decoding. These checks cannot
-distinguish every reused identity or an edit preserving all checked attributes.
-Verification and a subsequent filesystem operation can still race. Tests use
-real directories, replacement entries, links, partial writes, unwinding
-callbacks and a movie replaced between job completion and collection.
+fn publish(dir: &OutputDirectory, encoded: &[u8]) -> io::Result<RetainedOutputs> {
+    let mut writer = WritableFile::temporary(dir, ".frame-")?;
+    writer.write_all(encoded)?;
+    let mut image = writer.finish()?;
+    let mut group = Rollback::for_directory(dir);
+    group.publish_copy(&mut image, "frame.png")?;
+    let verified = group.prepare()?;
+    // Register verified.files() here, undoing registration on commit failure.
+    verified.commit()
+}
+```
+
+| Owner             | Allowed operations                                                                                                                   | Failure or completion                                                                                                       |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `WritableFile`    | Write, flush and consume with `finish`. Use `create` for seekable media and `checked_content` or `temporary` for sequential SHA-256. | A failed write, flush, seek or sync poisons the writer. Drop aborts.                                                        |
+| `SealedFile`      | Verify, read, publish to a vacant name, or pass to a group.                                                                          | No writer remains. Drop checks the original entry before cleanup.                                                           |
+| `Rollback`        | Create owned directories, lend an `OutputWriter` to a sidecar callback, publish finished files and prepare a group.                  | Failed registration, cancellation or unwinding removes unchanged entries in reverse order and then empty owned directories. |
+| `VerifiedOutputs` | Read receipts for registration and consume once with `commit` or `commit_with_file`.                                                 | Checks the group again after registration. Failure retains rollback protection.                                             |
+| `RetainedOutputs` | Verify dependencies and retain further completed sidecars.                                                                           | Dropping receipts never removes files. Serialized stamps confer no cleanup rights.                                          |
+| `PublishedMarker` | Stage and consume one replacement of the marker created by `commit_with_file`.                                                       | The original reader and digest protect the initial marker. No arbitrary file handle grants replacement rights.              |
+
+For controlled initialization, `Rollback::commit_marker` combines preparation
+and marker registration. It polls the cancellation flag between entries and
+again immediately before the exclusive rename. After publication only the
+resulting `PublishedMarker` can replace this marker through the API. The SDK
+uses a single final pass for a still batch with no intervening registration. Use
+`Rollback::commit_unregistered` for an image group that has no journal or other
+registration callback. No caller code runs between final validation and release
+on the success path.
+
+A callback cannot swap out the reservation or clone a writable handle. Flush
+outer buffers and recover their writers before finishing. The private mux
+adapter checks the original FFmpeg I/O context, finishes the trailer, flushes
+AVIO and checks delayed errors. Only after FFmpeg releases its writer can the
+adapter recover the unique file and seal it. A retained movie carries a separate
+read-only cursor. [Extraction](extraction.md#publication-and-recovery) also
+checks the complete directory inventory. Active inventory entries hold weak
+references to their writers so allocating the first data block can change the
+file ID without losing the original reservation. Seekable writers track their
+position and the highest byte actually written. Backpatches and a seek past EOF
+do not enlarge that count. Every end-relative seek compares the returned offset
+with the expected length so that a trailer cannot absorb an external append. A
+detected length mismatch prevents both completion and cleanup.
+
+### Integrity and filesystem guarantees
+
+SHA-256 is computed from accepted writes to content-checked files. Publication
+checks those bytes before linking and checks each destination before commit. If
+registration intervenes, the group is verified on both sides of that callback. A
+copy fallback uses exclusive creation and compares the copied bytes with the
+sealed digest. Consumers that promise a digest later must recheck every retained
+copy at that boundary.
+
+Seekable movies and large extraction artifacts use a different integrity
+contract. While a writer is active, identity and the expected extent cannot
+detect another process rewriting bytes within that extent. Such an edit can
+survive into a completed file or be removed with an aborted draft, even if the
+modification time changes. Sealing binds identity, size and modification time.
+Later edits preserving all three attributes can also escape detection. Keep
+working files private to the exporter until it returns.
+
+Verification streams checked files through bounded buffers and visits each
+receipt once per boundary. Large media requires no full content pass. Open
+handles scale with active writers, readers and the depth of active directory
+leases. A long inventory stores compact receipts, never one descriptor per file.
+
+The platform layer performs creation, linking, rename and cleanup. A
+[descriptor-relative operation](https://www.man7.org/linux/man-pages/man7/pathname.7.html)
+can succeed when a later lookup by full path would fail. Before creating a named
+entry, linking or moving it, the SDK checks that the complete path can be used
+for verification and cleanup. Temporary names also need to fit. A shorter
+destination may be needed even when the final filename fits. These checks confer
+no right to overwrite an existing file.
+
+Unix mutations use a verified parent descriptor. Exclusive rename uses
+[Linux RENAME_NOREPLACE](https://man7.org/linux/man-pages/man2/rename.2.html) or
+[Apple RENAME_EXCL](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/man/man2/rename.2).
+Windows checks the volume and 128-bit file ID, rejects unexpected reparse points
+and holds resolved ancestor handles without
+[delete sharing](https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew)
+during mutations. Unsupported identity or exclusive rename operations fail
+closed. A private scratch file is unlinked on Unix or opened for exclusive
+delete-on-close access on Windows.
+
+On macOS the kernel may
+[modify a companion file](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/vfs/kpi_vfs.c)
+named `._<name>` when it changes the main entry. The SDK checks sibling
+collisions and guards cleanup of automatic companions. A generated companion
+name that exceeds the filesystem component limit does not reduce the length
+available to the original filename. Directory cleanup first checks actual
+emptiness, including dotfiles. This matters even on APFS because
+[macOS directory removal](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/vfs/vfs_syscalls.c)
+can discard orphaned companions. On removable storage, automatic entries may
+prevent a closed extraction inventory from passing verification. Use APFS if an
+operation requires an unsupported exclusive rename. An image group can still use
+an exclusive copy when the volume lacks hard links.
+
+A check and a later rename or removal are separate operations. A concurrent leaf
+change can race the final check. A filesystem can reuse an identity. Readers can
+observe intermediate group members. Neither a snapshot of the whole group nor
+crash recovery is guaranteed. On failure inspect preserved entries and retry in
+an unused destination. Compile-fail examples in `staging` cover illegal
+transitions. Filesystem tests cover displacement, registration failures and
+recovery, including an opt-in copy test on a volume without hard links using
+`INSV_COPY_VOLUME`.
 
 ## Calibration policy
 
@@ -215,7 +303,7 @@ end-to-end speedup has been established.
 Video is muxed into `<output>.insta360-rs-part`. This working file intentionally
 lacks the final MP4 trailer while encoding is active and is not a playable
 deliverable, even if its suffix is changed to `.mp4`. Only after the encoder is
-flushed and the trailer is written does the exporter close the muxer and
-atomically rename it to the requested output. The temporary-file guard removes
-an incomplete job-owned file on failure, cancellation, or an automatic CPU
-restart.
+flushed and the trailer is written does the exporter close the muxer and rename
+it to the requested vacant output. The temporary-file guard attempts cleanup on
+failure, cancellation or an automatic CPU restart. An unverified entry remains
+in place for inspection.

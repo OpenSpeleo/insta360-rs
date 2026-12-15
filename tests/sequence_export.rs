@@ -1532,3 +1532,33 @@ fn completed_video_handoff_never_reopens_a_replaced_destination() {
     assert!(insta360_rs::staging::verify_file(&moved, video.file()).is_ok());
     assert_eq!(fs::read(&path).unwrap(), b"replacement");
 }
+
+#[test]
+fn prepared_exports_reject_replacement_during_discovery() {
+    let root = tempfile::tempdir().unwrap();
+    let source = source(root.path(), 0, 1, false);
+    let selected = root.path().join("selected");
+    let original = root.path().join("original");
+    fs::create_dir(&selected).unwrap();
+    let movie = insta360_rs::media::VideoDestination::new(&selected.join("movie.mp4")).unwrap();
+    let frames = insta360_rs::staging::DirectoryPlan::new(&selected).unwrap();
+    fs::rename(&selected, &original).unwrap();
+    fs::create_dir(&selected).unwrap();
+    let exporter =
+        exporter(RecordingSequence::single(InputSet::discover(source).unwrap()).unwrap());
+    let stills = exporter.export_frames_to(
+        frames,
+        insta360_rs::FrameSelection::Indices(vec![0]),
+        insta360_rs::ImageExportOptions::default(),
+    );
+    for job in [
+        stills,
+        exporter.export_video_to(movie, options(AudioPolicy::Drop)),
+    ] {
+        let error = job.wait().unwrap_err();
+        assert!(error.to_string().contains("replaced"), "{error}");
+    }
+    for path in [selected, original] {
+        assert_eq!(fs::read_dir(path).unwrap().count(), 0);
+    }
+}

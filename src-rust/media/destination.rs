@@ -1,71 +1,61 @@
 //! Preserve directory selection across preflight, asynchronous work and retries.
-use std::fs::{self, File};
+use std::ffi::OsStr;
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::error::io_error;
-use crate::staging::{FileStamp, OutputDirectory, StagedFile};
-use crate::Result;
+use crate::staging::{DirectoryPlan, FileStamp, OutputDirectory, SealedFile};
+use crate::{Error, Result};
 
 /// A movie destination bound to the original folder before work begins.
 /// Missing folders are created only after media preparation succeeds.
 pub struct VideoDestination {
-    pub(super) path: PathBuf,
-    pub(super) directory: ExportDirectory,
+    path: PathBuf,
+    directory: DirectoryPlan,
+}
+
+// file_name strips trailing separators and "." components. Reject them
+// instead of silently selecting a movie under a different spelling.
+fn movie_name(path: &Path) -> Option<&OsStr> {
+    path.file_name().filter(|name| {
+        path.as_os_str()
+            .as_encoded_bytes()
+            .ends_with(name.as_encoded_bytes())
+    })
 }
 
 impl VideoDestination {
     /// Capture the selected parent without reserving or creating the movie.
     pub fn new(path: &Path) -> Result<Self> {
+        if movie_name(path).is_none() {
+            return Err(Error::InvalidMedia("movie output must name a file".into()));
+        }
+        let parent = path.parent().unwrap_or_else(|| Path::new("."));
         Ok(Self {
             path: path.to_owned(),
-            directory: ExportDirectory::new(path.parent().unwrap_or_else(|| Path::new(".")))?,
+            directory: DirectoryPlan::new(parent).map_err(|error| io_error(parent, error))?,
         })
     }
 
+    /// Original movie path for reporting.
     pub fn path(&self) -> &Path {
         &self.path
     }
-}
 
-// Keep the nearest existing ancestor open. Each missing child must still be
-// vacant when created. Never follow a link installed in the intervening time.
-pub(super) struct ExportDirectory {
-    opened: OutputDirectory,
-    missing: Vec<PathBuf>,
-}
-
-impl ExportDirectory {
-    pub(super) fn new(mut path: &Path) -> Result<Self> {
-        let mut missing = Vec::new();
-        loop {
-            match OutputDirectory::open_selected(path) {
-                Ok(opened) => return Ok(Self { opened, missing }),
-                Err(e) if e.kind() == io::ErrorKind::NotFound && path.file_name().is_some() => {
-                    missing.push(path.to_owned());
-                    path = path.parent().expect("a named child has a parent");
-                }
-                Err(e) => return Err(io_error(path, e)),
-            }
-        }
+    pub(super) fn name(&self) -> &OsStr {
+        self.path.file_name().expect("validated movie name")
     }
 
-    pub(super) fn prepare(&mut self) -> Result<&OutputDirectory> {
-        self.opened
-            .checked()
-            .map_err(|e| io_error(self.opened.path(), e))?;
-        while let Some(path) = self.missing.last() {
-            self.opened = fs::create_dir(path)
-                .and_then(|()| OutputDirectory::open(path))
-                .map_err(|e| io_error(path, e))?;
-            self.missing.pop();
-        }
-        Ok(&self.opened)
+    /// Share the movie parent selection with a later sibling export.
+    pub fn directory(&self) -> &DirectoryPlan {
+        &self.directory
     }
 }
 
-/// A completed movie with an independent read-only cursor and a receipt taken
-/// before publication. Verify before and after using the movie in another job.
+/// A completed movie with a read-only cursor. The SDK binds the receipt before
+/// publishing a new movie or on first opening an existing movie for sampling.
+/// Verify before and after using the movie in another job.
 pub struct PublishedVideo {
     file: File,
     path: PathBuf,
@@ -74,13 +64,34 @@ pub struct PublishedVideo {
 }
 
 impl PublishedVideo {
-    pub(super) fn capture(staged: &StagedFile, output: &Path) -> io::Result<Self> {
-        let file = staged.reader()?;
+    /// Select an existing regular movie once for standalone sampling. This
+    /// read-only selection confers no right to replace or delete the file.
+    pub fn open_existing(path: &Path) -> io::Result<Self> {
+        let name = movie_name(path).ok_or(io::ErrorKind::InvalidInput)?;
+        let parent =
+            OutputDirectory::open_selected(path.parent().unwrap_or_else(|| Path::new(".")))?;
+        let (file, stamp) = FileStamp::read_existing(&parent, name)?;
         Ok(Self {
-            stamp: FileStamp::capture(&file)?,
             file,
-            path: output.to_owned(),
-            parent: staged.parent().clone(),
+            stamp,
+            parent,
+            path: path.to_owned(),
+        })
+    }
+
+    pub(super) fn publish(staged: SealedFile, name: &OsStr) -> Result<Self> {
+        let parent = staged.parent().clone();
+        let path = parent.path().join(name);
+        let file = staged.reader().map_err(|e| publication_error(&path, e))?;
+        let stamp = staged.stamp().clone();
+        staged
+            .publish_noclobber(name)
+            .map_err(|e| publication_error(&path, e))?;
+        Ok(Self {
+            stamp,
+            file,
+            path,
+            parent,
         })
     }
 
@@ -96,16 +107,35 @@ impl PublishedVideo {
     }
 }
 
+pub(super) fn publication_error(output: &Path, error: std::io::Error) -> Error {
+    match error.kind() {
+        std::io::ErrorKind::AlreadyExists => Error::InvalidMedia(format!(
+            "refusing to overwrite existing output {}",
+            output.display()
+        )),
+        std::io::ErrorKind::Other => Error::Media(error.to_string()),
+        _ => crate::error::io_error(output, error),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    #[test]
+    fn a_movie_requires_a_file_name_without_a_trailing_directory_component() {
+        for name in ["", ".", "..", "movie.mp4/", "movie.mp4/."] {
+            assert!(VideoDestination::new(Path::new(name)).is_err());
+        }
+    }
 
     #[test]
     fn deferred_creation_rejects_an_inserted_directory() {
         let root = tempfile::tempdir().unwrap();
         let child = root.path().join("child");
         let leaf = child.join("leaf");
-        let mut directory = ExportDirectory::new(&leaf).unwrap();
+        let directory = DirectoryPlan::new(&leaf).unwrap();
         assert!(!child.exists());
         fs::create_dir(&child).unwrap();
         assert!(directory.prepare().is_err());
@@ -116,7 +146,7 @@ mod tests {
     fn deferred_creation_preserves_the_selected_parent_across_retries() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("nested/folder");
-        let mut directory = ExportDirectory::new(&path).unwrap();
+        let directory = DirectoryPlan::new(&path).unwrap();
         assert_eq!(directory.prepare().unwrap().path(), path);
         directory.prepare().unwrap();
         fs::rename(&path, root.path().join("moved")).unwrap();
