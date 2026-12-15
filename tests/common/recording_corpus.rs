@@ -160,3 +160,40 @@ pub fn for_each_recording(check: impl Fn(&Recording)) {
         check(&recording);
     }
 }
+
+/// Copy X4 into a test directory and insert an out-of-range gyro run with one
+/// isolated original tick. Video packets and all other records remain intact.
+pub fn x4_with_invalid_gyro(directory: &std::path::Path) -> PathBuf {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let recording = recordings()
+        .into_iter()
+        .find(|recording| recording.id == "x4")
+        .unwrap();
+    let gyro_offset = recording.sdk["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|record| record["id"] == 3)
+        .unwrap()["offset"]
+        .as_u64()
+        .unwrap();
+    let destination = directory.join("invalid-gyro.insv");
+    std::fs::copy(recording.path(), &destination).unwrap();
+    let mut output = std::fs::OpenOptions::new()
+        .write(true)
+        .open(&destination)
+        .unwrap();
+    for index in 1536_u64..2560 {
+        if index == 1540 {
+            continue;
+        }
+        output
+            .seek(SeekFrom::Start(gyro_offset + index * 20))
+            .unwrap();
+        output
+            .write_all(&(1_000_000_000_i64 + index as i64 * 1000).to_le_bytes())
+            .unwrap();
+    }
+    destination
+}

@@ -394,7 +394,7 @@ class RecordingChecks:
             )
 
     def test_recorded_motion_and_readout_policy(self):
-        supported = self.recording["motion"] in {"scoped_readout", "global_readout"}
+        supported = self.recording["motion"] == "global_readout"
         frames = {}
         with tempfile.TemporaryDirectory() as directory:
             for mode in ("AUTO", "OFF", "REQUIRED"):

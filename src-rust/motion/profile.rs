@@ -269,6 +269,14 @@ impl CameraMotionProfile {
                 }
                 matches!(metadata.file_rotation, None | Some(FileRotation::Degrees0))
             }
+            ReadoutPolicy::NativeDualTrack => {
+                if !self.native_readout {
+                    return Err(Error::MissingCapability(
+                        "rolling-shutter correction requires synchronized native square HEVC lens tracks and identity track transforms".into(),
+                    ));
+                }
+                matches!(metadata.file_rotation, None | Some(FileRotation::Degrees0))
+            }
             ReadoutPolicy::Recorded => {
                 if self.transformed_tracks {
                     return Err(Error::MissingCapability(

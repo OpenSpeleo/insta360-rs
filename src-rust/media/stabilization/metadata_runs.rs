@@ -101,12 +101,12 @@ mod tests {
     }
 
     #[test]
-    fn isolated_x4_tick_between_recorded_samples_cannot_define_an_alternate_pose_interval() {
-        // Actual X4 ticks: the lone damaged-section observation lies between
-        // rows of the optically qualified run, respectively 895 and 105 µs away.
-        let bytes = record(&[6_800_868, 6_801_868, 6_802_868, 6_803_868, 6_802_763]);
+    fn isolated_tick_between_generated_samples_cannot_define_an_alternate_pose_interval() {
+        // A lone generated tick lies between two continuous samples, respectively
+        // 895 and 105 µs away, without defining another interpolation interval.
+        let bytes = record(&[0, 1000, 2000, 3000, 1895]);
         assert_eq!(
-            super::super::gyro_segment(&bytes, Some((6_801_868, 6_803_868))).unwrap(),
+            super::super::gyro_segment(&bytes, Some((1000, 3000))).unwrap(),
             &bytes[..80]
         );
         // Metadata keeps only raw intervals independently owned at every tick.

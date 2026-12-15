@@ -72,7 +72,7 @@ fn stills(recording: &Recording, expectations: &Sdk, source: &Path, base: &Path)
     assert_ne!(target, frame(&images, indexed(selects[0])));
     assert_eq!(target, frame(&timed, stamped(us)));
     let readout = match recording.motion.as_str() {
-        "global_readout" | "scoped_readout" => "required",
+        "global_readout" => "required",
         "global_only" => "auto",
         unknown => panic!("unknown stabilization contract {unknown}"),
     };
@@ -113,7 +113,8 @@ fn stills(recording: &Recording, expectations: &Sdk, source: &Path, base: &Path)
         assert!(!output.join(indexed(index)).exists());
     }
 }
-fn damage(recording: &Recording, scope: &Damage, source: &Path, base: &Path) {
+fn malformed_inputs(recording: &Recording, source: &Path, base: &Path) {
+    let clean_ordinals = [40, 99, 300, 303, 339, 360, 399];
     let clean = base.join("sparse-clean");
     run(
         source,
@@ -121,12 +122,12 @@ fn damage(recording: &Recording, scope: &Damage, source: &Path, base: &Path) {
         &clean,
         &[
             "--indices",
-            &ordinals(&scope.clean_ordinals),
+            &ordinals(&clean_ordinals),
             "--stabilization",
             "off",
         ],
     );
-    for &ordinal in &scope.clean_ordinals {
+    for &ordinal in &clean_ordinals {
         let us = micros(ordinal, recording.fps);
         let single = base.join("sparse-timed");
         run(
@@ -141,15 +142,10 @@ fn damage(recording: &Recording, scope: &Damage, source: &Path, base: &Path) {
         );
     }
     for (name, selection, mode, reason) in [
-        (
-            "bad-video",
-            vec![scope.damaged_video_ordinal],
-            "off",
-            "paired decoding",
-        ),
+        ("bad-video", vec![0], "off", "paired decoding"),
         (
             "cross-gap",
-            scope.motion_gap_ordinals.clone(),
+            vec![40, 99],
             "direction-lock",
             "continuous gyro coverage",
         ),
@@ -322,8 +318,9 @@ fn lfs_recording_cli() {
         let dir = tempfile::tempdir().unwrap();
         stills(recording, &expectations, &source, dir.path());
         movie(recording, &expectations.movie, &source, dir.path());
-        if let Some(scope) = expectations.damage {
-            damage(recording, &scope, &source, dir.path());
+        if recording.id == "x4" {
+            let malformed = super::media::malformed_x4_copy(dir.path());
+            malformed_inputs(recording, &malformed, dir.path());
         }
         assert!(fs::read_dir(dir.path()).unwrap().all(|e| !e
             .unwrap()

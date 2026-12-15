@@ -194,7 +194,7 @@ read the physical container and FFmpeg sample tables before the SDK test runs.
   the recording's stream mapping. Check forward and backward seeks against those
   hashes and the exact native timestamps.
 - Choose a short, decodable source interval containing several complete source
-  AAC packets for video export. Record damaged intervals separately when
-  present. The CLI test compares sparse indices to isolated timestamp seeks,
-  decodes each exported video frame and checks the copied AAC payloads,
+  AAC packets for video export. Use generated malformed inputs for rejection and
+  recovery checks. The CLI test compares sparse indices to isolated timestamp
+  seeks, decodes each exported video frame and checks the copied AAC payloads,
   durations and phase relative to the first included video sample.

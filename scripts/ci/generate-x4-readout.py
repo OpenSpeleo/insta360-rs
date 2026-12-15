@@ -6,6 +6,7 @@
 
 import argparse
 import hashlib
+import json
 import re
 import struct
 import subprocess
@@ -16,9 +17,9 @@ import numpy as np
 from scipy.spatial.transform import Rotation, Slerp
 
 ROOT = Path(__file__).resolve().parents[2]
-SOURCE_HASH = "165429704d326efd8209b4fe953bce12ce6daaf513a36805b773d27b6503b9bb"
-# Paired, independently decodable video windows as (first ordinal, count).
-WINDOWS = [(40, 60), (300, 40), (360, 40)]
+SOURCE_HASH = "3a13319af0c2e51e8ac2ceea10464a55ac07daa38aad2a1fee5f84fc97892b49"
+# Full paired video, as (first ordinal, count).
+WINDOWS = [(0, 558)]
 SWEEP_US = 8956.889
 HYPOTHESES = [
     (0, 0),
@@ -36,23 +37,23 @@ def source_measurements(path):
             raise ValueError("Expected the original X4 LFS recording")
 
         def record(relative_offset, size):
-            stream.seek(171_740_027 + relative_offset)
+            stream.seek(104_969_599 + relative_offset)
             return stream.read(size)
 
-        metadata = record(10_630_323, 2950)
+        metadata = record(10_816_175, 3014)
         offsets = re.findall(rb"2(?:_[-+\d.e]+){14,}", metadata)
         v6 = next(value for value in offsets if value.endswith(b"_394240"))
         lenses = np.array(v6.decode().split("_")[1:-1], float).reshape(2, 27)
-        exposure = np.array(list(struct.iter_unpack("<qd", record(8_877_189, 8384))))
+        exposure = np.array(list(struct.iter_unpack("<qd", record(9_063_041, 9040))))
         gyro = np.array(
-            list(struct.iter_unpack("<q6H", record(9_008_261, 349120))), float
+            list(struct.iter_unpack("<q6H", record(9_194_113, 376640))), float
         )
-    # First frame camera timestamp equals exposure row 5. Tags 28 and 29 declare a +1.6 ms alignment correction.
-    edges = exposure[5:522]
+    # First frame camera timestamp equals exposure row 6. Tags 28 and 29 declare a +1.6 ms alignment correction.
+    edges = exposure[6:564]
     frame_centers = edges[:, 0] - edges[:, 1] * 500_000 + 1600
-    # Native observations after the second damaged range form one continuous run.
-    times = gyro[2560:, 0]
-    rates = (gyro[2560:, 4:] - 32768) / 32768 * 2000 * np.pi / 180
+    # All native observations form one continuous run.
+    times = gyro[:, 0]
+    rates = (gyro[:, 4:] - 32768) / 32768 * 2000 * np.pi / 180
     rates = rates[:, [1, 2, 0]]
     increments = Rotation.from_rotvec(
         (rates[:-1] + rates[1:]) * 0.5 * np.diff(times)[:, None] / 1e6
@@ -66,11 +67,13 @@ def source_measurements(path):
     return lenses, frame_centers, times, rates, trajectory
 
 
-def held_out_ordinals(centers, times, rates):
+def held_out_ordinals(centers, times, rates, eligible):
     """Choose disjoint intervals by angular acceleration before looking at any rays."""
     candidates = []
     for start, count in WINDOWS:
-        for ordinal in range(max(start, 84), start + count - 3):
+        for ordinal in range(start, start + count - 3):
+            if ordinal not in eligible:
+                continue
             first, last = np.searchsorted(times, centers[[ordinal, ordinal + 3]])
             candidates.append((np.linalg.norm(rates[first] - rates[last]), ordinal))
     chosen = []
@@ -83,8 +86,7 @@ def held_out_ordinals(centers, times, rates):
 
 
 def decode_window(path, track, first, count):
-    # Limit the demuxed packet range before decoding. Direct seek-and-decode
-    # can prefetch the damaged HEVC access unit just after an intact window.
+    # Decode the independently selected encoded packet window in software.
     packets = subprocess.check_output(
         [
             "ffmpeg",
@@ -232,6 +234,34 @@ def lens_reference(frames, first, lens, slot, centers, trajectory):
     return result, np.array(scores) / scores[0]
 
 
+def optical_rotations(videos, lenses, chosen):
+    """Fit image rotations independently of the IMU trajectory."""
+    observations = []
+    for ordinal in [value for value in chosen if value >= 85][:8]:
+        pairs = [[], []]
+        for slot, video in enumerate(videos):
+            pixels = matches(video[ordinal], video[ordinal + 3])
+            for index, points in enumerate(pixels):
+                pairs[index].append(body_rays(points, lenses[slot], slot))
+        first, last = [np.concatenate(values) for values in pairs]
+        mask = np.ones(len(first), bool)
+        for _ in range(8):
+            rotation, _ = Rotation.align_vectors(first[mask], last[mask])
+            errors = np.linalg.norm(first - rotation.apply(last), axis=1)
+            mask = errors < max(0.002, np.median(errors) * 2)
+        observations.append(
+            {
+                "frames": [ordinal, ordinal + 3],
+                "optical_rotation_rad": rotation.as_rotvec().tolist(),
+                "inliers": int(mask.sum()),
+            }
+        )
+    return {
+        "method": "Independent robust Kabsch rotations from forward/backward tracked image features in both original fisheyes, inverted through the recorded V6 lens model and sensor crop. Selection uses only feature availability and angular-acceleration windows before image residuals are inspected; gyro is not used to fit image rotations.",
+        "observations": observations,
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -240,14 +270,22 @@ def main():
         default=ROOT / "tests/fixtures/recordings/insta360-x4.insv",
     )
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--motion-output", type=Path)
     args = parser.parse_args()
     lenses, centers, times, rates, trajectory = source_measurements(args.source)
-    chosen = held_out_ordinals(centers, times, rates)
+    videos = [decode_window(args.source, track, 0, 558) for track in (1, 0)]
+    eligible = {
+        ordinal
+        for ordinal in range(555)
+        if all(len(matches(video[ordinal], video[ordinal + 3])[0]) >= 192 for video in videos)
+    }
+    chosen = held_out_ordinals(centers, times, rates, eligible)
+    if len(chosen) != 12:
+        raise ValueError(f"Need twelve feature-rich disjoint windows, found {len(chosen)}")
     output = bytearray()
     scores = [[], []]
     for start, count in WINDOWS:
         # Calibrated lens 0 is native second stream. Both track transforms are identity.
-        videos = [decode_window(args.source, track, start, count) for track in (1, 0)]
         for ordinal in (x for x in chosen if start <= x < start + count):
             output.extend(struct.pack("<H", ordinal))
             for slot, video in enumerate(videos):
@@ -258,6 +296,11 @@ def main():
                 output.extend(data)
                 scores[slot].append(score)
     args.output.write_bytes(output)
+    if args.motion_output is not None:
+        args.motion_output.write_text(
+            json.dumps(optical_rotations(videos, lenses, chosen), indent=2) + "\n",
+            encoding="utf-8",
+        )
     print("Start ordinals", chosen)
     for slot, values in enumerate(scores):
         print(f"Lens {slot} median relative residuals", np.median(values, axis=0))

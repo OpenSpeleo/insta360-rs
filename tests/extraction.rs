@@ -1544,29 +1544,29 @@ fn sequence_metadata_and_telemetry_share_the_continuous_video_timeline() {
 
 #[test]
 #[ignore = "real camera qualification"]
-fn lfs_x4_archive_maps_healthy_sensor_rows_and_retains_damage() {
-    let source = recording_corpus::recording_path("x4");
+fn lfs_x4_archive_preserves_generated_invalid_sensor_rows() {
     let temp = tempdir().unwrap();
+    let source = recording_corpus::x4_with_invalid_gyro(temp.path());
     let sequence = RecordingSequence::single(InputSet::discover(source).unwrap()).unwrap();
     let output = temp.path().join("archive");
     extract_sequence(&sequence, &output, &AtomicBool::new(false), |_| {}).unwrap();
 
     let root = output.join("metadata/metadata");
     let exposure = json_lines(&root.join("exposure.jsonl"));
-    assert_eq!(exposure.len(), 524);
-    assert!(exposure[4]["timeline_timestamp_ns"].is_null());
-    assert_eq!(exposure[5]["timeline_timestamp_ns"], "0");
-    assert_eq!(exposure[6]["timeline_timestamp_ns"], "33367000");
-    assert!(exposure[523]["timeline_timestamp_ns"].is_null());
+    assert_eq!(exposure.len(), 565);
+    assert!(exposure[5]["timeline_timestamp_ns"].is_null());
+    assert_eq!(exposure[6]["timeline_timestamp_ns"], "0");
+    assert_eq!(exposure[7]["timeline_timestamp_ns"], "33367000");
+    assert!(exposure[564]["timeline_timestamp_ns"].is_null());
 
     let gyro = json_lines(&root.join("motion.jsonl"));
-    assert_eq!(gyro.len(), 17_456);
-    assert_eq!(gyro[1535]["source_timestamp"], "3722073");
+    assert_eq!(gyro.len(), 18_832);
+    assert_eq!(gyro[1535]["source_timestamp"], "10627587");
     assert!(gyro[1535]["timeline_timestamp_ns"].is_string());
-    assert_eq!(gyro[1536]["source_timestamp"], "35571424634");
+    assert_eq!(gyro[1536]["source_timestamp"], "1001536000");
     assert!(gyro[1536]["timeline_timestamp_ns"].is_null());
     // A lone believable tick amid damaged rows has no continuous neighbours.
-    assert_eq!(gyro[1540]["source_timestamp"], "3726066");
+    assert_eq!(gyro[1540]["source_timestamp"], "10632610");
     assert!(gyro[1540]["timeline_timestamp_ns"].is_null());
     assert!(gyro[2600]["timeline_timestamp_ns"].is_string());
     let metadata: Value =

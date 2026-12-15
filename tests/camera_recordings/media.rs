@@ -166,25 +166,13 @@ pub(super) fn native_pairs(recording: &Recording, expectations: &Sdk) {
         );
         assert_eq!(pair.a_pts, pair.b_pts);
     }
-    // Start playback at the damaged packet (or at the origin of a healthy
-    // recording). Verify that recovery lands on an original simultaneous pair
-    // and eventually presents the same pixels as an independent strict seek.
+    // Playback and independent seeking must preserve identical native pairs.
     let mut playback =
         PairedPreviewReader::for_playback(&sequence, PreviewAcceleration::Software).unwrap();
     let time = |n| Duration::from_micros(micros(n, recording.fps));
-    let (start, clean) = expectations
-        .damage
-        .as_ref()
-        .map_or((0, expectations.native_frames[0].ordinal), |damage| {
-            (damage.damaged_video_ordinal, damage.clean_ordinals[0])
-        });
-    let mut pair = playback.frame_at(time(start), cancel.clone()).unwrap();
-    if expectations.damage.is_some() {
-        assert!(reader.frame_at(time(start), cancel.clone()).is_err());
-        assert!(pair.timestamp_micros > time(start).as_micros() as i64);
-    } else {
-        assert_eq!(pair.timestamp_micros, 0);
-    }
+    let clean = expectations.native_frames[0].ordinal;
+    let mut pair = playback.frame_at(Duration::ZERO, cancel.clone()).unwrap();
+    assert_eq!(pair.timestamp_micros, 0);
     let reference = reader.frame_at(time(clean), cancel.clone()).unwrap();
     while pair.timestamp_micros < reference.timestamp_micros {
         let previous = pair.timestamp_micros;
@@ -499,4 +487,91 @@ fn lfs_ten_bit_video_export_preserves_native_precision_when_available() {
             VideoBitDepth::Auto => panic!("unresolved encoder precision"),
         }
     });
+}
+
+/// Construct malformed packet and telemetry inputs without changing the corpus.
+pub(super) fn malformed_x4_copy(directory: &Path) -> std::path::PathBuf {
+    use std::io::{Seek, SeekFrom, Write};
+
+    let destination = recording_corpus::x4_with_invalid_gyro(directory);
+    ffmpeg_next::init().unwrap();
+    let mut input = ffmpeg_next::format::input(&destination).unwrap();
+    let video_streams = input
+        .streams()
+        .filter(|stream| stream.parameters().medium() == ffmpeg_next::media::Type::Video)
+        .map(|stream| stream.index())
+        .collect::<std::collections::BTreeSet<_>>();
+    let mut packets = std::collections::BTreeMap::new();
+    for (stream, packet) in input.packets() {
+        if video_streams.contains(&stream.index()) {
+            packets
+                .entry(stream.index())
+                .or_insert((packet.position(), packet.size()));
+        }
+        if packets.len() == video_streams.len() {
+            break;
+        }
+    }
+    assert_eq!(packets.len(), 2);
+    drop(input);
+    let mut output = fs::OpenOptions::new()
+        .write(true)
+        .open(&destination)
+        .unwrap();
+    for (position, size) in packets.into_values() {
+        output
+            .seek(SeekFrom::Start(position.try_into().unwrap()))
+            .unwrap();
+        output.write_all(&vec![0; size]).unwrap();
+    }
+    destination
+}
+
+#[test]
+#[ignore = "requires hydrated recording corpus"]
+fn lfs_x4_corrupted_gop_playback_recovers_exact_native_pairs() {
+    use insta360_rs::{
+        media::ChapterMotionMetadata,
+        paired::{PairedPreviewReader, PreviewAcceleration},
+        RecordingSequence,
+    };
+    use std::sync::{atomic::AtomicBool, Arc};
+    use std::time::Duration;
+
+    let directory = tempfile::tempdir().unwrap();
+    let path = malformed_x4_copy(directory.path());
+    let sequence = RecordingSequence::single(InputSet::discover(&path).unwrap()).unwrap();
+    let cancel = Arc::new(AtomicBool::new(false));
+    let mut strict = PairedPreviewReader::new(&sequence, PreviewAcceleration::Software).unwrap();
+    assert!(strict.frame_at(Duration::ZERO, cancel.clone()).is_err());
+    let mut playback =
+        PairedPreviewReader::for_playback(&sequence, PreviewAcceleration::Software).unwrap();
+    let recovered = playback.frame_at(Duration::ZERO, cancel.clone()).unwrap();
+    assert!(recovered.timestamp_micros > 0);
+    let original = RecordingSequence::single(
+        InputSet::discover(recording_corpus::recording_path("x4")).unwrap(),
+    )
+    .unwrap();
+    let mut reference = PairedPreviewReader::new(&original, PreviewAcceleration::Software).unwrap();
+    let expected = reference
+        .frame_at(
+            Duration::from_micros(recovered.timestamp_micros.try_into().unwrap()),
+            cancel,
+        )
+        .unwrap();
+    super::preview::assert_same_selected_pair(&recovered, &expected);
+
+    let chapter = ChapterMotionMetadata::open(&sequence.chapters[0], None).unwrap();
+    assert!(!chapter.source_coverage_complete());
+    let presentation = InsvReader::new(File::open(path).unwrap())
+        .unwrap()
+        .video_presentation_timestamps()
+        .unwrap();
+    let segment = |ordinal| {
+        chapter
+            .capture_timing(0, presentation[0][ordinal])
+            .unwrap()
+            .imu_segment_id
+    };
+    assert_ne!(segment(0), segment(303));
 }

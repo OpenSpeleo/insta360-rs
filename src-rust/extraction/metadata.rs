@@ -478,16 +478,16 @@ mod tests {
             .unwrap();
         let (clock, secondary) = archive_exposure_clocks(File::open(path).unwrap(), &meta).unwrap();
         assert!(secondary.is_none());
-        assert_eq!(clock.presentation_ns_at_camera_ns(2_187_147_000), None);
-        assert_eq!(clock.presentation_ns_at_camera_ns(2_353_962_000), Some(0));
+        assert_eq!(clock.presentation_ns_at_camera_ns(9_081_409_000), None);
+        assert_eq!(clock.presentation_ns_at_camera_ns(9_281_585_000), Some(0));
         assert_eq!(
-            clock.presentation_ns_at_camera_ns(2_387_328_000),
+            clock.presentation_ns_at_camera_ns(9_314_949_000),
             Some(33_367_000)
         );
         assert_eq!(
-            clock.presentation_ns_at_camera_ns(2_370_645_000),
+            clock.presentation_ns_at_camera_ns(9_298_267_000),
             Some(16_683_500)
         );
-        assert_eq!(clock.presentation_ns_at_camera_ns(19_636_287_000), None);
+        assert_eq!(clock.presentation_ns_at_camera_ns(27_898_449_000), None);
     }
 }

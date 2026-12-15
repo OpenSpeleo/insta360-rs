@@ -63,20 +63,20 @@
       "id": "x4",
       "camera": "X4",
       "camera_name": "Insta360 X4",
-      "firmware": "v1.8.30_build1",
-      "size": 182373634,
-      "width": 2880,
-      "height": 2880,
+      "firmware": "v1.9.21_build5",
+      "size": 115789122,
+      "width": 1920,
+      "height": 1920,
       "fps": [
         30000,
         1001
       ],
-      "gyro_count": 17456,
-      "exposure_count": 524,
-      "trailer_offset": 171740027,
+      "gyro_count": 18832,
+      "exposure_count": 565,
+      "trailer_offset": 104969599,
       "source_lens": 71,
       "target_lens": 107,
-      "motion": "scoped_readout",
+      "motion": "global_readout",
       "streams": [
         {
           "kind": "video",
@@ -86,10 +86,10 @@
             1,
             30000
           ],
-          "packets": 517,
-          "payload_sha256": "c1fe40da584797eb4b8e5ee5366a816aefba161bf09e81ad21a6658eb26e6967",
-          "timing_sha256": "90d1f633fa4c0fb341dcd49ef949fc94806ad997b3e9b741e861757ec2e814dc",
-          "extradata_sha256": "5aea67ef0583656d6ea30b5dcc547f9f92d5032ff745ed07f986460c68e7a641"
+          "packets": 558,
+          "payload_sha256": "05ad3c61d6228f0a7cb8e3b11a9899a675eb8bb8007e1a526b8b22bf4720691b",
+          "timing_sha256": "60f6349a70af622b68bca75fdea5f09055cdecf701936cdfd8b7322ed6eb012f",
+          "extradata_sha256": "5a5101c2c913809df9f45f2011a1825cac4ee9819c333f80583fea6943667c12"
         },
         {
           "kind": "video",
@@ -99,10 +99,10 @@
             1,
             30000
           ],
-          "packets": 517,
-          "payload_sha256": "15dc6d96af3dfa74865fcebe7d20e8bdc5f5c26efc4e49c61449d6b59f0f8212",
-          "timing_sha256": "927302217fb438c69b8ec4e5ef7370f994508f94222cdaf0027ed5041ea971b4",
-          "extradata_sha256": "5aea67ef0583656d6ea30b5dcc547f9f92d5032ff745ed07f986460c68e7a641"
+          "packets": 558,
+          "payload_sha256": "1598726d4ec93ef5a10609aa3c60a61e227122445ac10ed9368877570c6cbbbf",
+          "timing_sha256": "3afa989b9bd09c433c877701d470f43d681314fcfdcdf502455d3321c369d1ec",
+          "extradata_sha256": "5a5101c2c913809df9f45f2011a1825cac4ee9819c333f80583fea6943667c12"
         },
         {
           "kind": "audio",
@@ -112,9 +112,9 @@
             1,
             48000
           ],
-          "packets": 807,
-          "payload_sha256": "db5d354f634d0e5ad0a92630af87b57bc5e96d7eabded1afc8c7aded24da5ca8",
-          "timing_sha256": "327ca3a62791fa29162a9736da74af7b3e3515bb5b2b3e24a8dd52d9c78c7e96",
+          "packets": 871,
+          "payload_sha256": "a107985dc2c3e0819d2d9a4e1350cbb4e3c5da8ef6de6eeaa39d45a68cd4e736",
+          "timing_sha256": "55a038981ee74a79952af5dc88c5cc967fa14ff3052aa0f5247b8d1203c67f96",
           "extradata_sha256": "2b71f59afc88bcb2c5883b6f8085fd273a792b3b25d5167c9745ab874b057829"
         }
       ],
@@ -130,38 +130,38 @@
           "moov"
         ],
         "codec_type": null,
-        "first_frame_us": 2353962,
+        "first_frame_us": 9281585,
         "offset_versions": [
           1,
           2,
           3,
           6
         ],
-        "trailer_sha256": "9093552c91eceb5e06d56698c0f2093e6bf3ab9e549e21df0261bf03e4bfb9b4",
-        "directory_sha256": "f07e13643bbd29d3a921ac5b70ef186ab404a57843b4d969815cae0585669b34",
+        "trailer_sha256": "f7c9f37a0268513dbd56615d987079ab5715de7e8968ec3782bad96927237e05",
+        "directory_sha256": "843778d498054cb64e72b2f39f038ab5de2dca61e2e34d29fc59369502dfc9f3",
         "exposures": [
           {
             "id": 4,
-            "count": 524,
-            "first_us": 2187147,
-            "last_us": 19636287
+            "count": 565,
+            "first_us": 9081409,
+            "last_us": 27898449
           }
         ],
         "records": [
           {
             "id": 1,
             "format": 1,
-            "size": 2950,
-            "sha256": "64044661de2571569d8f0ba0b7a4dd7c5d6d73f3c6fbb9c8e61d032ca80d11c6",
+            "size": 3014,
+            "sha256": "50e085d69e8a06b880fc88bc2fb9cb2aeea400baeb089e1fc4803d5691d8e185",
             "encoding": "protobuf_metadata",
             "directory_slot": 1,
-            "offset": 182370350
+            "offset": 115785774
           },
           {
             "id": 2,
             "format": 0,
             "size": 1228840,
-            "sha256": "08381beff84df49a6c832cf347086bc944983e96421003ea795d27ea99430ab5",
+            "sha256": "c8a06b36141345336fe154cb6ba77c351bd0e19ff3f21bd1a9d30564db93e74d",
             "encoding": "nv12_thumbnail",
             "decoded": {
               "width": 1280,
@@ -172,48 +172,48 @@
               "stride": 1280
             },
             "directory_slot": 2,
-            "offset": 181141504
+            "offset": 114556928
           },
           {
             "id": 3,
             "format": 0,
-            "size": 349120,
-            "sha256": "4883750dcd1fc248f27889beaedfb8068474c0a874216a07bfef2ca25be2a602",
+            "size": 376640,
+            "sha256": "38b2cd5c02fcd8cfa7d0166ec1f769cc46000e09841e749ce748e3172faf4069",
             "encoding": "opaque",
             "directory_slot": 3,
-            "offset": 180748288
+            "offset": 114163712
           },
           {
             "id": 4,
             "format": 0,
-            "size": 8384,
-            "sha256": "6c304870f71e42cf1e3568d9fd3bcf7d4edf1ea17347edb1a01fa9e32b15149e",
+            "size": 9040,
+            "sha256": "056540b824c22ccd543cb441202b5ae7d357ddef672dbefead81c41437d655e1",
             "encoding": "opaque",
             "directory_slot": 4,
-            "offset": 180617216
+            "offset": 114032640
           },
           {
             "id": 9,
             "format": 0,
-            "size": 24864,
-            "sha256": "bf3bc5e6aea1ff5bd7254c24a74cfc016acc26ed97c5be70162f0184c195c2af",
+            "size": 26832,
+            "sha256": "aafad1a8d9c1ca5164547542fc5cb2ac0c675b082462b53b27a13cdddabdf86c",
             "encoding": "aaa",
             "decoded": {
-              "sample_count": 518,
+              "sample_count": 559,
               "stride": 48
             },
             "jsonl": {
-              "count": 518,
+              "count": 559,
               "first": {
-                "timestamp": 2839,
-                "iso": 110
+                "timestamp": 9757,
+                "iso": 965
               },
               "last": {
-                "timestamp": 20046
+                "timestamp": 28320
               }
             },
             "directory_slot": 9,
-            "offset": 180486144
+            "offset": 113901568
           },
           {
             "id": 10,
@@ -254,29 +254,47 @@
               ]
             },
             "directory_slot": 10,
-            "offset": 180357650
+            "offset": 113783652
           },
           {
             "id": 11,
             "format": 0,
-            "size": 133644,
-            "sha256": "0dd2eec1ad2acc132a2471404fa20e877c959950e6df592302ca399ec7d1983f",
+            "size": 144222,
+            "sha256": "55aa4ecd631e9f8e21a82a6833fc3336648f928ba52b9d044a38b26e3e2a6a60",
             "encoding": "aaa_simulation",
             "decoded": {
-              "sample_count": 518,
+              "sample_count": 559,
               "stride": 258,
               "opaque_bytes_per_sample": 254,
               "timestamp_offset": 0,
               "timestamp_encoding": "u32le"
             },
             "directory_slot": 11,
-            "offset": 180224000
+            "offset": 113639424
+          },
+          {
+            "encoding": "opaque",
+            "id": 18,
+            "format": 0,
+            "size": 170196,
+            "offset": 113377280,
+            "directory_slot": 18,
+            "sha256": "2e6a8ab42baf037c715482721b4f196570e6e4bbd553a4f8e0d7474333459b7a"
+          },
+          {
+            "encoding": "opaque",
+            "id": 20,
+            "format": 0,
+            "size": 1600,
+            "offset": 113295514,
+            "directory_slot": 20,
+            "sha256": "16cae723cfe7e88f4b33e141faa173be6aeda63009c31e3350f4497d95d7a9f8"
           },
           {
             "id": 22,
             "format": 0,
             "size": 8306836,
-            "sha256": "073777d1f9d23c0dbb54804b7989166a2c4b055928ce8d27466446765a287835",
+            "sha256": "83b6d47ebe26f5bbcd44c13a99f750bb78ceb1bb38f767b2f3c957c665aa44bf",
             "encoding": "shell_recognition_images",
             "decoded": {
               "declared_images": 3
@@ -287,22 +305,22 @@
               "height": 832
             },
             "directory_slot": 22,
-            "offset": 171835392
+            "offset": 104988672
           }
         ],
         "native_frames": [
           {
-            "ordinal": 303,
+            "ordinal": 2,
             "lens_sha256": [
-              "7d2ccea985a9dbe71e152c7de6b097cbe7db80598d6e2a286a7b143ed5bc04b5",
-              "06e6db6ffde8ed1ce334f26cf1c26311629d716af399e877551a1dcd8343fc22"
+              "24d181798ccc3662a1c36bfcdd8c557b71ee75db9d3961ad4488f1a9863827a3",
+              "bde0aab01cadb3cd9ca8e28d76b66f01091f9c00cce8f504858db90cc5103f2e"
             ]
           },
           {
-            "ordinal": 307,
+            "ordinal": 8,
             "lens_sha256": [
-              "ecbfc776325ea2eee47d0e326b101f2d2c3fca1cd00d261cc75e2702ca821544",
-              "16f8801e580c43fe888ba3fa5ed43974a2ed494b5387020817e5b99fe95c8d6a"
+              "8ba87648595ae5cbc85bface64a1e3faf6427f564f6ea20bd2702a02636d45a4",
+              "9a70a8649780a4233b5746f7b80fe09a8c2e72382905ccdea8e091406573a9ca"
             ]
           }
         ],
@@ -313,14 +331,20 @@
         "color_range": "full",
         "readout_ms": 8.956889152526855,
         "metadata_capture": {
-          "ordinal": 303,
-          "exposure_us": [12463125, 12463125],
-          "record_ids": [4, 4]
+          "ordinal": 2,
+          "exposure_us": [
+            9348313,
+            9348313
+          ],
+          "record_ids": [
+            4,
+            4
+          ]
         },
         "capture_values": {
           "dimension": [
-            2880,
-            2880
+            1920,
+            1920
           ],
           "audio_mode": {
             "code": 8,
@@ -331,15 +355,15 @@
             "name": "INSDEV_IMU_TYPE_40609"
           },
           "is_cutting_thumbnail": true,
-          "total_time_ms": 17283,
+          "total_time_ms": 18651,
           "thumbnail_type": {
             "code": 1,
             "name": "THUMBNAIL_TYPE_YUV"
           }
         },
         "movie": {
-          "start_us": 10110000,
-          "duration_us": 150000
+          "start_us": 200000,
+          "duration_us": 200000
         },
         "effective_optics": {
           "housing": "None",
@@ -349,56 +373,39 @@
         "canvas": [
           11520,
           5760
-        ],
-        "damage": {
-          "clean_ordinals": [
-            40,
-            99,
-            300,
-            303,
-            339,
-            360,
-            399
-          ],
-          "damaged_video_ordinal": 0,
-          "motion_gap_ordinals": [
-            0,
-            303
-          ]
-        }
+        ]
       },
       "desktop": {
         "ilog_lut_available": false,
-        "first_frame": 300,
+        "first_frame": 15,
         "lens_patch_means": [
           [
-            216,
-            211,
-            145,
-            132
+            128,
+            203,
+            81,
+            66
           ],
           [
-            246,
-            228,
-            128,
-            91
+            64,
+            53,
+            49,
+            48
           ]
         ],
         "trim_seconds": 0.52,
         "copied_audio": [
           {
             "packets": 23,
-            "sha256": "a513db1bbbc16ea987471657791ec4d51899d3af786d58b1c706979aa0afba15"
+            "sha256": "40f3ae7bf441c78064c50234b1e318a8499de611177c78965204c77aa22c89aa"
           }
         ],
         "housing": "none",
         "lens_accessory": "protectorA",
-        "optical_evidence": "recordedState",
-        "invalid_motion_start": 1.0
+        "optical_evidence": "recordedState"
       },
       "bindings": {
-        "frame_index": 303,
-        "start": 10.11
+        "frame_index": 15,
+        "start": 0.5
       },
       "reference_tests": {
         "core": [
@@ -407,12 +414,14 @@
         ],
         "media": [
           "lfs_x4_guard_preserves_smooth_sky_across_both_seams",
-          "lfs_x4_archive_maps_healthy_sensor_rows_and_retains_damage",
+          "lfs_x4_corrupted_gop_playback_recovers_exact_native_pairs",
+          "lfs_x4_archive_preserves_generated_invalid_sensor_rows",
           "lfs_x4_exposure_archive_uses_sample_table_anchor_and_preserves_outside_rows",
           "lfs_recording_metadata_observations",
           "lfs_x4_motion_preserves_discontinuities_and_matches_image_rotations",
           "lfs_x4_altered_track_matrix_omits_auto_and_rejects_required_readout",
-          "lfs_x4_readout_matches_held_out_image_rays_in_both_native_tracks"
+          "lfs_x4_readout_matches_held_out_image_rays_in_both_native_tracks",
+          "lfs_x4_readout_checks_native_inputs_without_firmware_or_resolution_pins"
         ]
       }
     },

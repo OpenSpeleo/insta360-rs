@@ -63,8 +63,6 @@ struct Sdk {
     color_transfer: String,
     #[cfg(feature = "cli")]
     movie: Movie,
-    #[cfg(feature = "media")]
-    damage: Option<Damage>,
 }
 
 #[derive(Deserialize)]
@@ -125,14 +123,6 @@ struct Movie {
     start_us: i64,
     duration_us: i64,
 }
-#[cfg(feature = "media")]
-#[derive(Deserialize)]
-struct Damage {
-    clean_ordinals: Vec<u64>,
-    damaged_video_ordinal: u64,
-    motion_gap_ordinals: Vec<u64>,
-}
-
 fn sdk(recording: &Recording) -> Sdk {
     serde_json::from_value(recording.sdk.clone()).expect("SDK fixture expectations")
 }
@@ -435,13 +425,14 @@ fn lfs_recording_metadata_observations() {
         let mut reader = InsvReader::new(File::open(recording.path()).unwrap()).unwrap();
         let presentation = reader.video_presentation_timestamps().unwrap();
         let chapter = ChapterMotionMetadata::open(&sequence.chapters[0], None).unwrap();
-        let (direction, seconds) = chapter.readout().expect("qualified capture mode");
-        assert_eq!(direction, ReadoutDirection::TopToBottom);
-        assert!((seconds * 1000.0 - expected.readout_ms).abs() < 1e-8);
-        assert_eq!(
-            chapter.source_coverage_complete(),
-            expected.damage.is_none()
-        );
+        if recording.motion == "global_only" {
+            assert!(chapter.readout().is_none());
+        } else {
+            let (direction, seconds) = chapter.readout().expect("native capture readout");
+            assert_eq!(direction, ReadoutDirection::TopToBottom);
+            assert!((seconds * 1000.0 - expected.readout_ms).abs() < 1e-8);
+        }
+        assert!(chapter.source_coverage_complete());
 
         for (i, track) in presentation.iter().enumerate() {
             let pts = track[ordinal];
@@ -487,15 +478,6 @@ fn lfs_recording_metadata_observations() {
                 reference.exposure_us[lens].to_string()
             );
             assert!(timing.imu_segment_id.is_none());
-        }
-
-        if let Some(damage) = &expected.damage {
-            let &[first, last] = damage.motion_gap_ordinals.as_slice() else {
-                panic!("missing cross-gap reference interval")
-            };
-            let lens = &presentation[0];
-            let id_at = |i| chapter.capture_timing(0, lens[i]).unwrap().imu_segment_id;
-            assert_ne!(id_at(first as usize), id_at(last as usize));
         }
     });
 }

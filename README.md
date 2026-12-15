@@ -62,9 +62,10 @@ frame. Stitched exports use software decoding; native random-access previews can
 use hardware decoding with software fallback. The optional `ai-stitching`
 feature enables AI seam inference. Stitched images use 8-bit color. Explicit
 HDR/PQ/HLG/Dolby stitched input is rejected until tone mapping is supported.
-Qualified X4, X5 and X6 recordings support gravity-referenced stabilization. The
-recorded sensor modes of all three cameras also support rolling-shutter
-correction. X4 Air supports stitching with motion off. The measured
+Qualified X4, X5 and X6 recordings support gravity-referenced stabilization.
+Rolling-shutter correction checks the source's native layout, clock and sensor
+metadata. The X4 corpus exercises global stabilization and sensor readout. X4
+Air supports stitching with motion off. The measured
 [Studio processing stages](docs/studio-reference.md) are available separately
 from [file stabilization](docs/stabilization.md).
 
@@ -87,10 +88,10 @@ conversion, and real-recording qualification are separate contracts.
 
 The
 [X4 LFS recording](tests/fixtures/recordings/README.md#insta360-x4-dual-lens-video)
-covers dual HEVC tracks, AAC, plastic guards, a bare V3 trailer and bounded
-stabilization with measured shutter-readout correction. Sparse indices address
-the original recording even when earlier GOPs are damaged. HEVC MP4 exports
-carry the `hvc1` sample entry for native macOS playback. See
+covers dual HEVC tracks, AAC, plastic guards, a bare V3 trailer and continuous
+global stabilization with independently measured shutter-readout correction.
+Sparse indices address the original recording. HEVC MP4 exports carry the `hvc1`
+sample entry for native macOS playback. See
 [X4 calibration and motion](docs/stabilization.md) for the evidence and readout
 limits. The same fixture suite covers the X5 Pro underwater clip, including its
 dedicated timecode track, and X6 10-bit BT.709 footage with an indexed trailer

@@ -1,5 +1,5 @@
-//! Recording layouts established by the real fixture corpus. Keep these
-//! independent of model recognition: an unknown layout is still archivable.
+//! Native media requirements and recorded camera processing conventions.
+//! Keep these independent of model recognition: unknown layouts remain archivable.
 
 use super::CameraProfile;
 use crate::container::{
@@ -16,7 +16,6 @@ pub(crate) struct NativeCapture {
     crop: (u32, u32),
     #[cfg(feature = "media")]
     pub lens_width: u32,
-    strict_layout: bool,
 }
 
 impl NativeCapture {
@@ -28,24 +27,24 @@ impl NativeCapture {
                 (crop.source_width, crop.source_height) == self.sensor
                     && (crop.destination_width, crop.destination_height) == self.crop
                     && (crop.x_offset, crop.y_offset) == (0, 0)
-                    && (!self.strict_layout || crop.unknown_fields.is_empty())
+                    && crop.unknown_fields.is_empty()
             })
-            && (!self.strict_layout
-                || (metadata.file_rotation == Some(FileRotation::Degrees0)
-                    && metadata.file_category == Some(FileCategory::DoubleFisheyePanorama)
-                    && metadata.stream_type == Some(StreamType::DualStreamTracksReversed)
-                    && metadata.pano_record_type == Some(PanoRecordType::MultiTrack)
-                    && metadata.pano_record_track_order
-                        == Some(PanoRecordTrackOrder::Track0IsStream10)
-                    && !metadata.unknown_fields.iter().any(|f| {
-                        matches!(f.number, 27 | 62 | 64 | 65 | 79 | 80 | 129 | 130 | 131)
-                    })))
+            && (metadata.file_rotation == Some(FileRotation::Degrees0)
+                && metadata.file_category == Some(FileCategory::DoubleFisheyePanorama)
+                && metadata.stream_type == Some(StreamType::DualStreamTracksReversed)
+                && metadata.pano_record_type == Some(PanoRecordType::MultiTrack)
+                && metadata.pano_record_track_order == Some(PanoRecordTrackOrder::Track0IsStream10)
+                && !metadata
+                    .unknown_fields
+                    .iter()
+                    .any(|f| matches!(f.number, 27 | 62 | 64 | 65 | 79 | 80 | 129 | 130 | 131)))
     }
 }
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum ReadoutPolicy {
     Recorded,
+    NativeDualTrack,
     Native(NativeCapture),
 }
 
@@ -99,14 +98,7 @@ pub(crate) struct RecordingFormats {
 
 const X4_MOTION: MotionRules = MotionRules {
     capture: None,
-    readout: ReadoutPolicy::Native(NativeCapture {
-        firmware: "v1.8.30_build1",
-        sensor: (8000, 6000),
-        crop: (5760, 5760),
-        #[cfg(feature = "media")]
-        lens_width: 2880,
-        strict_layout: false,
-    }),
+    readout: ReadoutPolicy::NativeDualTrack,
     #[cfg(feature = "media")]
     recover_damaged_runs: true,
     #[cfg(feature = "media")]
@@ -151,7 +143,6 @@ const X6_NATIVE: NativeCapture = NativeCapture {
     crop: (7680, 7680),
     #[cfg(feature = "media")]
     lens_width: 1920,
-    strict_layout: true,
 };
 
 const X6_MOTION: MotionRules = MotionRules {

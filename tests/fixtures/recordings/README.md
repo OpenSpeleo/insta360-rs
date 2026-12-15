@@ -56,33 +56,32 @@ Published packages exclude the recordings.
 
 ## Insta360 X4 dual-lens video
 
-`insta360-x4.insv` is the recording shared by the contributor to
-[X4 support PR #15](https://github.com/OpenSpeleo/insta360-rs/pull/15). Its
-original filename is `VID_20250727_171747_00_010.insv`. The original
-distribution terms and the physical mounting setup are undocumented. The
-recorded lens accessory is the X4 plastic guard. The scene is outdoors in air.
-Firmware is `v1.8.30_build1`. File size is 182,373,634 bytes. SHA-256 is
-`165429704d326efd8209b4fe953bce12ce6daaf513a36805b773d27b6503b9bb`.
+`insta360-x4.insv` is the supplied original `VID_20181108_225051_00_085.insv`.
+Firmware is `v1.9.21_build5`. The physical mounting setup and original
+redistribution terms are undocumented. The recorded lens accessory is the X4
+plastic guard. File size is 115,789,122 bytes. SHA-256 is
+`3a13319af0c2e51e8ac2ceea10464a55ac07daa38aad2a1fee5f84fc97892b49`.
 
-The two full-range BT.709, 8-bit HEVC streams each contain 517 samples at
-2880×2880 and 30000/1001 fps. Stereo AAC at 48 kHz contributes 807 packets. The
-unboxed V3 trailer begins at byte 171,740,027. Its 25 directory slots identify
-eight active records. Archive tests check all eight records, the directory, the
-entire trailer including unused space, and the three packet streams.
+The two full-range BT.709, 8-bit HEVC streams each contain 558 samples at
+1920×1920 and 30000/1001 fps. Stereo AAC at 48 kHz contributes 871 packets. The
+recording lasts 18.62 seconds. The unboxed V3 trailer begins at byte
+104,969,599. Its 25 directory slots identify ten active records. Archive tests
+check every record, the directory, the entire trailer including unused space,
+and the three packet streams. The additional records 18 and 20 remain opaque;
+archiving preserves their original bytes without assigning an unverified
+interpretation.
 [Record layouts](../../../docs/INSV_FORMAT.md#x4-auxiliary-records).
 
-Strict decoding found damaged video access units near the beginning and at later
-positions, damaged audio around 4.2 s, and discontinuous IMU rows. Inclusive
-native frame intervals 40–99, 300–339 and 360–399 provide intact media for
-sparse selection and preview. The 10.11–10.26 s interval provides five stitched
-video frames and whole AAC packets for export tests. Packet-preserving
-extraction covers the entire original file. Motion tests check the selected
-interval and reject requests crossing damaged telemetry.
-
-The recording also qualifies rolling shutter correction in the observed
-dual-track sensor mode. Held-out feature rays from each physical lens test the
-scan direction and timing against opposite-direction and shifted-time
-alternatives. [Motion and readout evidence](../../../docs/stabilization.md).
+Independent software decodes supply native frame hashes at ordinals 2 and 8, and
+RGB patch references at ordinal 15. The short movie reference starts at 0.2
+seconds; desktop and bindings tests start at 0.5 seconds. The recording contains
+18,832 raw gyro rows and 565 primary exposure rows. Global stabilization,
+exposure mapping and sensor readout are tested against this capture. File
+preparation validates native track layout, timing, sensor metadata and telemetry
+coverage. The physical readout test checks scan direction and timing
+independently against image motion. Malformed-input tests generate temporary
+packet and telemetry errors from this file to check strict failures, GOP
+recovery, sparse selection and output cleanup.
 
 ## Insta360 X5 dual-lens video
 

@@ -45,17 +45,15 @@ fn lfs_x4_guard_preserves_smooth_sky_across_both_seams() {
             }),
             ..StitchConfig::default()
         };
-        let patches = [(10_010, 2430, 1120), (12_012, 766, 1120)];
-        let times = patches
-            .iter()
-            .map(|&(time, _, _)| Duration::from_millis(time))
-            .collect();
+        // Sky patches selected from independently decoded native lenses and the
+        // recorded V6 projection, on opposite panorama seams.
+        let patches = [(2408, 1492), (776, 1480)];
         let directory = tempfile::tempdir().unwrap();
         let result = Exporter::new(inputs.clone(), config)
             .unwrap()
             .export_frames(
                 directory.path(),
-                FrameSelection::Timestamps(times),
+                FrameSelection::Timestamps(vec![Duration::from_millis(500)]),
                 ImageExportOptions {
                     format: ImageFormat::Png,
                     ..ImageExportOptions::default()
@@ -64,9 +62,9 @@ fn lfs_x4_guard_preserves_smooth_sky_across_both_seams() {
             .wait()
             .unwrap();
         assert_eq!(result.backend.selected, expected_backend);
-        assert_eq!(result.outputs.len(), patches.len());
-        for (path, (_, x, y)) in result.outputs.iter().zip(patches) {
-            let image = image::open(path).unwrap().to_rgb8();
+        assert_eq!(result.outputs.len(), 1);
+        let image = image::open(&result.outputs[0]).unwrap().to_rgb8();
+        for (x, y) in patches {
             let mean = |cx: u32| {
                 let mut total = 0.0;
                 for row in y..y + 9 {

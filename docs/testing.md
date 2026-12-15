@@ -3,10 +3,10 @@
 See [CI](CI.md) for the automated test matrix and commands for running it
 locally.
 
-The [September stitching qualification](stitching-qualification.md) records
-historical full-suite results and real-media limits. The
-[current video reference](../tests/reference/README.md#video-stitching) covers
-the updated seam model.
+The [stitching qualification](stitching-qualification.md) defines geometry,
+image and inference contracts and real-media limits. The
+[video reference](../tests/reference/README.md#video-stitching) covers the seam
+model.
 
 CI splits Rust coverage across the core, shipping library, CLI and release
 build, and numerical reference suites. A separate Python wheel suite builds and
@@ -77,9 +77,9 @@ python -I -X faulthandler src-python/scripts/run-tests.py --require-recordings
 ```
 
 The [recording inventory](../tests/fixtures/recordings/README.md) describes the
-X4 guard and damaged intervals, X5 Pro optics and fourth timecode track, and X6
-Main10 video, two exposure channels and padded trailer. Package builds exclude
-all three camera payloads.
+X4 guard, stabilization and sensor readout, X5 Pro optics and fourth timecode
+track, and X6 Main10 video, two exposure channels and padded trailer. Package
+builds exclude all three camera payloads.
 
 The [corpus catalog](../tests/fixtures/recordings.json) separates physical
 `layouts` from media expectations in `recordings`. A layout orders temporal
@@ -336,25 +336,18 @@ installed extension lacks the AI engine. CI executes the full installed-wheel
 suite on standard CPython 3.11–3.15 and free-threaded 3.15t, including actual
 restoration exports.
 
-## Historical housing implementation verification
+## Housing verification
 
-Local verification on macOS ARM64 with Metal, Rust 1.97.1, FFmpeg 8.1.2 and the
-pinned MNN CPU build covered the following configurations. Counts represent test
-targets in the housing implementation snapshot, not a proof that every possible
-recording or device is supported.
+Run the core, shipping-feature and CLI suites for housing changes. Verify the
+installed Python extension separately, including required GPU and underwater AI
+capabilities for the distribution being qualified. The commands and feature
+boundaries are defined in [CI](CI.md), and the public binding contracts are in
+[Python testing](../src-python/docs/testing.md).
 
-| Rust configuration | Passing tests across all targets | Passing doctests | Release library, binaries and examples |
-| ------------------ | -------------------------------: | ---------------: | -------------------------------------- |
-| Default            |                              226 |                1 | Passed                                 |
-| Media              |                              350 |                2 | Passed                                 |
-| GPU                |                              249 |                1 | Passed                                 |
-| CLI                |                              358 |                2 | Passed                                 |
-| Underwater AI      |                              235 |                1 | Passed                                 |
-| All features       |                              393 |                2 | Passed                                 |
-
-The Python binding's five Rust tests and all 54 build-script tests passed. Each
-of Python 3.10–3.14 ran the complete 141-test installed-native suite against
-both the initial wheel and the wheel rebuilt from its source archive, with GPU
-and underwater AI required. All six crate archives passed their size limits,
-extracted-source tests, doctests and release builds. Original asset bytes,
-reassembled model identities and packaged MNN notices were checked.
+Independent radial-profile references, original calibration parameters and
+sensor-crop normalization check physical geometry. CPU and GPU fixtures check
+identical masks, source ownership, invalid taps and housing exclusion. Real
+recordings exercise metadata and image-derived optics, native lens identity,
+stitching, restoration and copied audio through the public APIs. Packaging
+checks verify licensed source bytes, model reconstruction, complete asset groups
+and notices in extracted distributions.
