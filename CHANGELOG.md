@@ -38,8 +38,10 @@ details are intentionally omitted.
 
 ### Fixes
 
-- Protect unrelated files during interrupted exports and stop when a recording,
-  export file or destination folder is replaced.
+- Preserve existing destination folders when extraction fails on Windows and
+  protect unrelated files when an export is interrupted or redirected. 4fe2a21
+- Report overly long export paths before publishing a recording with
+  inaccessible files. 4fe2a21
 - Prevent unfamiliar camera names from selecting another model's stabilization.
 - Keep stabilization aligned with each lens on compatible split and packed
   recordings.
