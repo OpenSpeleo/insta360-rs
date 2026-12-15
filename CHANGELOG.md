@@ -38,6 +38,7 @@ details are intentionally omitted.
 
 ### Fixes
 
+- Improve stabilization for compatible Insta360 X4 recordings.
 - Preserve existing destination folders when extraction fails on Windows and
   protect unrelated files when an export is interrupted or redirected. 4fe2a21
 - Report overly long export paths before publishing a recording with
