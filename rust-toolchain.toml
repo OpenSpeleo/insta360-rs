@@ -1,4 +1,7 @@
+# Pin local `cargo`, `rustc`, Clippy, and rustfmt to the stable release current
+# when this file was updated. CI intentionally tracks `stable`; bump this pin
+# when the stable channel rolls forward so local and CI builds stay aligned.
 [toolchain]
-channel = "1.97.1"
+channel = "1.98.0"
+components = ["rustfmt", "clippy"]
 profile = "minimal"
-components = ["clippy", "rustfmt"]
