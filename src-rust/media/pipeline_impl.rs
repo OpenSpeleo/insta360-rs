@@ -2709,8 +2709,10 @@ mod tests {
         let covered_differences = |first: &LensFrame, second: &LensFrame| {
             first
                 .as_rgb8()
-                .chunks_exact(3)
-                .zip(second.as_rgb8().chunks_exact(3))
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(second.as_rgb8().as_chunks::<3>().0)
                 .enumerate()
                 .filter(|(i, (a, b))| mask.weights[*i] > 0.0 && a != b)
                 .count()
@@ -2940,9 +2942,7 @@ mod tests {
         let mut rgb = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB24, 32, 16);
         let stride = rgb.stride(0);
         for row in rgb.data_mut(0).chunks_exact_mut(stride).take(16) {
-            for pixel in row[..32 * 3].chunks_exact_mut(3) {
-                pixel.copy_from_slice(&[255, 0, 0]);
-            }
+            row[..32 * 3].as_chunks_mut::<3>().0.fill([255, 0, 0]);
         }
         let mut yuv = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::YUV420P, 32, 16);
         rgb_to_yuv_scaler(32, 16)
@@ -2999,9 +2999,7 @@ mod tests {
                         } else {
                             value.to_le_bytes()
                         };
-                        for word in source.data_mut(plane).chunks_exact_mut(2) {
-                            word.copy_from_slice(&bytes);
-                        }
+                        source.data_mut(plane).as_chunks_mut::<2>().0.fill(bytes);
                     }
                     let pair = SynchronizedPair {
                         frames: std::array::from_fn(|_| DecodedVideoFrame::borrow(&source)),
@@ -3096,7 +3094,8 @@ mod tests {
             source.set_color_range(ffmpeg::util::color::Range::JPEG);
             source.set_color_space(ffmpeg::util::color::Space::BT709);
             for plane in 0..source.planes() {
-                for (index, word) in source.data_mut(plane).chunks_exact_mut(2).enumerate() {
+                let (words, _) = source.data_mut(plane).as_chunks_mut::<2>();
+                for (index, word) in words.iter_mut().enumerate() {
                     let value = match (format, plane) {
                         (Pixel::P010LE, 0) => y << 6,
                         (Pixel::P010LE, _) => [cb, cr][index % 2] << 6,
@@ -3167,7 +3166,8 @@ mod tests {
         frame.set_color_range(ffmpeg::util::color::Range::MPEG);
         frame.set_pts(Some(57));
         for plane in 0..2 {
-            for (index, sample) in frame.data_mut(plane).chunks_exact_mut(2).enumerate() {
+            let (samples, _) = frame.data_mut(plane).as_chunks_mut::<2>();
+            for (index, sample) in samples.iter_mut().enumerate() {
                 let value: u16 = if plane == 0 {
                     64 + (index % 877) as u16
                 } else {
@@ -3325,9 +3325,7 @@ mod tests {
                 let mut frame = ffmpeg::frame::Video::new(ffmpeg::format::Pixel::RGB24, 32, 32);
                 let stride = frame.stride(0);
                 for row in frame.data_mut(0).chunks_exact_mut(stride).take(32) {
-                    for pixel in row[..32 * 3].chunks_exact_mut(3) {
-                        pixel.copy_from_slice(&color);
-                    }
+                    row[..32 * 3].as_chunks_mut::<3>().0.fill(color);
                 }
                 DecodedVideoFrame::new(frame)
             }),
@@ -3338,7 +3336,7 @@ mod tests {
     fn assert_restoration_fixture(frame: &PanoramaFrame, color: [u8; 3], session: &StitchSession) {
         // Identical solid lenses cover the whole synthetic panorama. Check the
         // signal independently before comparing restoration paths with each other.
-        for (index, pixel) in frame.as_rgb8().chunks_exact(3).enumerate() {
+        for (index, pixel) in frame.as_rgb8().as_chunks::<3>().0.iter().enumerate() {
             assert!(
                 pixel.iter().zip(color).all(|(a, b)| a.abs_diff(b) <= 2),
                 "before restoration, pixel {index}: {pixel:?}, expected {color:?}, backend {:?}",
@@ -3493,7 +3491,7 @@ mod tests {
                 frame.set_color_range(ffmpeg::util::color::Range::MPEG);
                 frame.data_mut(0).fill(luma);
                 if format == ffmpeg::format::Pixel::NV12 {
-                    for uv in frame.data_mut(1).chunks_exact_mut(2) {
+                    for uv in frame.data_mut(1).as_chunks_mut::<2>().0 {
                         uv.copy_from_slice(&[148, 102]);
                     }
                 } else {
@@ -3642,8 +3640,10 @@ mod tests {
                     assert_eq!(unprocessed.as_rgb8().len(), expected.as_rgb8().len());
                     for (pixel_index, (pixel, reference)) in unprocessed
                         .as_rgb8()
-                        .chunks_exact(3)
-                        .zip(expected.as_rgb8().chunks_exact(3))
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .zip(expected.as_rgb8().as_chunks::<3>().0)
                         .enumerate()
                     {
                         // These blue fixtures have three positive, increasing,
@@ -3785,8 +3785,10 @@ mod tests {
         let mut expected = baseline.into_rgb8();
         lut.apply_rgb8(&mut expected).unwrap();
         assert!(expected
-            .chunks_exact(3)
-            .any(|pixel| pixel != [0, 0, 0] && pixel != [64, 96, 128]));
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .any(|&pixel| pixel != [0, 0, 0] && pixel != [64, 96, 128]));
         session.set_color_lut(Some(lut));
         let image = session
             .stitch(

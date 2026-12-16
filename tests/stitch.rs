@@ -223,11 +223,15 @@ fn stitches_opposing_solid_lenses_into_a_complete_panorama() {
     assert_eq!(panorama.as_rgb8().len(), 128 * 64 * 3);
     assert!(panorama
         .as_rgb8()
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .all(|pixel| pixel[0] > 0 || pixel[2] > 0));
     assert!(panorama
         .as_rgb8()
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .any(|pixel| pixel[0] > 0 && pixel[2] > 0));
 }
 
@@ -286,7 +290,9 @@ fn bilinear_sampling_produces_intermediate_values() {
 
     assert!(panorama
         .as_rgb8()
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .any(|pixel| pixel[0] != 0 && pixel[0] != 255));
 }
 
@@ -438,9 +444,11 @@ fn color_compensation_rotates_with_the_camera() {
     // Exposure correction must follow the same scene points as the geometry.
     let maximum = baseline
         .as_rgb8()
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .rev()
-        .zip(rotated.as_rgb8().chunks_exact(3))
+        .zip(rotated.as_rgb8().as_chunks::<3>().0)
         .flat_map(|(a, b)| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)))
         .max()
         .expect("pixels");

@@ -353,7 +353,7 @@ fn normalize_image(rgb: &[u8], output: &mut [f32], imagenet: bool) {
     let area = rgb.len() / 3;
     const MEAN: [f32; 3] = [0.485, 0.456, 0.406];
     const STD: [f32; 3] = [0.229, 0.224, 0.225];
-    for (index, pixel) in rgb.chunks_exact(3).enumerate() {
+    for (index, pixel) in rgb.as_chunks::<3>().0.iter().enumerate() {
         for c in 0..3 {
             output[c * area + index] = if imagenet {
                 // OpenCV convertTo receives double scale/offset derived from
@@ -740,7 +740,7 @@ mod tests {
             assert_eq!(identities(&session), original);
             // Leave real continuous history before the next dimension change.
             let mut changed = pixels;
-            for pixel in changed.chunks_exact_mut(3) {
+            for pixel in changed.as_chunks_mut::<3>().0 {
                 pixel[0] = 200 - pixel[0];
             }
             session
@@ -759,7 +759,7 @@ mod tests {
         // model-adapter reference is tested separately in model.rs.
         let reference = include_bytes!("../../tests/fixtures/underwater-sequence-reference-v1.bin");
         assert_eq!(&reference[..8], b"MNNRGB1\0");
-        let mut references = reference[8..].chunks_exact(64 * 64 * 3);
+        let mut references = reference[8..].as_chunks::<{ 64 * 64 * 3 }>().0.iter();
         let mut compare = |actual: &[u8]| {
             let expected = references.next().expect("complete RGB reference");
             let error: u64 = actual
@@ -808,7 +808,7 @@ mod tests {
             for frame in 1..=61 {
                 let mut pixels = original.clone();
                 if frame >= 10 {
-                    for pixel in pixels.chunks_exact_mut(3) {
+                    for pixel in pixels.as_chunks_mut::<3>().0 {
                         pixel[0] = 200 - pixel[0];
                         pixel[1] /= 2;
                     }
@@ -904,7 +904,7 @@ mod tests {
     fn bilinear_resize_preserves_constants_and_pixel_centers() {
         let mut output = vec![0; 7 * 9 * 3];
         resize_rgb8(&[12, 34, 56], 1, 1, &mut output, 7, 9);
-        assert!(output.chunks_exact(3).all(|v| v == [12, 34, 56]));
+        assert!(output.as_chunks::<3>().0.iter().all(|&v| v == [12, 34, 56]));
         let mut middle = [0; 3];
         resize_rgb8(
             &[0, 0, 0, 100, 100, 100, 200, 200, 200, 100, 100, 100],

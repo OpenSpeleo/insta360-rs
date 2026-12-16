@@ -197,8 +197,11 @@ pub(crate) mod tests {
         assert_eq!(&bytes[..8], b"ISAIREF1");
         assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 7);
         let mut references = bytes[12..]
-            .chunks_exact(4)
-            .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()));
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(f32::from_le_bytes);
         let first = input(0, 0);
         let session = model.model.allocation_identity();
         let cases = [

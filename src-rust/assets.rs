@@ -566,7 +566,7 @@ impl Sha256Digest {
             return Err(AssetError::InvalidSha256(hex.to_owned()));
         }
         let mut bytes = [0_u8; 32];
-        for (index, pair) in hex.as_bytes().chunks_exact(2).enumerate() {
+        for (index, pair) in hex.as_bytes().as_chunks::<2>().0.iter().enumerate() {
             let high = decode_hex_nibble(pair[0])
                 .ok_or_else(|| AssetError::InvalidSha256(hex.to_owned()))?;
             let low = decode_hex_nibble(pair[1])
@@ -623,24 +623,23 @@ pub fn sha256(bytes: &[u8]) -> Sha256Digest {
     ];
 
     let mut state = INITIAL;
-    let mut chunks = bytes.chunks_exact(64);
-    for chunk in &mut chunks {
-        compress_sha256(&mut state, chunk.try_into().expect("64-byte chunk"));
+    let (chunks, remainder) = bytes.as_chunks::<64>();
+    for chunk in chunks {
+        compress_sha256(&mut state, chunk);
     }
 
-    let remainder = chunks.remainder();
     let padded_length = if remainder.len() < 56 { 64 } else { 128 };
     let mut padding = [0_u8; 128];
     padding[..remainder.len()].copy_from_slice(remainder);
     padding[remainder.len()] = 0x80;
     let bit_length = (bytes.len() as u64).wrapping_mul(8);
     padding[padded_length - 8..padded_length].copy_from_slice(&bit_length.to_be_bytes());
-    for chunk in padding[..padded_length].chunks_exact(64) {
-        compress_sha256(&mut state, chunk.try_into().expect("64-byte chunk"));
+    for chunk in padding[..padded_length].as_chunks::<64>().0 {
+        compress_sha256(&mut state, chunk);
     }
 
     let mut output = [0_u8; 32];
-    for (word, destination) in state.iter().zip(output.chunks_exact_mut(4)) {
+    for (word, destination) in state.iter().zip(output.as_chunks_mut::<4>().0) {
         destination.copy_from_slice(&word.to_be_bytes());
     }
     Sha256Digest(output)
@@ -661,8 +660,8 @@ fn compress_sha256(state: &mut [u32; 8], block: &[u8; 64]) {
     ];
 
     let mut schedule = [0_u32; 64];
-    for (destination, source) in schedule[..16].iter_mut().zip(block.chunks_exact(4)) {
-        *destination = u32::from_be_bytes(source.try_into().expect("4-byte word"));
+    for (destination, source) in schedule[..16].iter_mut().zip(block.as_chunks::<4>().0) {
+        *destination = u32::from_be_bytes(*source);
     }
     for index in 16..64 {
         let s0 = schedule[index - 15].rotate_right(7)

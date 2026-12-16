@@ -642,7 +642,8 @@ mod tests {
             encoder.copy_buffer_to_buffer(&input, 0, &readback, 0, size);
             let submission = gpu.queue.submit([encoder.finish()]);
             let actual = read_gpu_bytes(&gpu, &readback, submission);
-            for (index, (word, actual)) in words.iter().zip(actual.chunks_exact(4)).enumerate() {
+            for (index, (word, &actual)) in words.iter().zip(actual.as_chunks::<4>().0).enumerate()
+            {
                 let rgba = word.to_le_bytes();
                 let expected = scalar.sample([rgba[0], rgba[1], rgba[2]]);
                 assert_eq!(

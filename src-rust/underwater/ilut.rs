@@ -37,9 +37,8 @@ impl IntegerLut {
     /// Apply a neural RGB grid in place, retaining one allocation per session.
     pub(crate) fn apply_rgb8(&self, pixels: &mut [u8]) {
         let apply_block = |block: &mut [u8]| {
-            for pixel in block.chunks_exact_mut(3) {
-                let result = self.interpolate([pixel[0], pixel[1], pixel[2]]);
-                pixel.copy_from_slice(&result);
+            for pixel in block.as_chunks_mut::<3>().0 {
+                *pixel = self.interpolate(*pixel);
             }
         };
         if pixels.len() < BLOCK_BYTES * 2 {
@@ -182,8 +181,9 @@ mod tests {
             }
             let mut actual = inputs.clone();
             lut.apply_rgb8(&mut actual);
-            for (input, output) in inputs.chunks_exact(3).zip(actual.chunks_exact(3)) {
-                let rgb = [input[0], input[1], input[2]];
+            for (&rgb, &output) in
+                std::iter::zip(inputs.as_chunks::<3>().0, actual.as_chunks::<3>().0)
+            {
                 assert_eq!(output, lut.sample(rgb), "input{rgb:?}");
             }
         }
@@ -252,12 +252,10 @@ mod tests {
                 .collect();
             let mut actual = input.clone();
             lut.apply_rgb8(&mut actual);
-            for (rgb, output) in input.chunks_exact(3).zip(actual.chunks_exact(3)) {
-                assert_eq!(
-                    output,
-                    lut.sample([rgb[0], rgb[1], rgb[2]]),
-                    "count{count}, input{rgb:?}"
-                );
+            for (&rgb, &output) in
+                std::iter::zip(input.as_chunks::<3>().0, actual.as_chunks::<3>().0)
+            {
+                assert_eq!(output, lut.sample(rgb), "count{count}, input{rgb:?}");
             }
         }
     }
@@ -272,8 +270,10 @@ mod tests {
                 .collect();
             let mut actual = input.clone();
             lut.apply_rgb8(&mut actual);
-            for (rgb, output) in input.chunks_exact(3).zip(actual.chunks_exact(3)) {
-                assert_eq!(output, lut.sample([rgb[0], rgb[1], rgb[2]]), "input{rgb:?}");
+            for (&rgb, &output) in
+                std::iter::zip(input.as_chunks::<3>().0, actual.as_chunks::<3>().0)
+            {
+                assert_eq!(output, lut.sample(rgb), "input{rgb:?}");
             }
         }
     }

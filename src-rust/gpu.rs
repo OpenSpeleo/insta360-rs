@@ -2342,7 +2342,9 @@ mod tests {
                         .map(|index| (index as u8).wrapping_mul(37).wrapping_add(seed))
                         .collect();
                     let expected: Vec<u8> = rgb
-                        .chunks_exact(3)
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
                         .flat_map(|pixel| [pixel[0], pixel[1], pixel[2], 255])
                         .collect();
                     let frame = super::LensFrame::new(width, height, rgb.clone()).unwrap();
@@ -2454,7 +2456,9 @@ mod tests {
                     .map(|index| (index as u8).wrapping_mul(37).wrapping_add(seed))
                     .collect();
                 let expected: Vec<u8> = rgba
-                    .chunks_exact(4)
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
                     .flat_map(|pixel| pixel[..3].iter().copied())
                     .collect();
                 stitcher.queue.write_buffer(&source, 0, &rgba);
@@ -2546,7 +2550,7 @@ mod tests {
         let uncorrected = render(&stitcher);
         // A constant LUT can paint even a failed, all-black projection. Qualify
         // the uncorrected renderer against the known input before testing reuse.
-        for (index, pixel) in uncorrected.as_rgb8().chunks_exact(3).enumerate() {
+        for (index, pixel) in uncorrected.as_rgb8().as_chunks::<3>().0.iter().enumerate() {
             assert!(
                 pixel.iter().zip(color).all(|(a, b)| a.abs_diff(b) <= 1),
                 "uncorrected pixel {index}: {pixel:?}, expected {color:?}, adapter {:?}",
@@ -2568,8 +2572,10 @@ mod tests {
         let corrected = render(&stitcher);
         assert!(corrected
             .as_rgb8()
-            .chunks_exact(3)
-            .all(|pixel| pixel == [255, 0, 0]));
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .all(|&pixel| pixel == [255, 0, 0]));
         let corrected_buffer = buffer(&stitcher);
         assert_ne!(corrected_buffer, original_buffer);
         stitcher.set_color_lut(Some(Arc::clone(&red)));
@@ -2585,8 +2591,10 @@ mod tests {
         assert!(stitcher.resources.lock().unwrap().is_none());
         assert!(render(&stitcher)
             .as_rgb8()
-            .chunks_exact(3)
-            .all(|pixel| pixel == [0, 0, 255]));
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .all(|&pixel| pixel == [0, 0, 255]));
         stitcher.set_color_lut(None);
         assert!(stitcher.resources.lock().unwrap().is_none());
         assert_eq!(render(&stitcher).as_rgb8(), uncorrected.as_rgb8());

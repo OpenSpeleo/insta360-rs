@@ -654,9 +654,9 @@ mod tests {
         let rows = [
             "0001000", "0111110", "0111110", "1111111", "0111110", "0111110", "0001000",
         ];
-        for (actual, expected) in binary.chunks_exact(7).zip(rows) {
+        for (actual, expected) in binary.as_chunks::<7>().0.iter().zip(rows) {
             assert_eq!(
-                actual,
+                actual.as_slice(),
                 expected
                     .as_bytes()
                     .iter()
@@ -768,7 +768,9 @@ mod tests {
         }
         assert!(binary[..64].iter().all(|pixel| *pixel == 0));
         assert!(binary
-            .chunks_exact(64)
+            .as_chunks::<64>()
+            .0
+            .iter()
             .all(|row| row[0] == 0 && row[63] == 0));
     }
 

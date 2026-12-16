@@ -307,8 +307,11 @@ fn anchor_groups(bytes: &[u8]) -> Result<Option<Vec<Value>>> {
             .chunks_exact(stride)
             .map(|entry| {
                 entry
-                    .chunks_exact(8)
-                    .map(|v| u64::from_le_bytes(v.try_into().expect("timestamp width")))
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
+                    .copied()
+                    .map(u64::from_le_bytes)
                     .collect()
             })
             .collect();

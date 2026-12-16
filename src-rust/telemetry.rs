@@ -92,7 +92,7 @@ impl ExposureClockDecoder {
         }
         let mut samples = Vec::with_capacity(count);
         let mut last = self.last_timestamp;
-        for chunk in data.chunks_exact(EXPOSURE_SAMPLE_SIZE) {
+        for chunk in data.as_chunks::<EXPOSURE_SAMPLE_SIZE>().0 {
             let timestamp = i64::from_le_bytes(chunk[..8].try_into().expect("timestamp width"));
             // Studio initializes the signed lower bound to INT64_MIN. A strict
             // one-shot decode preserves the first row even at this sentinel.
@@ -165,7 +165,7 @@ pub fn decode_exposure_record(data: &[u8], metadata: &InsvMetadata) -> Result<Ve
     let first_timestamp_us = i128::from(first_timestamp) * timestamp_multiplier;
     let mut samples = Vec::with_capacity(count);
 
-    for chunk in data.chunks_exact(EXPOSURE_SAMPLE_SIZE) {
+    for chunk in data.as_chunks::<EXPOSURE_SAMPLE_SIZE>().0 {
         let camera_timestamp = i64::from_le_bytes(
             chunk[..8]
                 .try_into()

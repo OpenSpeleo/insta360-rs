@@ -186,7 +186,9 @@ fn real_standard_x5_excludes_independently_annotated_housing_points() {
         images
             .ownership
             .as_rgb8()
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .all(|pixel| pixel[2] == 0),
         "housing correction must preserve full-sphere coverage"
     );

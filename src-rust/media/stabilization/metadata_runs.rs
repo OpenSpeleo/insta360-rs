@@ -78,7 +78,13 @@ mod tests {
         let runs = unique_runs(&bytes, true).unwrap();
         let times: Vec<Vec<_>> = runs
             .iter()
-            .map(|run| run.chunks_exact(20).map(raw_time).collect())
+            .map(|run| {
+                run.as_chunks::<20>()
+                    .0
+                    .iter()
+                    .map(|row| raw_time(row))
+                    .collect()
+            })
             .collect();
         assert_eq!(times, [vec![-20, -10], vec![30, 40, 50]]);
         assert!(unique_runs(&bytes, false).is_err());

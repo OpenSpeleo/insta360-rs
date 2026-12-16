@@ -301,8 +301,10 @@ fn native_v1_v2_polynomials_share_cpu_gpu_normalization_and_reuse_frames() {
             .unwrap();
         assert!(expected
             .as_rgb8()
-            .chunks_exact(3)
-            .all(|pixel| pixel != [0, 0, 0]));
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .all(|&pixel| pixel != [0, 0, 0]));
         let differences = sorted_channel_differences(first.as_rgb8(), expected.as_rgb8());
         let mean = differences
             .iter()
@@ -528,7 +530,9 @@ fn gpu_rolling_shutter_yuv_input_and_encoder_output_use_the_same_sensor_motion()
     let luma: [Vec<u8>; 2] = std::array::from_fn(|lens| {
         chart.lenses[lens]
             .as_rgb8()
-            .chunks_exact(3)
+            .as_chunks::<3>()
+            .0
+            .iter()
             .map(|pixel| pixel[0])
             .collect()
     });
@@ -607,7 +611,9 @@ fn gpu_rolling_shutter_yuv_input_and_encoder_output_use_the_same_sensor_motion()
     assert!(*differences.last().expect("pixels") <= 1);
     let independent_gray: Vec<_> = chart
         .expected
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .flat_map(|pixel| [pixel[0]; 3])
         .collect();
     let (mean, maximum) = rolling_shutter::error(&yuv, &independent_gray);
@@ -629,7 +635,7 @@ fn gpu_rolling_shutter_yuv_input_and_encoder_output_use_the_same_sensor_motion()
     let planes = encoded.planes();
     let width = chart.projection.width as usize;
     for (row, expected_row) in yuv.as_rgb8().chunks_exact(width * 3).enumerate() {
-        for (column, pixel) in expected_row.chunks_exact(3).enumerate() {
+        for (column, pixel) in expected_row.as_chunks::<3>().0.iter().enumerate() {
             let luma = 0.2126 * f64::from(pixel[0])
                 + 0.7152 * f64::from(pixel[1])
                 + 0.0722 * f64::from(pixel[2]);
@@ -948,13 +954,17 @@ fn gpu_matches_cpu_for_x5_v6_underwater_mask_and_orientation() {
 
     let cpu_holes = cpu
         .as_rgb8()
-        .chunks_exact(3)
-        .filter(|pixel| pixel == &[0, 0, 0])
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|&pixel| pixel == &[0, 0, 0])
         .count();
     let gpu_holes = gpu
         .as_rgb8()
-        .chunks_exact(3)
-        .filter(|pixel| pixel == &[0, 0, 0])
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter(|&pixel| pixel == &[0, 0, 0])
         .count();
     assert_eq!(
         cpu_holes, 0,
@@ -1135,12 +1145,16 @@ fn gpu_matches_cpu_for_a_zero_width_hard_seam() {
 
     assert!(cpu
         .as_rgb8()
-        .chunks_exact(3)
-        .all(|pixel| pixel != [0, 0, 0]));
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .all(|&pixel| pixel != [0, 0, 0]));
     assert!(gpu
         .as_rgb8()
-        .chunks_exact(3)
-        .all(|pixel| pixel != [0, 0, 0]));
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .all(|&pixel| pixel != [0, 0, 0]));
     let maximum = gpu
         .as_rgb8()
         .iter()
@@ -1316,9 +1330,11 @@ fn gpu_color_compensation_rotates_with_the_camera() {
         .expect("rotated");
     let maximum = baseline
         .as_rgb8()
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .rev()
-        .zip(rotated.as_rgb8().chunks_exact(3))
+        .zip(rotated.as_rgb8().as_chunks::<3>().0)
         .flat_map(|(a, b)| a.iter().zip(b).map(|(a, b)| a.abs_diff(*b)))
         .max()
         .expect("pixels");

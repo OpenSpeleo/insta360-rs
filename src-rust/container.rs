@@ -1573,8 +1573,11 @@ impl<R: Read + Seek> InsvReader<R> {
         }
         let words = self.read_exact_at(start + offset, 36)?;
         Ok(words
-            .chunks_exact(4)
-            .map(|b| i32::from_be_bytes(b.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(i32::from_be_bytes)
             .eq([65536, 0, 0, 0, 65536, 0, 0, 0, 1 << 30]))
     }
 
@@ -1608,7 +1611,7 @@ impl<R: Read + Seek> InsvReader<R> {
         }
         let mut timestamps = Vec::with_capacity(sample_count);
         let mut decode_time = 0_i64;
-        for run in stts[8..].chunks_exact(8) {
+        for run in stts[8..].as_chunks::<8>().0 {
             let count = be_u32(&run[..4]) as usize;
             let delta = i64::from(be_u32(&run[4..]));
             if count > sample_count - timestamps.len() || count == 0 || delta == 0 {
@@ -1632,7 +1635,7 @@ impl<R: Read + Seek> InsvReader<R> {
                 return Err(Error::MissingCapability("unsupported ctts version".into()));
             }
             let mut next = 0;
-            for run in ctts[8..].chunks_exact(8) {
+            for run in ctts[8..].as_chunks::<8>().0 {
                 let count = be_u32(&run[..4]) as usize;
                 let offset = if ctts[0] == 1 {
                     i64::from(i32::from_be_bytes(
@@ -2081,7 +2084,7 @@ impl<R: Read + Seek> InsvReader<R> {
         }
         let index = self.read_exact_at(index_offset, index_size as usize)?;
         let mut records = Vec::new();
-        for entry in index.chunks_exact(OFFSET_ENTRY_SIZE) {
+        for entry in index.as_chunks::<OFFSET_ENTRY_SIZE>().0 {
             let id = entry[0];
             if entry.iter().all(|byte| *byte == 0) {
                 continue;

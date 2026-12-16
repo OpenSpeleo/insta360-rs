@@ -33,7 +33,7 @@ fn main() -> insta360_rs::Result<()> {
                 })
                 .collect();
             if frame >= 10 {
-                for pixel in pixels.chunks_exact_mut(3) {
+                for pixel in pixels.as_chunks_mut::<3>().0 {
                     pixel[0] = 200 - pixel[0];
                     pixel[1] /= 2;
                 }

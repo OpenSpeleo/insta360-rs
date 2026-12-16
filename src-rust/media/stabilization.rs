@@ -1158,7 +1158,7 @@ fn visit_gyro_runs<'a>(
     let max_gap = FusionOptions::default().max_sample_gap.as_micros() as u64;
     let mut run_start = 0;
     let mut previous = None;
-    for (index, sample) in bytes.chunks_exact(20).enumerate() {
+    for (index, sample) in bytes.as_chunks::<20>().0.iter().enumerate() {
         let time = raw_time(sample);
         let valid_axes = [14, 16, 18].into_iter().all(|offset| {
             let encoded = u16::from_le_bytes([sample[offset], sample[offset + 1]]);
@@ -3883,7 +3883,7 @@ mod tests {
                 let mut shifted_metadata = metadata.clone();
                 shifted_metadata.first_frame_timestamp = Some(FFT + shift);
                 let mut shifted_gyro = gyro();
-                for sample in shifted_gyro.chunks_exact_mut(20) {
+                for sample in shifted_gyro.as_chunks_mut::<20>().0 {
                     let timestamp = i64::from_le_bytes(sample[..8].try_into().unwrap());
                     sample[..8].copy_from_slice(&(timestamp + shift).to_le_bytes());
                 }

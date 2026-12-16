@@ -66,8 +66,8 @@ fn floats<const N: usize>(bytes: &[u8]) -> Result<[f32; N]> {
         return Err(invalid());
     }
     let mut values = [0.0; N];
-    for (value, bytes) in values.iter_mut().zip(bytes.chunks_exact(4)) {
-        *value = f32::from_le_bytes(bytes.try_into().expect("four-byte chunk"));
+    for (value, bytes) in values.iter_mut().zip(bytes.as_chunks::<4>().0) {
+        *value = f32::from_le_bytes(*bytes);
         if !value.is_finite() {
             return Err(invalid());
         }

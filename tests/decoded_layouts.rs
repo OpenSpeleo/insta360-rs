@@ -2455,12 +2455,16 @@ fn native_texture_limits_recover_on_cpu_for_auto_renders_and_exports() {
     assert!(reference
         .frame
         .as_rgb8()
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .any(|p| p[0] > 200 && p[2] < 40));
     assert!(reference
         .frame
         .as_rgb8()
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .any(|p| p[2] > 200 && p[0] < 40));
 
     let auto = settings(ProcessingBackend::Auto);

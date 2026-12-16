@@ -155,7 +155,7 @@ mod models {
                 256,
                 256,
             );
-            for (index, pixel) in self.resized.chunks_exact(3).enumerate() {
+            for (index, pixel) in self.resized.as_chunks::<3>().0.iter().enumerate() {
                 for (c, &channel) in pixel.iter().enumerate() {
                     self.input[c * 256 * 256 + index] = f32::from(channel) / 255.;
                 }
@@ -211,7 +211,7 @@ mod models {
                 WIDTH,
                 HEIGHT,
             );
-            for (luma, rgb) in self.current.iter_mut().zip(self.resized.chunks_exact(3)) {
+            for (luma, rgb) in self.current.iter_mut().zip(self.resized.as_chunks::<3>().0) {
                 *luma = (0.299 * f32::from(rgb[0])
                     + 0.587 * f32::from(rgb[1])
                     + 0.114 * f32::from(rgb[2]))
@@ -295,7 +295,13 @@ mod models {
         model
             .apply(&mut texture(8), WIDTH as u32, HEIGHT as u32, Some(33_333))
             .unwrap();
-        for (field, expected) in model.flow.chunks_exact_mut(GRID).zip([2., 0.]) {
+        for (field, expected) in model
+            .flow
+            .as_chunks_mut::<GRID>()
+            .0
+            .iter_mut()
+            .zip([2., 0.])
+        {
             let median = *field.select_nth_unstable_by(GRID / 2, f32::total_cmp).1;
             assert!((median - expected).abs() < 0.5, "{median}");
         }

@@ -175,8 +175,11 @@ mod tests {
         let bytes = include_bytes!("../../tests/fixtures/underwater-mnn-reference-v1.bin");
         assert_eq!(&bytes[..8], b"MNNREF1\0");
         bytes[8..]
-            .chunks_exact(4)
-            .map(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .copied()
+            .map(f32::from_le_bytes)
     }
 
     #[test]
@@ -255,11 +258,11 @@ mod tests {
         let third = [0.25; 256];
         let mut output = vec![0.0; first.len()];
         preset.run(&first, &second, &third, &mut output).unwrap();
-        for (plane, expected) in
-            output
-                .chunks_exact(17 * 17 * 17)
-                .zip([0.022_760_032, -0.004_656_446_6, -0.031_643_756])
-        {
+        for (plane, expected) in output.as_chunks::<{ 17 * 17 * 17 }>().0.iter().zip([
+            0.022_760_032,
+            -0.004_656_446_6,
+            -0.031_643_756,
+        ]) {
             assert!(plane.iter().all(|value| (value - expected).abs() < 0.0002));
         }
         output.fill(123.0);
