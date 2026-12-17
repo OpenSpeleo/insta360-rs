@@ -39,6 +39,7 @@ details are intentionally omitted.
 
 ### Performance
 
+- Sample synchronized fisheye pairs faster on supported hardware. 6e796e1
 - Render stitched panoramas faster with rolling shutter correction enabled.
   93e863b
 - Playback clients can limit how many lens pairs they decode between previews.
