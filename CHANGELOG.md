@@ -8,6 +8,7 @@ details are intentionally omitted.
 
 ### Features
 
+- Choose how to blend brightness differences at panorama seams. 93e863b
 - Use AI stitching, stabilization and rolling shutter correction on more
   compatible 360° recordings.
 - Enhance panorama colors with ColorPlus and smooth flicker in video. d98eacd
@@ -35,6 +36,8 @@ details are intentionally omitted.
 
 ### Performance
 
+- Render stitched panoramas faster with rolling shutter correction enabled.
+  93e863b
 - Playback clients can limit how many lens pairs they decode between previews.
   b4c36db
 
