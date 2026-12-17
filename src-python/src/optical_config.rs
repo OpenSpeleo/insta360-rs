@@ -66,6 +66,32 @@ optical_enum!(
     Ai
 );
 
+/// Named underwater AI presets. Only members of this enum compare as styles.
+#[pyclass(
+    name = "UnderwaterColorStyle",
+    module = "insta360_rs._native",
+    eq,
+    from_py_object
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PyUnderwaterColorStyle {
+    A,
+    B,
+    C,
+    D,
+}
+
+impl From<PyUnderwaterColorStyle> for insta360_rs::UnderwaterColorStyle {
+    fn from(value: PyUnderwaterColorStyle) -> Self {
+        match value {
+            PyUnderwaterColorStyle::A => Self::A,
+            PyUnderwaterColorStyle::B => Self::B,
+            PyUnderwaterColorStyle::C => Self::C,
+            PyUnderwaterColorStyle::D => Self::D,
+        }
+    }
+}
+
 #[pyclass(
     name = "UnderwaterColorOptions",
     module = "insta360_rs._native",
@@ -79,7 +105,7 @@ pub(crate) struct PyUnderwaterColorOptions {
     #[pyo3(get)]
     pub strength: Option<f32>,
     #[pyo3(get)]
-    pub style: Option<u32>,
+    pub style: Option<PyUnderwaterColorStyle>,
 }
 impl Default for PyUnderwaterColorOptions {
     fn default() -> Self {
@@ -97,7 +123,7 @@ impl PyUnderwaterColorOptions {
     fn new(
         mode: Option<PyUnderwaterColorMode>,
         strength: Option<f32>,
-        style: Option<u32>,
+        style: Option<PyUnderwaterColorStyle>,
     ) -> PyResult<Self> {
         let value = Self {
             mode: mode.unwrap_or(PyUnderwaterColorMode::Off),
@@ -119,7 +145,7 @@ impl PyUnderwaterColorOptions {
         let options = insta360_rs::UnderwaterColorOptions {
             mode: self.mode.into(),
             strength: self.strength,
-            style: self.style,
+            style: self.style.map(Into::into),
         };
         options.validate()?;
         Ok(options)
@@ -131,40 +157,88 @@ pub(crate) fn register(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyLensAccessory>()?;
     module.add_class::<PyMountingAccessory>()?;
     module.add_class::<PyUnderwaterColorMode>()?;
+    module.add_class::<PyUnderwaterColorStyle>()?;
     module.add_class::<PyUnderwaterColorOptions>()?;
-    module.add_class::<PyOpticalSelection>()?;
+    module.add_class::<PyOpticalConfig>()?;
     module.add_class::<PyOpticalInspection>()?;
     module.add_class::<PyOpticalResolution>()?;
     Ok(())
 }
 
-#[pyclass(name = "OpticalSelection", module = "insta360_rs._native", frozen)]
-#[derive(Clone, Debug)]
-pub(crate) struct PyOpticalSelection {
-    #[pyo3(get)]
-    housing: PyHousing,
-    #[pyo3(get)]
-    environment: PyEnvironment,
-    #[pyo3(get)]
-    lens_accessory: PyLensAccessory,
-    #[pyo3(get)]
-    mounting_accessory: PyMountingAccessory,
-}
-impl From<insta360_rs::OpticalSelection> for PyOpticalSelection {
-    fn from(value: insta360_rs::OpticalSelection) -> Self {
-        Self {
-            housing: value.housing.into(),
-            environment: value.environment.into(),
-            lens_accessory: value.lens_accessory.into(),
-            mounting_accessory: value.mounting_accessory.into(),
-        }
+/// Immutable optical settings. Each omitted component uses automatic detection.
+#[pyclass(
+    name = "OpticalConfig",
+    module = "insta360_rs._native",
+    frozen,
+    eq,
+    from_py_object
+)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct PyOpticalConfig(insta360_rs::OpticalConfig);
+
+impl From<insta360_rs::OpticalConfig> for PyOpticalConfig {
+    fn from(value: insta360_rs::OpticalConfig) -> Self {
+        Self(value)
     }
 }
+
+impl From<PyOpticalConfig> for insta360_rs::OpticalConfig {
+    fn from(value: PyOpticalConfig) -> Self {
+        value.0
+    }
+}
+
+#[pymethods]
+impl PyOpticalConfig {
+    #[new]
+    #[pyo3(signature = (*, housing=None, environment=None, lens_accessory=None, mounting_accessory=None))]
+    pub(crate) fn new(
+        housing: Option<PyHousing>,
+        environment: Option<PyEnvironment>,
+        lens_accessory: Option<PyLensAccessory>,
+        mounting_accessory: Option<PyMountingAccessory>,
+    ) -> Self {
+        Self(insta360_rs::OpticalConfig {
+            housing: housing.map(Into::into).unwrap_or_default(),
+            environment: environment.map(Into::into).unwrap_or_default(),
+            lens_accessory: lens_accessory.map(Into::into).unwrap_or_default(),
+            mounting_accessory: mounting_accessory.map(Into::into).unwrap_or_default(),
+        })
+    }
+
+    #[getter]
+    fn housing(&self) -> PyHousing {
+        self.0.housing.into()
+    }
+
+    #[getter]
+    fn environment(&self) -> PyEnvironment {
+        self.0.environment.into()
+    }
+
+    #[getter]
+    fn lens_accessory(&self) -> PyLensAccessory {
+        self.0.lens_accessory.into()
+    }
+
+    #[getter]
+    fn mounting_accessory(&self) -> PyMountingAccessory {
+        self.0.mounting_accessory.into()
+    }
+
+    pub(crate) fn __repr__(&self) -> String {
+        format!(
+            "OpticalConfig(housing={:?}, environment={:?}, lens_accessory={:?}, mounting_accessory={:?})",
+            self.0.housing, self.0.environment, self.0.lens_accessory, self.0.mounting_accessory
+        )
+    }
+}
+
 #[pyclass(name = "OpticalInspection", module = "insta360_rs._native", frozen)]
 #[derive(Clone, Debug)]
 pub(crate) struct PyOpticalInspection {
     #[pyo3(get)]
-    detected: Option<PyOpticalSelection>,
+    detected: Option<PyOpticalConfig>,
     #[pyo3(get)]
     evidence: Option<String>,
     #[pyo3(get)]
@@ -186,11 +260,11 @@ impl From<insta360_rs::optics::OpticalInspection> for PyOpticalInspection {
 #[derive(Clone, Debug)]
 pub(crate) struct PyOpticalResolution {
     #[pyo3(get)]
-    requested: PyOpticalSelection,
+    requested: PyOpticalConfig,
     #[pyo3(get)]
-    detected: PyOpticalSelection,
+    detected: PyOpticalConfig,
     #[pyo3(get)]
-    effective: PyOpticalSelection,
+    effective: PyOpticalConfig,
     #[pyo3(get)]
     evidence: String,
     #[pyo3(get)]
@@ -230,4 +304,30 @@ fn evidence_name(value: insta360_rs::optics::OpticalEvidence) -> String {
         insta360_rs::optics::OpticalEvidence::ImageAlignment => "image_alignment",
     }
     .into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use insta360_rs::UnderwaterColorStyle;
+
+    #[test]
+    fn ai_styles_reach_core_without_numeric_conversion() {
+        let mode = Some(PyUnderwaterColorMode::Ai);
+        let default = PyUnderwaterColorOptions::new(mode, None, None)
+            .unwrap()
+            .to_core()
+            .unwrap();
+        assert_eq!(default.style, None);
+        assert_eq!(default.effective_style(), UnderwaterColorStyle::A);
+        for (style, expected) in [
+            (PyUnderwaterColorStyle::A, UnderwaterColorStyle::A),
+            (PyUnderwaterColorStyle::B, UnderwaterColorStyle::B),
+            (PyUnderwaterColorStyle::C, UnderwaterColorStyle::C),
+            (PyUnderwaterColorStyle::D, UnderwaterColorStyle::D),
+        ] {
+            let options = PyUnderwaterColorOptions::new(mode, None, Some(style)).unwrap();
+            assert_eq!(options.to_core().unwrap().style, Some(expected));
+        }
+    }
 }

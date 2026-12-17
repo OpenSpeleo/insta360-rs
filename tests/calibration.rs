@@ -8,7 +8,7 @@ use insta360_rs::container::{
     EmbeddedOffset, EmbeddedProfile, GuardDetectedType, InsvMetadata, LensAccessoryType,
     OffsetState,
 };
-use insta360_rs::{CalibrationPolicy, CalibrationResolver, CameraModel, Error, OpticalSelection};
+use insta360_rs::{CalibrationPolicy, CalibrationResolver, CameraModel, Error, OpticalConfig};
 
 const FLAGS: u32 = 0x400;
 
@@ -158,7 +158,7 @@ fn parses_the_four_real_offset_layouts() {
         let result = resolver
             .resolve(
                 &[candidate],
-                &OpticalSelection::new(Housing::None, Environment::Air),
+                &OpticalConfig::new(Housing::None, Environment::Air),
             )
             .expect("valid offset should parse");
 
@@ -181,7 +181,7 @@ fn v1_retains_native_fields_and_prepares_the_explicit_native_default() {
     let result = CalibrationResolver::default()
         .resolve(
             &[CalibrationCandidate::new(1, None, v1_offset(40.0, 78))],
-            &OpticalSelection::default(),
+            &OpticalConfig::default(),
         )
         .expect("V1 metadata remains inspectable");
 
@@ -209,7 +209,7 @@ fn polynomial_serde_compatibility_requires_refresh_and_preserves_encoded_fields(
                 Some("bare".into()),
                 v1_offset(40.0, 113),
             )],
-            &OpticalSelection::new(Housing::None, Environment::Air),
+            &OpticalConfig::new(Housing::None, Environment::Air),
         )
         .unwrap();
     let prepared = calibration.lenses[0].polynomial_projection.unwrap();
@@ -247,7 +247,7 @@ fn singular_v2_polynomial_stays_inspectable_but_cannot_render() {
                 Some("bare".into()),
                 v2_offset(45.0, 113),
             )],
-            &OpticalSelection::new(Housing::None, Environment::Air),
+            &OpticalConfig::new(Housing::None, Environment::Air),
         )
         .unwrap();
     assert_eq!(
@@ -291,7 +291,7 @@ fn deserialized_calibration_requires_its_projection_parameters() {
                     Some("bare".into()),
                     value,
                 )],
-                &OpticalSelection::new(Housing::None, Environment::Air),
+                &OpticalConfig::new(Housing::None, Environment::Air),
             )
             .unwrap();
         let mut json = serde_json::to_value(calibration).unwrap();
@@ -315,7 +315,7 @@ fn chooses_the_newest_usable_real_schema() {
     let result = CalibrationResolver::default()
         .resolve(
             &candidates,
-            &OpticalSelection::new(Housing::None, Environment::Air),
+            &OpticalConfig::new(Housing::None, Environment::Air),
         )
         .expect("V3 should be selected after rejecting invalid V6");
 
@@ -336,7 +336,7 @@ fn rejects_cross_generation_counts_and_mismatched_footer_version() {
         let error = CalibrationResolver::default()
             .resolve(
                 &[candidate],
-                &OpticalSelection::new(Housing::None, Environment::Air),
+                &OpticalConfig::new(Housing::None, Environment::Air),
             )
             .expect_err("schema mismatch must be rejected");
         assert!(matches!(error, Error::MissingCalibration(_)));
@@ -358,14 +358,14 @@ fn metadata_resolution_never_substitutes_original_and_current() {
     let current = resolver
         .resolve_metadata(
             &metadata,
-            &OpticalSelection::new(Housing::None, Environment::Air),
+            &OpticalConfig::new(Housing::None, Environment::Air),
             OffsetSource::Current,
         )
         .expect("current offset");
     let original = resolver
         .resolve_metadata(
             &metadata,
-            &OpticalSelection::new(Housing::None, Environment::Air),
+            &OpticalConfig::new(Housing::None, Environment::Air),
             OffsetSource::Original,
         )
         .expect("original offset");
@@ -387,7 +387,7 @@ fn metadata_resolution_accepts_an_already_converted_x5_offset() {
     let result = CalibrationResolver::default()
         .resolve_metadata(
             &metadata,
-            &OpticalSelection::new(Housing::InvisibleDiveCase, Environment::Underwater),
+            &OpticalConfig::new(Housing::InvisibleDiveCase, Environment::Underwater),
             OffsetSource::Current,
         )
         .expect("lens type 117 is already X5 diving-water geometry");
@@ -406,11 +406,7 @@ fn strict_auto_uses_the_encoded_x5_lens_type_when_accessory_state_is_absent() {
     };
 
     let result = CalibrationResolver::default()
-        .resolve_metadata(
-            &metadata,
-            &OpticalSelection::default(),
-            OffsetSource::Current,
-        )
+        .resolve_metadata(&metadata, &OpticalConfig::default(), OffsetSource::Current)
         .expect("base X5 lens type is unambiguous");
 
     assert_eq!(result.profile_name.as_deref(), Some("bare"));
@@ -434,11 +430,7 @@ fn strict_auto_converts_the_recorded_x5_dive_case_pro_state() {
     };
 
     let result = CalibrationResolver::default()
-        .resolve_metadata(
-            &metadata,
-            &OpticalSelection::default(),
-            OffsetSource::Current,
-        )
+        .resolve_metadata(&metadata, &OpticalConfig::default(), OffsetSource::Current)
         .expect("recorded Dive Case Pro underwater state is authoritative");
 
     assert_eq!(
@@ -464,7 +456,7 @@ fn explicit_setup_overrides_recorded_state_and_inconclusive_auto_is_rejected() {
     let result = CalibrationResolver::default()
         .resolve_metadata(
             &explicit,
-            &OpticalSelection::new(Housing::None, Environment::Air),
+            &OpticalConfig::new(Housing::None, Environment::Air),
             OffsetSource::Current,
         )
         .expect("an explicit caller selection has highest authority");
@@ -478,7 +470,7 @@ fn explicit_setup_overrides_recorded_state_and_inconclusive_auto_is_rejected() {
     assert!(CalibrationResolver::default()
         .resolve_metadata(
             &inconclusive,
-            &OpticalSelection::default(),
+            &OpticalConfig::default(),
             OffsetSource::Current,
         )
         .is_err());
@@ -494,11 +486,7 @@ fn metadata_resolution_uses_the_registered_x3_lens_geometry() {
     };
 
     let result = CalibrationResolver::default()
-        .resolve_metadata(
-            &metadata,
-            &OpticalSelection::default(),
-            OffsetSource::Current,
-        )
+        .resolve_metadata(&metadata, &OpticalConfig::default(), OffsetSource::Current)
         .expect("X3 aliases and lens ID 70 are registered");
 
     assert_eq!(result.camera_model, Some(CameraModel::X3));
@@ -521,7 +509,7 @@ fn metadata_resolution_rejects_camera_lens_and_setup_mismatches() {
     assert!(CalibrationResolver::default()
         .resolve_metadata(
             &wrong_lens,
-            &OpticalSelection::default(),
+            &OpticalConfig::default(),
             OffsetSource::Current
         )
         .is_err());
@@ -534,7 +522,7 @@ fn metadata_resolution_rejects_camera_lens_and_setup_mismatches() {
     assert!(CalibrationResolver::default()
         .resolve_metadata(
             &wrong_setup,
-            &OpticalSelection::new(Housing::InvisibleDiveCase, Environment::Underwater),
+            &OpticalConfig::new(Housing::InvisibleDiveCase, Environment::Underwater),
             OffsetSource::Current,
         )
         .is_err());
@@ -560,7 +548,7 @@ fn x5_v6_conversion_uses_lens_id_curves_despite_different_embedded_descriptors()
     let result = CalibrationResolver::default()
         .resolve_metadata(
             &metadata,
-            &OpticalSelection::new(Housing::InvisibleDiveCase, Environment::Underwater),
+            &OpticalConfig::new(Housing::InvisibleDiveCase, Environment::Underwater),
             OffsetSource::Current,
         )
         .expect("registered lens curves provide portable conversion geometry");
@@ -625,7 +613,7 @@ fn x5_conversion_does_not_require_embedded_named_profiles() {
     let result = CalibrationResolver::default()
         .resolve_metadata(
             &metadata,
-            &OpticalSelection::new(Housing::InvisibleDiveCase, Environment::Underwater),
+            &OpticalConfig::new(Housing::InvisibleDiveCase, Environment::Underwater),
             OffsetSource::Current,
         )
         .expect("physical curves are selected by registered lens ID");
@@ -697,11 +685,7 @@ fn pro_housing_revisions_have_distinct_geometry_and_do_not_double_convert() {
             ..InsvMetadata::default()
         };
         let result = CalibrationResolver::default()
-            .resolve_metadata(
-                &metadata,
-                &OpticalSelection::default(),
-                OffsetSource::Current,
-            )
+            .resolve_metadata(&metadata, &OpticalConfig::default(), OffsetSource::Current)
             .unwrap();
         assert_eq!(result.raw_offset, raw);
         assert_eq!(result.lenses[0].fx, 55.0);
@@ -723,18 +707,14 @@ fn pro_housing_revisions_have_distinct_geometry_and_do_not_double_convert() {
     };
     let resolver = CalibrationResolver::default();
     let underwater = resolver
-        .resolve_metadata(
-            &metadata,
-            &OpticalSelection::default(),
-            OffsetSource::Current,
-        )
+        .resolve_metadata(&metadata, &OpticalConfig::default(), OffsetSource::Current)
         .unwrap();
     let air = resolver
         .resolve_metadata(
             &metadata,
-            &OpticalSelection {
+            &OpticalConfig {
                 environment: Environment::Air,
-                ..OpticalSelection::default()
+                ..OpticalConfig::default()
             },
             OffsetSource::Current,
         )
@@ -762,17 +742,13 @@ fn explicit_optics_override_unknown_detection_and_conflicts_are_typed() {
     };
     let resolver = CalibrationResolver::default();
     assert!(resolver
-        .resolve_metadata(
-            &metadata,
-            &OpticalSelection::default(),
-            OffsetSource::Current
-        )
+        .resolve_metadata(&metadata, &OpticalConfig::default(), OffsetSource::Current)
         .is_err());
     assert_eq!(
         resolver
             .resolve_metadata(
                 &metadata,
-                &OpticalSelection::new(Housing::None, Environment::Air),
+                &OpticalConfig::new(Housing::None, Environment::Air),
                 OffsetSource::Current
             )
             .unwrap()
@@ -780,9 +756,9 @@ fn explicit_optics_override_unknown_detection_and_conflicts_are_typed() {
             .lens_type,
         113
     );
-    let contradictory = OpticalSelection {
+    let contradictory = OpticalConfig {
         lens_accessory: LensAccessory::ProtectorA,
-        ..OpticalSelection::new(Housing::DiveCasePro, Environment::Underwater)
+        ..OpticalConfig::new(Housing::DiveCasePro, Environment::Underwater)
     };
     assert!(matches!(
         resolver.resolve_metadata(&metadata, &contradictory, OffsetSource::Current),
@@ -802,7 +778,7 @@ fn sensor_crop_must_fit_before_scaling_or_reusing_a_normalized_canvas() {
     let resolve = |metadata: &InsvMetadata| {
         CalibrationResolver::default().resolve_metadata(
             metadata,
-            &OpticalSelection::default(),
+            &OpticalConfig::default(),
             OffsetSource::Current,
         )
     };
@@ -851,7 +827,7 @@ fn sensor_crop_is_center_aware_and_does_not_crop_an_encoded_canvas_twice() {
     let original = CalibrationResolver::default()
         .resolve_embedded_offset(
             &offset(6, false, v6_offset(55.0, 113)),
-            &OpticalSelection::default(),
+            &OpticalConfig::default(),
         )
         .unwrap();
     let width = original.canvas_width / 2;
@@ -872,11 +848,7 @@ fn sensor_crop_is_center_aware_and_does_not_crop_an_encoded_canvas_twice() {
         ..InsvMetadata::default()
     };
     let cropped = CalibrationResolver::default()
-        .resolve_metadata(
-            &metadata,
-            &OpticalSelection::default(),
-            OffsetSource::Current,
-        )
+        .resolve_metadata(&metadata, &OpticalConfig::default(), OffsetSource::Current)
         .unwrap();
     assert_eq!(cropped.canvas_width, 2 * (width - 8));
     assert_eq!(cropped.canvas_height, height - 12);
@@ -913,11 +885,7 @@ fn sensor_crop_is_center_aware_and_does_not_crop_an_encoded_canvas_twice() {
     }
     metadata.offsets[0].value = fields.join("_");
     let already = CalibrationResolver::default()
-        .resolve_metadata(
-            &metadata,
-            &OpticalSelection::default(),
-            OffsetSource::Current,
-        )
+        .resolve_metadata(&metadata, &OpticalConfig::default(), OffsetSource::Current)
         .unwrap();
     assert!(!already.optical_resolution.unwrap().sensor_crop_applied);
     assert_eq!(already.lenses[0].cx, original.lenses[0].cx);
@@ -931,8 +899,13 @@ fn optical_configuration_serialization_and_concurrent_resolution_stress() {
         .to_string()
         .contains("optical_setup"));
     let config = insta360_rs::StitchConfig::underwater_photogrammetry(Housing::Auto).unwrap();
-    assert_eq!(config.environment, Environment::Underwater);
-    assert_eq!(config.housing, Housing::Auto);
+    assert_eq!(
+        config.optics,
+        OpticalConfig {
+            environment: Environment::Underwater,
+            ..OpticalConfig::default()
+        }
+    );
     assert_eq!(
         config.underwater_color.mode,
         insta360_rs::UnderwaterColorMode::Off
@@ -955,7 +928,7 @@ fn optical_configuration_serialization_and_concurrent_resolution_stress() {
                     let value = CalibrationResolver::default()
                         .resolve_metadata(
                             &metadata,
-                            &OpticalSelection::default(),
+                            &OpticalConfig::default(),
                             OffsetSource::Current,
                         )
                         .unwrap();
@@ -983,19 +956,12 @@ fn x5_bare_underwater_is_inspectable_but_cannot_cover_a_panorama() {
     assert_eq!(inspection.encoded_lens_id, Some(114));
     assert_eq!(
         inspection.detected,
-        Some(OpticalSelection::new(
-            Housing::None,
-            Environment::Underwater
-        ))
+        Some(OpticalConfig::new(Housing::None, Environment::Underwater))
     );
     for angle in [None, Some(190)] {
         metadata.blend_angle = angle;
         let error = resolver
-            .resolve_metadata(
-                &metadata,
-                &OpticalSelection::default(),
-                OffsetSource::Current,
-            )
+            .resolve_metadata(&metadata, &OpticalConfig::default(), OffsetSource::Current)
             .unwrap_err();
         assert!(error.to_string().contains("158 degrees"));
     }
@@ -1022,15 +988,11 @@ fn unverified_offset_states_report_ambiguity_and_preserve_explicit_override() {
             .unwrap()
             .contains(&state.raw_value().to_string()));
         assert!(resolver
-            .resolve_metadata(
-                &metadata,
-                &OpticalSelection::default(),
-                OffsetSource::Current
-            )
+            .resolve_metadata(&metadata, &OpticalConfig::default(), OffsetSource::Current)
             .is_err());
-        let selection = OpticalSelection {
+        let selection = OpticalConfig {
             mounting_accessory: MountingAccessory::Auto,
-            ..OpticalSelection::new(Housing::None, Environment::Air)
+            ..OpticalConfig::new(Housing::None, Environment::Air)
         };
         let calibration = resolver
             .resolve_metadata(&metadata, &selection, OffsetSource::Current)
@@ -1038,17 +1000,17 @@ fn unverified_offset_states_report_ambiguity_and_preserve_explicit_override() {
         assert_eq!(calibration.lenses[0].lens_type, 193);
         let report = calibration.optical_resolution.unwrap();
         assert_eq!(report.requested, selection);
-        assert_eq!(report.detected, OpticalSelection::default());
+        assert_eq!(report.detected, OpticalConfig::default());
         assert_eq!(
             report.effective,
-            OpticalSelection::new(Housing::None, Environment::Air)
+            OpticalConfig::new(Housing::None, Environment::Air)
         );
         for invalid in [
-            OpticalSelection {
+            OpticalConfig {
                 lens_accessory: LensAccessory::Auto,
                 ..selection
             },
-            OpticalSelection {
+            OpticalConfig {
                 mounting_accessory: MountingAccessory::DiveBuddy,
                 ..selection
             },
@@ -1068,10 +1030,10 @@ fn known_incompatible_lens_accessories_require_explicit_correction() {
         offsets: vec![offset(6, false, v6_offset(55.0, 113))],
         ..InsvMetadata::default()
     };
-    let auto = OpticalSelection::default();
-    let explicit = OpticalSelection {
+    let auto = OpticalConfig::default();
+    let explicit = OpticalConfig {
         mounting_accessory: MountingAccessory::Auto,
-        ..OpticalSelection::new(Housing::None, Environment::Air)
+        ..OpticalConfig::new(Housing::None, Environment::Air)
     };
     for state in [None, Some(OffsetState::Common)] {
         metadata.offset_state = state;
@@ -1153,25 +1115,17 @@ fn encoded_housing_supplies_the_missing_medium_for_a_generic_housing_declaration
             lens_accessory_type: Some(LensAccessoryType::DivingHousing),
             ..InsvMetadata::default()
         };
-        let expected = OpticalSelection::new(housing, environment);
+        let expected = OpticalConfig::new(housing, environment);
         let probe = resolver.inspect_metadata_optics(&metadata, OffsetSource::Current);
         assert_eq!(probe.detected, Some(expected));
         let calibration = resolver
-            .resolve_metadata(
-                &metadata,
-                &OpticalSelection::default(),
-                OffsetSource::Current,
-            )
+            .resolve_metadata(&metadata, &OpticalConfig::default(), OffsetSource::Current)
             .unwrap();
         assert_eq!(calibration.lenses[0].lens_type, lens);
         assert_eq!(calibration.optical_resolution.unwrap().effective, expected);
         metadata.offset_state = Some(OffsetState::Common);
         assert!(resolver
-            .resolve_metadata(
-                &metadata,
-                &OpticalSelection::default(),
-                OffsetSource::Current
-            )
+            .resolve_metadata(&metadata, &OpticalConfig::default(), OffsetSource::Current)
             .is_err());
     }
 }
@@ -1194,11 +1148,7 @@ fn shared_module_ids_require_their_recorded_optical_convention() {
         assert!(inspection.ambiguity.is_some());
         assert!(inspection.detected.is_none());
         assert!(matches!(
-            resolver.resolve_metadata(
-                &metadata,
-                &OpticalSelection::default(),
-                OffsetSource::Current
-            ),
+            resolver.resolve_metadata(&metadata, &OpticalConfig::default(), OffsetSource::Current),
             Err(Error::MissingCalibration(_))
         ));
     }
@@ -1213,17 +1163,17 @@ fn unrecognized_names_preserve_identity_and_the_resolved_optical_geometry() {
             "Future Camera",
             113,
             "X5",
-            OpticalSelection::new(Housing::DiveCasePro, Environment::Air),
+            OpticalConfig::new(Housing::DiveCasePro, Environment::Air),
         ),
-        ("Insta360 Nano", 193, "X6", OpticalSelection::default()),
+        ("Insta360 Nano", 193, "X6", OpticalConfig::default()),
         (
             "Future Camera",
             71,
             "X4",
-            OpticalSelection::new(Housing::InvisibleDiveCase, Environment::Air),
+            OpticalConfig::new(Housing::InvisibleDiveCase, Environment::Air),
         ),
-        ("Future Camera", 86, "X3", OpticalSelection::default()),
-        ("Future Camera", 87, "X4", OpticalSelection::default()),
+        ("Future Camera", 86, "X3", OpticalConfig::default()),
+        ("Future Camera", 87, "X4", OpticalConfig::default()),
     ] {
         let resolve = |camera: &str| {
             resolver
@@ -1264,7 +1214,7 @@ fn stale_x5_projection_fallbacks_remain_inspectable_without_rendering() {
     let current = CalibrationResolver::default()
         .resolve_embedded_offset(
             &offset(6, false, v6_offset(55., 115)),
-            &OpticalSelection::with_lens_accessory(LensAccessory::ProtectorS),
+            &OpticalConfig::with_lens_accessory(LensAccessory::ProtectorS),
         )
         .unwrap();
     current.validate_for_stitching().unwrap();
@@ -1293,7 +1243,7 @@ fn stale_x5_projection_fallbacks_remain_inspectable_without_rendering() {
 
 #[test]
 fn only_identifiable_stale_x4_conversions_require_the_factory_offset_again() {
-    let selection = OpticalSelection::with_lens_accessory(LensAccessory::ProtectorA);
+    let selection = OpticalConfig::with_lens_accessory(LensAccessory::ProtectorA);
     for source in [71, 107] {
         let metadata = InsvMetadata {
             camera_name: Some("Insta360 X4".into()),

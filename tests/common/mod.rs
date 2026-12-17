@@ -1,5 +1,5 @@
 use insta360_rs::container::EmbeddedOffset;
-use insta360_rs::{CalibrationResolver, LensFrame, OpticalSelection, ResolvedCalibration};
+use insta360_rs::{CalibrationResolver, LensFrame, OpticalConfig, ResolvedCalibration};
 use insta360_rs::{Environment, Housing};
 
 const X5_DIVING_WATER_LENS_TYPE: u32 = 117;
@@ -50,7 +50,7 @@ pub fn x5_v6_underwater_calibration(width: u32, height: u32) -> ResolvedCalibrat
     CalibrationResolver::default()
         .resolve_embedded_offset(
             &offset,
-            &OpticalSelection::new(Housing::InvisibleDiveCase, Environment::Underwater),
+            &OpticalConfig::new(Housing::InvisibleDiveCase, Environment::Underwater),
         )
         .expect("synthetic X5 V6 underwater calibration")
 }

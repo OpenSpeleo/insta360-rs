@@ -3,7 +3,7 @@ use insta360_rs::container::{
     CropWindow, EmbeddedOffset, EmbeddedProfile, InsvMetadata, OffsetState,
 };
 use insta360_rs::stitch::diagnostics;
-use insta360_rs::{CalibrationResolver, EquirectangularProjection, LensFrame, OpticalSelection};
+use insta360_rs::{CalibrationResolver, EquirectangularProjection, LensFrame, OpticalConfig};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
@@ -85,11 +85,7 @@ fn real_standard_x5_uses_native_profile_and_retains_measured_calibration() {
     let fixture = RecordingFixture::load();
     let metadata = fixture.metadata();
     let calibration = CalibrationResolver::default()
-        .resolve_metadata(
-            &metadata,
-            &OpticalSelection::default(),
-            OffsetSource::Current,
-        )
+        .resolve_metadata(&metadata, &OpticalConfig::default(), OffsetSource::Current)
         .expect("recorded standard housing resolves without media decoding");
     assert_eq!(
         (calibration.canvas_width, calibration.canvas_height),
@@ -129,7 +125,7 @@ fn real_standard_x5_uses_native_profile_and_retains_measured_calibration() {
     let again = CalibrationResolver::default()
         .resolve_metadata(
             &without_descriptors,
-            &OpticalSelection::default(),
+            &OpticalConfig::default(),
             OffsetSource::Current,
         )
         .unwrap();
@@ -142,7 +138,7 @@ fn real_standard_x5_excludes_independently_annotated_housing_points() {
     let calibration = CalibrationResolver::default()
         .resolve_metadata(
             &fixture.metadata(),
-            &OpticalSelection::default(),
+            &OpticalConfig::default(),
             OffsetSource::Current,
         )
         .unwrap();

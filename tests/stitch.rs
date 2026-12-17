@@ -98,7 +98,7 @@ fn solid_lens(width: u32, height: u32, color: [u8; 3]) -> LensFrame {
 fn automatic_blending_tracks_guard_optics_and_explicit_choices_override_it() {
     use insta360_rs::calibration::OffsetSource;
     use insta360_rs::container::InsvMetadata;
-    use insta360_rs::{CalibrationResolver, OpticalSelection};
+    use insta360_rs::{CalibrationResolver, OpticalConfig};
 
     // Only the first lens has a bright red patch. Even the corners of this
     // square (radius <46) stay clear of the overlap (radius about 55). The
@@ -127,11 +127,7 @@ fn automatic_blending_tracks_guard_optics_and_explicit_choices_override_it() {
             ..InsvMetadata::default()
         };
         let calibration = CalibrationResolver::default()
-            .resolve_metadata(
-                &metadata,
-                &OpticalSelection::default(),
-                OffsetSource::Current,
-            )
+            .resolve_metadata(&metadata, &OpticalConfig::default(), OffsetSource::Current)
             .unwrap();
         assert_eq!(SeamBlend::Auto.resolve(&calibration), expected);
         let automatic = cpu.stitch(&lenses, &calibration, projection).unwrap();

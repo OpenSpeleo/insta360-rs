@@ -324,7 +324,7 @@ fn per_eye_opaque_profiles_do_not_veto_named_archives() {
     let error = insta360_rs::CalibrationResolver::default()
         .resolve_metadata(
             &sequence.chapters[0].inspection.metadata,
-            &insta360_rs::OpticalSelection::default(),
+            &insta360_rs::OpticalConfig::default(),
             insta360_rs::calibration::OffsetSource::Current,
         )
         .unwrap_err();

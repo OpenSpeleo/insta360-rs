@@ -10,6 +10,7 @@ ENUM_MEMBERS = {
     "LensAccessory": "AUTO NONE CLIP_ON_LENS_GUARD ADHESIVE_SPHERE_LENS_GUARD PROTECTOR_A PROTECTOR_S PROTECTOR_AS ND16 ND32 ND64 ND128",
     "MountingAccessory": "AUTO NONE DIVE_BUDDY",
     "UnderwaterColorMode": "OFF AI",
+    "UnderwaterColorStyle": "A B C D",
     "Stabilization": (
         "OFF FLOW_STATE DIRECTION_LOCK STUDIO_FLOW_STATE STUDIO_DIRECTION_LOCK"
     ),
@@ -48,10 +49,7 @@ class ConfigTests(unittest.TestCase):
         for config in (
             api.StitchConfig(),
             api.StitchConfig(
-                housing=None,
-                environment=None,
-                lens_accessory=None,
-                mounting_accessory=None,
+                optics=None,
                 underwater_color=None,
                 stabilization=None,
                 rolling_shutter=None,
@@ -63,10 +61,13 @@ class ConfigTests(unittest.TestCase):
                 height=None,
             ),
         ):
-            self.assertEqual(config.housing, api.Housing.AUTO)
-            self.assertEqual(config.environment, api.Environment.AUTO)
-            self.assertEqual(config.lens_accessory, api.LensAccessory.AUTO)
-            self.assertEqual(config.mounting_accessory, api.MountingAccessory.AUTO)
+            self.assertEqual(config.optics, api.OpticalConfig())
+            self.assertEqual(config.optics.housing, api.Housing.AUTO)
+            self.assertEqual(config.optics.environment, api.Environment.AUTO)
+            self.assertEqual(config.optics.lens_accessory, api.LensAccessory.AUTO)
+            self.assertEqual(
+                config.optics.mounting_accessory, api.MountingAccessory.AUTO
+            )
             self.assertEqual(config.underwater_color.mode, api.UnderwaterColorMode.OFF)
             self.assertEqual(config.stabilization, api.Stabilization.DIRECTION_LOCK)
             self.assertEqual(config.rolling_shutter, api.RollingShutterCorrection.AUTO)
@@ -78,12 +79,59 @@ class ConfigTests(unittest.TestCase):
             self.assertIsNone(config.height)
             self.assertIn("StitchConfig(", repr(config))
 
-    def test_every_enum_configuration_value_round_trips(self):
+    def test_optical_components_are_typed_independent_and_read_only(self):
         fields = {
             "housing": "Housing",
             "environment": "Environment",
             "lens_accessory": "LensAccessory",
             "mounting_accessory": "MountingAccessory",
+        }
+        automatic = api.OpticalConfig()
+        for field, enum_name in fields.items():
+            with self.subTest(field=field):
+                self.assertEqual(api.OpticalConfig(**{field: None}), automatic)
+                for invalid in ("AUTO", 0, api.AudioPolicy.COPY):
+                    with self.assertRaises(TypeError):
+                        api.OpticalConfig(**{field: invalid})
+                with self.assertRaisesRegex(TypeError, field):
+                    api.StitchConfig(**{field: getattr(automatic, field)})
+                with self.assertRaises(AttributeError):
+                    setattr(api.StitchConfig(), field, getattr(automatic, field))
+            for member in ENUM_MEMBERS[enum_name].split():
+                value = getattr(getattr(api, enum_name), member)
+                with self.subTest(field=field, member=member):
+                    optics = api.OpticalConfig(**{field: value})
+                    self.assertEqual(getattr(optics, field), value)
+                    for other in fields.keys() - {field}:
+                        self.assertEqual(
+                            getattr(optics, other), getattr(automatic, other)
+                        )
+                    with self.assertRaises(AttributeError):
+                        setattr(optics, field, value)
+
+    def test_optical_config_can_be_shared_and_replaced_by_value(self):
+        optics = api.OpticalConfig(housing=api.Housing.DIVE_CASE_PRO)
+        config = api.StitchConfig(optics=optics)
+        shared = api.StitchConfig(optics=optics)
+        self.assertEqual(config.optics, optics)
+        self.assertIn(f"optics={optics!r}", repr(config))
+        self.assertIn("OpticalConfig(housing=DiveCasePro", repr(optics))
+        config.optics = api.OpticalConfig(lens_accessory=api.LensAccessory.ND32)
+        self.assertEqual(config.optics.housing, api.Housing.AUTO)
+        self.assertEqual(config.optics.lens_accessory, api.LensAccessory.ND32)
+        self.assertNotEqual(config.optics, shared.optics)
+        self.assertEqual(shared.optics, optics)
+        with self.assertRaises(AttributeError):
+            shared.optics.housing = api.Housing.NONE
+        for invalid in (api.Housing.AUTO, {"housing": api.Housing.AUTO}, "AUTO"):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(TypeError):
+                    api.StitchConfig(optics=invalid)
+                with self.assertRaises(TypeError):
+                    config.optics = invalid
+
+    def test_every_enum_configuration_value_round_trips(self):
+        fields = {
             "stabilization": "Stabilization",
             "rolling_shutter": "RollingShutterCorrection",
             "backend": "ProcessingBackend",
@@ -136,10 +184,6 @@ class ConfigTests(unittest.TestCase):
 
     def test_enum_fields_reject_strings_integers_and_wrong_enum_types(self):
         for field in (
-            "housing",
-            "environment",
-            "lens_accessory",
-            "mounting_accessory",
             "stabilization",
             "rolling_shutter",
             "backend",
@@ -167,7 +211,9 @@ class ConfigTests(unittest.TestCase):
 
     def test_configuration_is_keyword_only(self):
         with self.assertRaises(TypeError):
-            api.StitchConfig(api.Housing.NONE)
+            api.OpticalConfig(api.Housing.NONE)
+        with self.assertRaises(TypeError):
+            api.StitchConfig(api.OpticalConfig())
         with self.assertRaises(TypeError):
             api.StitchConfig.underwater_photogrammetry(api.Housing.NONE)
 
@@ -175,8 +221,9 @@ class ConfigTests(unittest.TestCase):
         config = api.StitchConfig.underwater_photogrammetry()
         self.assertEqual(config.seam_mode, api.SeamMode.FIXED)
         self.assertEqual(config.seam_blend, api.SeamBlend.AUTO)
-        self.assertEqual(config.housing, api.Housing.AUTO)
-        self.assertEqual(config.environment, api.Environment.UNDERWATER)
+        self.assertEqual(
+            config.optics, api.OpticalConfig(environment=api.Environment.UNDERWATER)
+        )
         self.assertEqual(config.underwater_color.mode, api.UnderwaterColorMode.OFF)
         self.assertEqual(config.stabilization, api.Stabilization.DIRECTION_LOCK)
         self.assertEqual(config.rolling_shutter, api.RollingShutterCorrection.AUTO)
@@ -223,17 +270,25 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(housing=name):
                 config = api.StitchConfig.underwater_photogrammetry(
                     housing=value,
+                    mounting_accessory=api.MountingAccessory.DIVE_BUDDY,
                     backend=api.ProcessingBackend.CPU,
                     width=128,
                     height=64,
                 )
-                self.assertEqual(config.housing, value)
-                self.assertEqual(config.environment, api.Environment.UNDERWATER)
+                self.assertEqual(
+                    config.optics,
+                    api.OpticalConfig(
+                        housing=value,
+                        environment=api.Environment.UNDERWATER,
+                        mounting_accessory=api.MountingAccessory.DIVE_BUDDY,
+                    ),
+                )
                 self.assertEqual(config.backend, api.ProcessingBackend.CPU)
                 self.assertEqual((config.width, config.height), (128, 64))
 
     def test_removed_optical_setup_is_rejected(self):
         self.assertFalse(hasattr(api, "OpticalSetup"))
+        self.assertFalse(hasattr(api, "OpticalSelection"))
         with self.assertRaises(TypeError):
             api.StitchConfig(optical_setup="InvisibleDiveCaseUnderwater")
 
@@ -253,26 +308,43 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaises(api.InvalidMediaError):
             api.UnderwaterColorOptions(strength=0.5)
         with self.assertRaises(api.InvalidMediaError):
-            api.UnderwaterColorOptions(style=0)
-        with self.assertRaises(api.InvalidMediaError):
-            api.UnderwaterColorOptions(mode=api.UnderwaterColorMode.AI, style=4)
+            api.UnderwaterColorOptions(style=api.UnderwaterColorStyle.A)
+        optics = api.OpticalConfig(housing=api.Housing.DIVE_CASE_PRO)
         self.assertEqual(
-            api.StitchConfig(housing=api.Housing.DIVE_CASE_PRO).underwater_color.mode,
+            api.StitchConfig(optics=optics).underwater_color.mode,
             api.UnderwaterColorMode.OFF,
         )
+
+    def test_underwater_styles_require_named_presets(self):
+        mode = api.UnderwaterColorMode.AI
+        self.assertIsNone(api.UnderwaterColorOptions(mode=mode).style)
+        self.assertIsNone(api.UnderwaterColorOptions(mode=mode, style=None).style)
+        for index, name in enumerate(ENUM_MEMBERS["UnderwaterColorStyle"].split()):
+            with self.subTest(style=name):
+                style = getattr(api.UnderwaterColorStyle, name)
+                self.assertNotEqual(style, index)
+                options = api.UnderwaterColorOptions(mode=mode, style=style)
+                config = api.StitchConfig(underwater_color=options)
+                self.assertEqual(config.underwater_color.style, style)
+        for invalid in (0, 1, 2, 3, 4, -1, True, False, 0.0, "A", "0", mode):
+            with self.subTest(invalid=invalid):
+                with self.assertRaises(TypeError):
+                    api.UnderwaterColorOptions(mode=mode, style=invalid)
 
     def test_underwater_options_are_immutable_and_configuration_accepts_replacements(
         self,
     ):
         original = api.UnderwaterColorOptions(
-            mode=api.UnderwaterColorMode.AI, strength=0.8, style=2
+            mode=api.UnderwaterColorMode.AI,
+            strength=0.8,
+            style=api.UnderwaterColorStyle.C,
         )
         config = api.StitchConfig(underwater_color=original)
         for options in (original, config.underwater_color):
             for name, value in (
                 ("mode", api.UnderwaterColorMode.OFF),
                 ("strength", 0.0),
-                ("style", 0),
+                ("style", api.UnderwaterColorStyle.A),
             ):
                 with self.subTest(name=name):
                     with self.assertRaises(AttributeError):
@@ -281,7 +353,7 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.underwater_color.mode, api.UnderwaterColorMode.OFF)
         self.assertEqual(original.mode, api.UnderwaterColorMode.AI)
         self.assertAlmostEqual(original.strength, 0.8)
-        self.assertEqual(original.style, 2)
+        self.assertEqual(original.style, api.UnderwaterColorStyle.C)
         with self.assertRaises(TypeError):
             config.underwater_color = {"mode": "OFF"}
 

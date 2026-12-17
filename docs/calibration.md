@@ -155,8 +155,8 @@ values and independent overrides.
 
 The resolver accepts an already-encoded matching lens profile. Housing,
 environment, lens accessories and mounting are separate typed fields in
-`OpticalSelection`. Requested components override conclusive detection; unknown
-or incompatible combinations fail explicitly. `MediaInfo.optics` reports bounded
+`OpticalConfig`. Requested components override conclusive detection; unknown or
+incompatible combinations fail explicitly. `MediaInfo.optics` reports bounded
 inspection without requiring a renderable model.
 
 | X5 lens ID | Optical setup         | Medium           | Full FOV    |

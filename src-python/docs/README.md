@@ -56,9 +56,10 @@ result = export_frames(
 print(result.outputs, result.frames_written, result.backend.selected)
 ```
 
-The default optical policy selects only an unambiguous recorded profile. Set
-`housing`, `environment`, `lens_accessory` and `mounting_accessory` explicitly
-when overriding recorded choices; Python does not substitute generic
+The default optical policy selects only an unambiguous recorded profile. To
+override a component, pass `optics=OpticalConfig(...)` to `StitchConfig`. Each
+of `housing`, `environment`, `lens_accessory` and `mounting_accessory` defaults
+independently to `AUTO`. The exporter still requires compatible recorded
 calibration. Disabling stabilization in this example removes the requirement for
 gyro data, which the default direction-lock mode needs. For stitched video,
 `audio=AudioPolicy.COPY` preserves compatible AAC/ALAC packets and their timing

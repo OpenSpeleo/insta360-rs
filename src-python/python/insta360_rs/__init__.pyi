@@ -54,9 +54,33 @@ class MountingAccessory:
     NONE: ClassVar[MountingAccessory]
     DIVE_BUDDY: ClassVar[MountingAccessory]
 
+class OpticalConfig:
+    @property
+    def housing(self) -> Housing: ...
+    @property
+    def environment(self) -> Environment: ...
+    @property
+    def lens_accessory(self) -> LensAccessory: ...
+    @property
+    def mounting_accessory(self) -> MountingAccessory: ...
+    def __init__(
+        self,
+        *,
+        housing: Housing | None = ...,
+        environment: Environment | None = ...,
+        lens_accessory: LensAccessory | None = ...,
+        mounting_accessory: MountingAccessory | None = ...,
+    ) -> None: ...
+
 class UnderwaterColorMode:
     OFF: ClassVar[UnderwaterColorMode]
     AI: ClassVar[UnderwaterColorMode]
+
+class UnderwaterColorStyle:
+    A: ClassVar[UnderwaterColorStyle]
+    B: ClassVar[UnderwaterColorStyle]
+    C: ClassVar[UnderwaterColorStyle]
+    D: ClassVar[UnderwaterColorStyle]
 
 class UnderwaterColorOptions:
     @property
@@ -64,13 +88,13 @@ class UnderwaterColorOptions:
     @property
     def strength(self) -> float | None: ...
     @property
-    def style(self) -> int | None: ...
+    def style(self) -> UnderwaterColorStyle | None: ...
     def __init__(
         self,
         *,
         mode: UnderwaterColorMode | None = ...,
         strength: float | None = ...,
-        style: int | None = ...,
+        style: UnderwaterColorStyle | None = ...,
     ) -> None: ...
 
 class Stabilization:
@@ -140,10 +164,7 @@ class SeamBlend:
     TWO_BAND: ClassVar[SeamBlend]
 
 class StitchConfig:
-    housing: Housing
-    environment: Environment
-    lens_accessory: LensAccessory
-    mounting_accessory: MountingAccessory
+    optics: OpticalConfig
     underwater_color: UnderwaterColorOptions
     stabilization: Stabilization
     rolling_shutter: RollingShutterCorrection
@@ -159,10 +180,7 @@ class StitchConfig:
     def __init__(
         self,
         *,
-        housing: Housing | None = ...,
-        environment: Environment | None = ...,
-        lens_accessory: LensAccessory | None = ...,
-        mounting_accessory: MountingAccessory | None = ...,
+        optics: OpticalConfig | None = ...,
         underwater_color: UnderwaterColorOptions | None = ...,
         stabilization: Stabilization | None = ...,
         rolling_shutter: RollingShutterCorrection | None = ...,
@@ -192,19 +210,9 @@ class StitchConfig:
         height: int | None = ...,
     ) -> StitchConfig: ...
 
-class OpticalSelection:
-    @property
-    def housing(self) -> Housing: ...
-    @property
-    def environment(self) -> Environment: ...
-    @property
-    def lens_accessory(self) -> LensAccessory: ...
-    @property
-    def mounting_accessory(self) -> MountingAccessory: ...
-
 class OpticalInspection:
     @property
-    def detected(self) -> OpticalSelection | None: ...
+    def detected(self) -> OpticalConfig | None: ...
     @property
     def evidence(self) -> str | None: ...
     @property
@@ -214,11 +222,11 @@ class OpticalInspection:
 
 class OpticalResolution:
     @property
-    def requested(self) -> OpticalSelection: ...
+    def requested(self) -> OpticalConfig: ...
     @property
-    def detected(self) -> OpticalSelection: ...
+    def detected(self) -> OpticalConfig: ...
     @property
-    def effective(self) -> OpticalSelection: ...
+    def effective(self) -> OpticalConfig: ...
     @property
     def evidence(self) -> str: ...
     @property

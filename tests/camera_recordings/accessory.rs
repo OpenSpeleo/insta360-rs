@@ -70,9 +70,7 @@ fn lfs_image_accessory_detection() {
         let error = resolve_chapter_calibration(chapter, &config, &cancel).unwrap_err();
         assert!(error.to_string().contains("invalid recorded"), "{error}");
         let correction = StitchConfig {
-            housing: resolution.effective.housing,
-            environment: resolution.effective.environment,
-            lens_accessory: resolution.effective.lens_accessory,
+            optics: resolution.effective,
             ..config
         };
         let corrected = resolve_chapter_calibration(chapter, &correction, &cancel).unwrap();

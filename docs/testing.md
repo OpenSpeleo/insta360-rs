@@ -27,6 +27,12 @@ use generated recordings and the embedded resources. Bundled-asset tests verify
 the licensed payloads checked in under `data/*/assets/`, including consistent
 manifests and unique paths across six data crates.
 
+`tests/config.rs` checks that partial `OpticalConfig` values leave omitted
+components automatic, preserve explicit absence and reject unknown fields. The
+recording tests reuse the effective optics to correct a malformed accessory
+declaration. The Python job tests verify that replacing `config.optics` leaves
+an export already in progress unchanged.
+
 V3 container regressions build both terminal `inst` boxes and raw ExtraInfo
 tails appended directly after complete media boxes. The unboxed fixture models
 the framing observed in X4 media with invented metadata and payloads; it does

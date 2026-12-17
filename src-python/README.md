@@ -45,6 +45,26 @@ and audio are copied without decoding or re-encoding. The call releases the GIL
 and returns an `ExtractionReport` containing absolute output paths, counts, and
 warnings.
 
+For stitching, group physical settings in `OpticalConfig`. Each omitted
+component stays automatic.
+
+```python
+from insta360_rs import Environment, Housing, OpticalConfig, StitchConfig
+
+optics = OpticalConfig(housing=Housing.DIVE_CASE_PRO, environment=Environment.UNDERWATER)
+config = StitchConfig(optics=optics)
+```
+
+When migrating, move the four optical keywords from `StitchConfig` into
+`OpticalConfig`. The same type replaces `OpticalSelection` in probe and export
+reports. See the
+[configuration reference](docs/reference.md#configuration-and-enums).
+
+Underwater color restoration is opt-in. AI uses `UnderwaterColorStyle.A` by
+default. Pass a named preset such as `UnderwaterColorStyle.B` to
+`UnderwaterColorOptions` when changing styles. See the
+[Python guide](docs/guide.md) for an example.
+
 Media acceleration is selected separately from the stitching backend. The
 current implementation uses software decoding; this setting selects the HEVC
 encoder. The default is automatic selection, and callers can explicitly require

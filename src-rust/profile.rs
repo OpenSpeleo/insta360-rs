@@ -14,7 +14,7 @@ pub use housings::{housing_references, HousingReference};
 pub use inspection::{camera_references, inspection_camera, CameraReference};
 
 use crate::optics::OpticalProfile;
-use crate::types::{CameraModel, OpticalSelection, ProjectionGeneration};
+use crate::types::{CameraModel, OpticalConfig, ProjectionGeneration};
 
 const LENS_HEADER: &str = "iOS_v1.10.4/INSCameraSDKSample-bluetooth/Frameworks/INSCoreMedia.xcframework/ios-arm64/INSCoreMedia.framework/Headers/INSLensOffset.h";
 const OFFSET_HEADER: &str = "iOS_v1.10.4/INSCameraSDKSample-bluetooth/Frameworks/INSCoreMedia.xcframework/ios-arm64/INSCoreMedia.framework/Headers/INSOffsetUtil.h";
@@ -152,7 +152,7 @@ pub struct LensProfile {
     pub lens_id: u32,
     /// Optical setup represented by that identifier. An automatic accessory
     /// requires recorded or explicit evidence to distinguish shared IDs.
-    pub selection: OpticalSelection,
+    pub selection: OpticalConfig,
     pub(crate) optical_profile: OpticalProfile,
     /// Vendor fallback used only when no equivalent recorded value is available.
     pub fallback: ProjectionFallback,

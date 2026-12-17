@@ -218,12 +218,17 @@ class ExportJobIntegrationTests(ExportFixtureMixin, unittest.TestCase):
         self.assertTrue(all(job.is_finished() for job in jobs))
 
     def test_async_start_takes_a_configuration_snapshot(self):
-        config = cpu_config()
+        detected = api.probe(self.source).optics.detected
+        self.assertIsInstance(detected, api.OpticalConfig)
+        config = cpu_config(optics=detected)
         job = self.start_frames(config=config)
         config.width = 0
         config.backend = api.ProcessingBackend.GPU
+        config.optics = api.OpticalConfig()
         result = job.wait()
         self.assert_cpu_result(result, 3)
+        self.assertEqual(result.optics.requested, detected)
+        self.assertNotEqual(result.optics.requested, config.optics)
 
     def test_auto_backend_reports_fallback_and_warnings_are_drained_once(self):
         job = self.start_frames(config=cpu_config(backend=api.ProcessingBackend.AUTO))

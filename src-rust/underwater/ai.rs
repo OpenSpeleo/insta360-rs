@@ -7,7 +7,7 @@ use super::{
 };
 use crate::{
     assets::{AssetPolicy, AssetProvider, BundledAssetProvider},
-    Result,
+    Result, UnderwaterColorStyle,
 };
 
 const UPDATE_INTERVAL: u64 = 10;
@@ -46,14 +46,14 @@ impl AiSession {
         width: u32,
         height: u32,
         strength: f32,
-        style_index: u32,
+        preset: UnderwaterColorStyle,
         provider: &dyn AssetProvider,
     ) -> Result<Self> {
         Self::new_with_backend(
             width,
             height,
             strength,
-            style_index,
+            preset,
             provider,
             1,
             crate::mnn::BackendPreference::Auto,
@@ -65,7 +65,7 @@ impl AiSession {
         width: u32,
         height: u32,
         strength: f32,
-        style_index: u32,
+        preset: UnderwaterColorStyle,
         provider: &dyn AssetProvider,
         cpu_threads: usize,
     ) -> Result<Self> {
@@ -73,7 +73,7 @@ impl AiSession {
             width,
             height,
             strength,
-            style_index,
+            preset,
             provider,
             cpu_threads,
             crate::mnn::BackendPreference::Cpu,
@@ -84,7 +84,7 @@ impl AiSession {
         width: u32,
         height: u32,
         strength: f32,
-        style_index: u32,
+        preset: UnderwaterColorStyle,
         provider: &dyn AssetProvider,
         cpu_threads: usize,
         preference: crate::mnn::BackendPreference,
@@ -114,7 +114,7 @@ impl AiSession {
         let feature_model =
             Model::open_with_backend(&load("underwater-model198"), 198, cpu_threads, preference)?;
         let database = Database::parse(&load("underwater-style-database"))?;
-        let style = Style::parse(&load("underwater-style-manifest"), style_index)?;
+        let style = Style::parse(&load("underwater-style-manifest"), preset)?;
         let mut identity = vec![0.0; ENTRIES * 3];
         for x in 0..EDGE {
             for y in 0..EDGE {
@@ -515,7 +515,7 @@ mod tests {
                 })
                 .collect()
         };
-        for style in 0..4 {
+        for style in UnderwaterColorStyle::ALL {
             // Construct the maximum budget first; MNN's shared pool cannot grow.
             let mut parallel =
                 AiSession::new_with_threads(64, 64, 1.0, style, &BundledAssetProvider, 4).unwrap();
@@ -601,9 +601,15 @@ mod tests {
         for (width, height) in [(1280, 640), (2560, 1280)] {
             // Construct the requested CPU budget once; labels never depend
             // on the production default. Initialization is outside timing.
-            let mut session =
-                AiSession::new_with_threads(width, height, 1.0, 0, &BundledAssetProvider, threads)
-                    .unwrap();
+            let mut session = AiSession::new_with_threads(
+                width,
+                height,
+                1.0,
+                UnderwaterColorStyle::A,
+                &BundledAssetProvider,
+                threads,
+            )
+            .unwrap();
             let feature_threads = session.feature_model.actual_threads().unwrap();
             let preset_threads = session.preset_model.actual_threads().unwrap();
             assert_eq!(
@@ -789,7 +795,7 @@ mod tests {
             })
             .collect();
         let mut outputs = Vec::new();
-        for style in 0..4 {
+        for style in UnderwaterColorStyle::ALL {
             let mut session = AiSession::new(64, 64, 1.0, style, &BundledAssetProvider).unwrap();
             let allocations = [
                 session.low.as_ptr() as usize,

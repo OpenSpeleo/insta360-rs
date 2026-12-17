@@ -222,7 +222,7 @@ class FrameExportIntegrationTests(ExportFixtureMixin, unittest.TestCase):
         )
         report = result.optics
         self.assertIsInstance(report, api.OpticalResolution)
-        self.assertEqual(report.requested.housing, api.Housing.AUTO)
+        self.assertEqual(report.requested, api.OpticalConfig())
         self.assertEqual(report.detected.housing, api.Housing.NONE)
         self.assertEqual(report.effective.environment, api.Environment.AIR)
         self.assertEqual(report.source_lens_id, 113)
@@ -274,14 +274,16 @@ class FrameExportIntegrationTests(ExportFixtureMixin, unittest.TestCase):
             api.export_frames(
                 source, self.root / "auto", indices=[0], config=cpu_config()
             )
-        config = cpu_config(
+        optics = api.OpticalConfig(
             housing=api.Housing.NONE,
             environment=api.Environment.AIR,
             lens_accessory=api.LensAccessory.ND32,
         )
+        config = cpu_config(optics=optics)
         result = api.export_frames(
             source, self.root / "corrected", indices=[0], config=config
         )
+        self.assertEqual(result.optics.requested, optics)
         self.assertEqual(
             result.optics.requested.mounting_accessory, api.MountingAccessory.AUTO
         )
@@ -307,7 +309,12 @@ class FrameExportIntegrationTests(ExportFixtureMixin, unittest.TestCase):
         off = api.export_frames(
             self.source, self.root / "off", indices=[0, 3], config=cpu_config()
         )
-        for style in range(4):
+        for style in (
+            api.UnderwaterColorStyle.A,
+            api.UnderwaterColorStyle.B,
+            api.UnderwaterColorStyle.C,
+            api.UnderwaterColorStyle.D,
+        ):
             with self.subTest(mode=mode, style=style):
                 options = api.UnderwaterColorOptions(mode=mode, style=style)
                 config = cpu_config(underwater_color=options)
@@ -340,7 +347,7 @@ class FrameExportIntegrationTests(ExportFixtureMixin, unittest.TestCase):
                     zero.outputs[0].read_bytes(), off.outputs[0].read_bytes()
                 )
 
-    def test_export_snapshots_underwater_options_before_configuration_replacement(self):
+    def test_ai_defaults_to_style_a_and_snapshots_options_before_replacement(self):
         if not api.capabilities().underwater_ai_compiled:
             self.skipTest("requires AI restoration")
         config = cpu_config(
@@ -348,6 +355,9 @@ class FrameExportIntegrationTests(ExportFixtureMixin, unittest.TestCase):
         )
         expected = api.export_frames(
             self.source, self.root / "expected", indices=[0], config=config
+        )
+        config.underwater_color = api.UnderwaterColorOptions(
+            mode=api.UnderwaterColorMode.AI, style=api.UnderwaterColorStyle.A
         )
         job = api.start_export_frames(
             self.source, self.root / "snapshot", indices=[0], config=config

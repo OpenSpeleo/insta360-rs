@@ -97,9 +97,11 @@ pair (lens type 107) and two bands otherwise. Explicit choices override this
 policy without changing alignment, stabilization or masking. Low-level callers
 can use `CpuStitcher::set_seam_blend` or `GpuStitcher::set_seam_blend`.
 
-Existing serialized configurations without `seam_blend` keep `Auto`. For
-exhaustive Rust struct literals, add `seam_blend: SeamBlend::Auto` or use
-`..StitchConfig::default()`. CLI and Python callers can select the same
+Omitting `seam_blend` in a valid serialized configuration selects `Auto`. For
+older configurations,
+[move flat optical fields into `optics`](housings.md#migrating-existing-configurations)
+first. For exhaustive Rust struct literals, add `seam_blend: SeamBlend::Auto` or
+use `..StitchConfig::default()`. CLI and Python callers can select the same
 [blend options](settings.md#seam-alignment-and-blending) with `--seam-blend` and
 `StitchConfig(seam_blend=...)`.
 
@@ -611,11 +613,14 @@ without adding a pixel conversion or changing acceleration policy.
 
 ## Housing and underwater APIs
 
-`OpticalSelection` separates `Housing`, `Environment`, `LensAccessory` and
-`MountingAccessory`. The same four fields appear on `StitchConfig` and default
-to Auto. Explicit components override detected components; incompatible
-combinations fail with `ConflictingOptics`. The removed `OpticalSetup` enum has
-no compatibility alias. Serialized unknown configuration fields are rejected.
+`StitchConfig.optics` holds an `OpticalConfig` with independent `Housing`,
+`Environment`, `LensAccessory` and `MountingAccessory` choices. Each defaults to
+`Auto`. Pass `&config.optics` directly to the calibration resolver. Explicit
+components override detected components. Incompatible combinations fail with
+`ConflictingOptics`. See the
+[migration guide](housings.md#migrating-existing-configurations) for the Rust,
+Python and serialized configuration changes.
+
 `CalibrationResolver::inspect_metadata_optics` reports detected choices and
 ambiguity without requiring a supported render model. `MediaInfo.optics` exposes
 that bounded inspection; resolved calibration and exports retain
@@ -627,7 +632,15 @@ official references and explicit limitations. The executable registry generates
 the [housing catalog](housing-catalog.md) through the `housing_catalog` example.
 Its test checks the documentation equals the code-generated table.
 
-`UnderwaterColorOptions` validates mode-specific parameters.
+`UnderwaterColorOptions.style` takes an optional `UnderwaterColorStyle`. With AI
+enabled, an omitted preset selects A. To select C, use
+`style: Some(UnderwaterColorStyle::C)` in Rust, `style=UnderwaterColorStyle.C`
+in Python or `--underwater-style C` on the CLI. Use `UnderwaterColorStyle::ALL`
+in Rust to enumerate the presets in display order. The saved style identifiers
+0, 1, 2 and 3 still correspond to A, B, C and D. Unknown identifiers fail during
+deserialization. Supplying a style or strength while restoration is off fails
+validation.
+
 `underwater::UnderwaterColorSession::prepare` accepts options, dimensions,
 rational frame rate and an `AssetProvider`. `process_rgb8` operates in place on
 packed RGB8 and a finite timestamp; `reset` clears temporal history while

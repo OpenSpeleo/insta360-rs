@@ -148,7 +148,7 @@ class ProbeTests(unittest.TestCase):
                 )
                 self.assertIsNone(report.ambiguity)
                 selection = report.detected
-                self.assertIsInstance(selection, insta360_rs.OpticalSelection)
+                self.assertIsInstance(selection, insta360_rs.OpticalConfig)
                 self.assertEqual(selection.housing, housing)
                 self.assertEqual(selection.environment, environment)
                 self.assertEqual(

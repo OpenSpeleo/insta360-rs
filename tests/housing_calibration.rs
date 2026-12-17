@@ -4,7 +4,7 @@ mod recording_corpus;
 use insta360_rs::calibration::OffsetSource;
 use insta360_rs::container::{EmbeddedOffset, InsvMetadata, OffsetState};
 use insta360_rs::{
-    CalibrationResolver, Environment, Housing, InsvReader, LensAccessory, OpticalSelection,
+    CalibrationResolver, Environment, Housing, InsvReader, LensAccessory, OpticalConfig,
 };
 
 fn metadata(camera: &str, lens_id: u32, version: u8) -> InsvMetadata {
@@ -73,10 +73,10 @@ fn x4_v6_conversions_match_independent_qr_fit_and_preserve_per_unit_terms() {
     let resolver = CalibrationResolver::default();
     let input = metadata("Insta360 X4", 71, 6);
     let bare = resolver
-        .resolve_metadata(&input, &OpticalSelection::default(), OffsetSource::Current)
+        .resolve_metadata(&input, &OpticalConfig::default(), OffsetSource::Current)
         .unwrap();
     for (environment, target, focal, radial) in cases {
-        let selected = OpticalSelection::new(Housing::InvisibleDiveCase, environment);
+        let selected = OpticalConfig::new(Housing::InvisibleDiveCase, environment);
         let converted = resolver
             .resolve_metadata(&input, &selected, OffsetSource::Current)
             .unwrap();
@@ -113,7 +113,7 @@ fn x4_plastic_guard_requires_a_supported_factory_offset_or_an_encoded_match() {
     let select = |source, version| {
         let mut input = metadata("Insta360 X4", source, version);
         input.offset_state = Some(OffsetState::X4PlasticLensGuard);
-        resolver.resolve_metadata(&input, &OpticalSelection::default(), OffsetSource::Current)
+        resolver.resolve_metadata(&input, &OpticalConfig::default(), OffsetSource::Current)
     };
     assert!(select(87, 6).is_err());
     assert!(select(71, 3).is_err());
@@ -135,12 +135,12 @@ fn lfs_x4_plastic_guard_matches_an_independent_radial_fit() {
     let resolver = CalibrationResolver::default();
     for source in [OffsetSource::Current, OffsetSource::Original] {
         let guarded = resolver
-            .resolve_metadata(&metadata, &OpticalSelection::default(), source)
+            .resolve_metadata(&metadata, &OpticalConfig::default(), source)
             .unwrap();
         let explicit = resolver
             .resolve_metadata(
                 &metadata,
-                &OpticalSelection::with_lens_accessory(LensAccessory::ProtectorA),
+                &OpticalConfig::with_lens_accessory(LensAccessory::ProtectorA),
                 source,
             )
             .unwrap();
@@ -148,7 +148,7 @@ fn lfs_x4_plastic_guard_matches_an_independent_radial_fit() {
         let bare = resolver
             .resolve_metadata(
                 &metadata,
-                &OpticalSelection::with_lens_accessory(LensAccessory::None),
+                &OpticalConfig::with_lens_accessory(LensAccessory::None),
                 source,
             )
             .unwrap();
@@ -207,7 +207,7 @@ fn lfs_x4_plastic_guard_matches_an_independent_radial_fit() {
 #[test]
 fn x6_water_uses_fixed_target_xi_and_source_scale_at_ninety_degrees() {
     let input = metadata("Insta360 X6", 193, 6);
-    let selected = OpticalSelection::new(Housing::InvisibleDiveCase, Environment::Underwater);
+    let selected = OpticalConfig::new(Housing::InvisibleDiveCase, Environment::Underwater);
     let converted = CalibrationResolver::default()
         .resolve_metadata(&input, &selected, OffsetSource::Current)
         .unwrap();
@@ -293,9 +293,9 @@ fn asymmetric_lenses_share_the_native_target_fit_but_keep_individual_source_scal
             .collect::<Vec<_>>();
         fields[28] = "1.8".into();
         input.offsets[0].value = fields.join("_");
-        let selected = OpticalSelection::new(housing, environment);
+        let selected = OpticalConfig::new(housing, environment);
         let bare = resolver
-            .resolve_metadata(&input, &OpticalSelection::default(), OffsetSource::Current)
+            .resolve_metadata(&input, &OpticalConfig::default(), OffsetSource::Current)
             .unwrap();
         let converted = resolver
             .resolve_metadata(&input, &selected, OffsetSource::Current)
@@ -342,14 +342,10 @@ fn encoded_housings_and_bounded_repeated_conversions_resolve_without_guessing() 
             .into_iter()
             .zip([Environment::Underwater, Environment::Air])
         {
-            let selected = OpticalSelection::new(Housing::InvisibleDiveCase, environment);
+            let selected = OpticalConfig::new(Housing::InvisibleDiveCase, environment);
             let encoded = metadata(camera, target, 6);
             let resolved = resolver
-                .resolve_metadata(
-                    &encoded,
-                    &OpticalSelection::default(),
-                    OffsetSource::Current,
-                )
+                .resolve_metadata(&encoded, &OpticalConfig::default(), OffsetSource::Current)
                 .unwrap();
             assert_eq!(resolved.raw_offset, encoded.offsets[0].value);
             assert_eq!(resolved.lenses[0].lens_type, target);
@@ -376,11 +372,7 @@ fn encoded_housings_and_bounded_repeated_conversions_resolve_without_guessing() 
         let encoded = metadata("Insta360 X4", target, 3);
         assert_eq!(
             resolver
-                .resolve_metadata(
-                    &encoded,
-                    &OpticalSelection::default(),
-                    OffsetSource::Current
-                )
+                .resolve_metadata(&encoded, &OpticalConfig::default(), OffsetSource::Current)
                 .unwrap()
                 .raw_offset,
             encoded.offsets[0].value
@@ -427,7 +419,7 @@ fn x4_air_preserves_supplier_and_shares_first_lens_target_fit() {
             .collect::<Vec<_>>();
         fields[28] = "1.8".into();
         input.offsets[0].value = fields.join("_");
-        let selected = OpticalSelection::new(Housing::InvisibleDiveCase, environment);
+        let selected = OpticalConfig::new(Housing::InvisibleDiveCase, environment);
         let converted = resolver
             .resolve_metadata(&input, &selected, OffsetSource::Current)
             .unwrap();
@@ -452,11 +444,7 @@ fn x4_air_preserves_supplier_and_shares_first_lens_target_fit() {
         for _ in 0..16 {
             assert_eq!(
                 resolver
-                    .resolve_metadata(
-                        &encoded,
-                        &OpticalSelection::default(),
-                        OffsetSource::Current
-                    )
+                    .resolve_metadata(&encoded, &OpticalConfig::default(), OffsetSource::Current)
                     .unwrap()
                     .lenses,
                 converted.lenses
@@ -583,7 +571,7 @@ fn studio_guard_models_keep_measured_residuals_and_use_the_correct_source_scale(
             .collect::<Vec<_>>();
         fields[28] = "1.8".into();
         input.offsets[0].value = fields.join("_");
-        let selected = OpticalSelection::with_lens_accessory(accessory);
+        let selected = OpticalConfig::with_lens_accessory(accessory);
         let resolved = resolver
             .resolve_metadata(&input, &selected, OffsetSource::Current)
             .unwrap();
@@ -628,7 +616,7 @@ fn studio_guard_models_keep_measured_residuals_and_use_the_correct_source_scale(
 fn nd_strength_requires_evidence_and_cannot_cross_suppliers() {
     use insta360_rs::container::LensAccessoryType;
     let resolver = CalibrationResolver::default();
-    let auto = OpticalSelection::default();
+    let auto = OpticalConfig::default();
     for (camera, id, target) in [
         ("X5", 113, 115),
         ("X5", 115, 115),
@@ -696,7 +684,7 @@ fn shared_guard_selector_preserves_the_recorded_class() {
         ] {
             let mut input = metadata(camera, source, 6);
             input.offset_state = Some(state);
-            let selected = OpticalSelection::default();
+            let selected = OpticalConfig::default();
             let converted = resolver
                 .resolve_metadata(&input, &selected, OffsetSource::Current)
                 .unwrap();

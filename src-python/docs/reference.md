@@ -76,26 +76,36 @@ and failure clean up job-owned files where ownership can still be verified.
 
 ## Configuration and enums
 
-`StitchConfig(*, housing=None, environment=None, lens_accessory=None, mounting_accessory=None, underwater_color=None, stabilization=None, rolling_shutter=None, backend=None, seam_mode=None, seam_blend=None, color_conversion=None, color_plus=False, deflicker=False, width=None, height=None)`
+`StitchConfig(*, optics=None, underwater_color=None, stabilization=None, rolling_shutter=None, backend=None, seam_mode=None, seam_blend=None, color_conversion=None, color_plus=False, deflicker=False, width=None, height=None)`
 accepts only keyword arguments. The two enhancement flags require booleans. The
 other arguments accept `None` to select their defaults.
 
-| Property             | Default                                   |
-| -------------------- | ----------------------------------------- |
-| `housing`            | `Housing.AUTO`                            |
-| `environment`        | `Environment.AUTO`                        |
-| `lens_accessory`     | `LensAccessory.AUTO`                      |
-| `mounting_accessory` | `MountingAccessory.AUTO`                  |
-| `underwater_color`   | `UnderwaterColorOptions()` (Off)          |
-| `stabilization`      | `Stabilization.DIRECTION_LOCK`            |
-| `rolling_shutter`    | `RollingShutterCorrection.AUTO`           |
-| `backend`            | `ProcessingBackend.AUTO`                  |
-| `seam_mode`          | `SeamMode.FIXED`                          |
-| `seam_blend`         | `SeamBlend.AUTO`                          |
-| `color_conversion`   | `ColorConversion.AUTO`                    |
-| `color_plus`         | `False`                                   |
-| `deflicker`          | `False`                                   |
-| `width`, `height`    | `None`, `None` (native projection choice) |
+| Property           | Default                                      |
+| ------------------ | -------------------------------------------- |
+| `optics`           | `OpticalConfig()` (all components automatic) |
+| `underwater_color` | `UnderwaterColorOptions()` (Off)             |
+| `stabilization`    | `Stabilization.DIRECTION_LOCK`               |
+| `rolling_shutter`  | `RollingShutterCorrection.AUTO`              |
+| `backend`          | `ProcessingBackend.AUTO`                     |
+| `seam_mode`        | `SeamMode.FIXED`                             |
+| `seam_blend`       | `SeamBlend.AUTO`                             |
+| `color_conversion` | `ColorConversion.AUTO`                       |
+| `color_plus`       | `False`                                      |
+| `deflicker`        | `False`                                      |
+| `width`, `height`  | `None`, `None` (native projection choice)    |
+
+`OpticalConfig(*, housing=None, environment=None, lens_accessory=None, mounting_accessory=None)`
+is an immutable value. Each keyword accepts its corresponding enum. Omitting a
+component or passing Python `None` selects `AUTO` for that component. To declare
+that an accessory is absent, use its enum member `NONE`, for example
+`OpticalConfig(lens_accessory=LensAccessory.NONE)`. Replace `config.optics` with
+a new `OpticalConfig` to change settings. Values compare by all four fields.
+
+**Migration.** Move `housing`, `environment`, `lens_accessory` and
+`mounting_accessory` from the `StitchConfig` constructor into
+`StitchConfig(optics=OpticalConfig(...))`. The old keywords raise `TypeError`.
+Read components through `config.optics.housing` and the other nested properties.
+The former `OpticalSelection` report type is now `OpticalConfig`.
 
 Dimensions must be specified together and form a nonzero 2:1 panorama.
 Construction validates dimensions; after assigning mutable properties, the
@@ -120,17 +130,25 @@ the same geometry, masks, exposure gains and stabilization. See the
 `StitchConfig.underwater_photogrammetry(*, housing=None, mounting_accessory=None, underwater_color=None, rolling_shutter=None, backend=None, seam_mode=None, seam_blend=None, color_conversion=None, color_plus=False, deflicker=False, width=None, height=None)`
 defaults to direction lock, `Environment.UNDERWATER`, automatic housing
 detection, underwater color Off, fixed alignment and automatic blending. An
-explicit housing overrides detection. The preset still requires corresponding
-recorded calibration and supported motion data.
+explicit housing overrides detection. This preset retains its `housing` and
+`mounting_accessory` keywords and stores them in the returned configuration's
+`optics`. It requires corresponding recorded calibration and supported motion
+data.
 
 `UnderwaterColorOptions(*, mode=None, strength=None, style=None)` is an
 immutable value validated at construction and in the export snapshot. Replace
-`config.underwater_color` with a new options object to change settings;
-assigning to a nested options property raises `AttributeError`. Mode defaults to
-`OFF`. AI defaults to strength 1 and style 0. Strength must be finite and
-between 0 and 1. Style must be an integer from 0 to 3. Supplying controls with
-Off is an error. AI requires a build with the optional engine; packaged wheels
-enable it. Restoration runs after stitching and does not change geometry.
+`config.underwater_color` with a new options object to change settings.
+Assigning to a nested options property raises `AttributeError`. Mode defaults to
+`OFF`. Supplying a strength or style with `OFF` raises `InvalidMediaError`.
+
+In `AI` mode, strength defaults to 1 and must be finite and between 0 and 1.
+Pass a member of `UnderwaterColorStyle` for `style`. Omitting it or passing
+`None` leaves `options.style` as `None` and applies `UnderwaterColorStyle.A`
+during processing. Migrate former indices 0, 1, 2 and 3 to
+`UnderwaterColorStyle.A`, `.B`, `.C` and `.D` respectively. Raw numbers,
+booleans, strings and other enum types raise `TypeError`. Packaged wheels
+include the optional AI engine. Restoration runs after stitching and preserves
+geometry.
 
 The old `OpticalSetup`, `optical_setup` and corresponding CLI flag are removed.
 See the [migration and provenance guide](../../docs/housings.md).
@@ -153,6 +171,7 @@ cannot be combined with `Stabilization.OFF`.
 | `LensAccessory`            | `AUTO`, `NONE`, `CLIP_ON_LENS_GUARD`, `ADHESIVE_SPHERE_LENS_GUARD`, `PROTECTOR_A`, `PROTECTOR_S`, `PROTECTOR_AS`, `ND16`, `ND32`, `ND64`, `ND128` |
 | `MountingAccessory`        | `AUTO`, `NONE`, `DIVE_BUDDY`                                                                                                                      |
 | `UnderwaterColorMode`      | `OFF`, `AI`                                                                                                                                       |
+| `UnderwaterColorStyle`     | `A`, `B`, `C`, `D`                                                                                                                                |
 | `Stabilization`            | `OFF`, `FLOW_STATE`, `DIRECTION_LOCK`, `STUDIO_FLOW_STATE`, `STUDIO_DIRECTION_LOCK`                                                               |
 | `RollingShutterCorrection` | `AUTO`, `OFF`, `REQUIRED`                                                                                                                         |
 | `ProcessingBackend`        | `AUTO`, `CPU`, `GPU`                                                                                                                              |
@@ -175,8 +194,9 @@ supported I-Log table only when metadata identifies I-Log; `PRESERVE` disables
 that transform. Stitched outputs require SDR. Either lens can declare HLG or
 Dolby, including a Dolby declaration next to conflicting color values. Use
 `extract` to preserve the original encoded streams. For ambiguous recorded
-optics, set housing, environment and lens accessory explicitly. The default
-mount remains automatic and resolves to `NONE` when undetected.
+optics, set the housing, environment and lens accessory explicitly in
+`OpticalConfig`. The default mount remains automatic and resolves to `NONE` when
+undetected.
 
 ## Metadata and stream objects
 
@@ -287,13 +307,15 @@ profile, six-axis limits, and low-level pose-table interface.
 
 ## Optical reports
 
-These values have read-only properties and no public constructor:
+All optical properties below are read-only. Construct `OpticalConfig` as
+[described above](#configuration-and-enums). Probe and export return
+`OpticalInspection` and `OpticalResolution` respectively.
 
-| Object              | Properties                                                                                                                                                                                              |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `OpticalSelection`  | `housing: Housing`, `environment: Environment`, `lens_accessory: LensAccessory`, `mounting_accessory: MountingAccessory`                                                                                |
-| `OpticalInspection` | `detected: OpticalSelection \| None`, `evidence: str \| None`, `encoded_lens_id: int \| None`, `ambiguity: str \| None`                                                                                 |
-| `OpticalResolution` | `requested`, `detected`, `effective: OpticalSelection`, `evidence: str`, `source_lens_id`, `target_lens_id: int`, `sensor_crop_applied`, `cooling_shell`, `bullet_time`, `guard_material_unknown: bool` |
+| Object              | Properties                                                                                                                                                                                           |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `OpticalConfig`     | `housing: Housing`, `environment: Environment`, `lens_accessory: LensAccessory`, `mounting_accessory: MountingAccessory`                                                                             |
+| `OpticalInspection` | `detected: OpticalConfig \| None`, `evidence: str \| None`, `encoded_lens_id: int \| None`, `ambiguity: str \| None`                                                                                 |
+| `OpticalResolution` | `requested`, `detected`, `effective: OpticalConfig`, `evidence: str`, `source_lens_id`, `target_lens_id: int`, `sensor_crop_applied`, `cooling_shell`, `bullet_time`, `guard_material_unknown: bool` |
 
 Probe evidence is `recorded_state` or `encoded_lens`. Resolved optics can also
 report `image_alignment` when a calibrated comparison identifies an otherwise

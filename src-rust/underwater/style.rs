@@ -1,5 +1,5 @@
 //! Bounded readers for the original neural style vectors and database.
-use crate::{Error, Result};
+use crate::{Error, Result, UnderwaterColorStyle};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use std::collections::BTreeMap;
 
@@ -75,7 +75,7 @@ fn floats<const N: usize>(bytes: &[u8]) -> Result<[f32; N]> {
     Ok(values)
 }
 impl Style {
-    pub(super) fn parse(bytes: &[u8], index: u32) -> Result<Self> {
+    pub(super) fn parse(bytes: &[u8], preset: UnderwaterColorStyle) -> Result<Self> {
         if bytes.len() > 32_768 {
             return Err(invalid());
         }
@@ -84,12 +84,13 @@ impl Style {
             return Err(invalid());
         }
         let entries = json["result"].as_array().ok_or_else(invalid)?;
-        if entries.len() != 4 {
+        if entries.len() != UnderwaterColorStyle::ALL.len() {
             return Err(invalid());
         }
+        let id = u64::from(u32::from(preset));
         let item = entries
             .iter()
-            .find(|e| e["index"].as_u64() == Some(u64::from(index)))
+            .find(|e| e["index"].as_u64() == Some(id))
             .ok_or_else(invalid)?;
         let bytes = STANDARD
             .decode(item["data"].as_str().ok_or_else(invalid)?)
@@ -277,8 +278,8 @@ mod tests {
                 .1
         };
         let db = Database::parse(payload("underwater/style-database.bin")).unwrap();
-        for index in 0..4 {
-            let style = Style::parse(payload("underwater/styles/result.json"), index).unwrap();
+        for preset in UnderwaterColorStyle::ALL {
+            let style = Style::parse(payload("underwater/styles/result.json"), preset).unwrap();
             assert_eq!(style.reference, 6);
             assert_eq!(
                 db.select(&db.records[6].feature, &style).unwrap(),
@@ -293,7 +294,7 @@ mod tests {
     fn readers_reject_truncation_and_nonfinite_vectors() {
         for bytes in [vec![], vec![0; 64], vec![255; 64]] {
             assert!(Database::parse(&bytes).is_err());
-            assert!(Style::parse(&bytes, 0).is_err());
+            assert!(Style::parse(&bytes, UnderwaterColorStyle::A).is_err());
         }
         assert!(floats::<1>(&f32::NAN.to_le_bytes()).is_err());
     }

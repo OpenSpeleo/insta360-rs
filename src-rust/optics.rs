@@ -1,6 +1,6 @@
 //! Shared optical selection and recorded-state resolution.
 
-use crate::types::{Environment, Housing, LensAccessory, MountingAccessory, OpticalSelection};
+use crate::types::{Environment, Housing, LensAccessory, MountingAccessory, OpticalConfig};
 use serde::{Deserialize, Serialize};
 
 /// Optical accessory or environment encoded by a lens calibration.
@@ -104,50 +104,48 @@ impl OpticalProfile {
         }
     }
 
-    pub(crate) const fn selection(self) -> OpticalSelection {
+    pub(crate) const fn selection(self) -> OpticalConfig {
         use Environment::{Air, Underwater};
         match self {
-            Self::StrictAuto => OpticalSelection {
+            Self::StrictAuto => OpticalConfig {
                 housing: Housing::Auto,
                 environment: Environment::Auto,
                 lens_accessory: LensAccessory::Auto,
                 mounting_accessory: MountingAccessory::Auto,
             },
-            Self::BareAir => OpticalSelection::new(Housing::None, Air),
-            Self::BareUnderwater => OpticalSelection::new(Housing::None, Underwater),
-            Self::WaterproofCase => OpticalSelection::new(Housing::VentureCase, Underwater),
-            Self::DiveCaseAir => OpticalSelection::new(Housing::DiveCase, Air),
-            Self::DiveCaseUnderwater => OpticalSelection::new(Housing::DiveCase, Underwater),
-            Self::InvisibleDiveCaseAir => OpticalSelection::new(Housing::InvisibleDiveCase, Air),
+            Self::BareAir => OpticalConfig::new(Housing::None, Air),
+            Self::BareUnderwater => OpticalConfig::new(Housing::None, Underwater),
+            Self::WaterproofCase => OpticalConfig::new(Housing::VentureCase, Underwater),
+            Self::DiveCaseAir => OpticalConfig::new(Housing::DiveCase, Air),
+            Self::DiveCaseUnderwater => OpticalConfig::new(Housing::DiveCase, Underwater),
+            Self::InvisibleDiveCaseAir => OpticalConfig::new(Housing::InvisibleDiveCase, Air),
             Self::InvisibleDiveCaseUnderwater => {
-                OpticalSelection::new(Housing::InvisibleDiveCase, Underwater)
+                OpticalConfig::new(Housing::InvisibleDiveCase, Underwater)
             }
-            Self::DiveCaseProAir => OpticalSelection::new(Housing::DiveCasePro, Air),
-            Self::DiveCaseProUnderwater => OpticalSelection::new(Housing::DiveCasePro, Underwater),
-            Self::SphericalDiveCaseAir => OpticalSelection::new(Housing::SphericalDiveCase, Air),
+            Self::DiveCaseProAir => OpticalConfig::new(Housing::DiveCasePro, Air),
+            Self::DiveCaseProUnderwater => OpticalConfig::new(Housing::DiveCasePro, Underwater),
+            Self::SphericalDiveCaseAir => OpticalConfig::new(Housing::SphericalDiveCase, Air),
             Self::SphericalDiveCaseUnderwater => {
-                OpticalSelection::new(Housing::SphericalDiveCase, Underwater)
+                OpticalConfig::new(Housing::SphericalDiveCase, Underwater)
             }
             Self::ClipOnLensGuard => {
-                OpticalSelection::with_lens_accessory(LensAccessory::ClipOnLensGuard)
+                OpticalConfig::with_lens_accessory(LensAccessory::ClipOnLensGuard)
             }
             Self::AdhesiveSphereLensGuard => {
-                OpticalSelection::with_lens_accessory(LensAccessory::AdhesiveSphereLensGuard)
+                OpticalConfig::with_lens_accessory(LensAccessory::AdhesiveSphereLensGuard)
             }
-            Self::ProtectorA => OpticalSelection::with_lens_accessory(LensAccessory::ProtectorA),
-            Self::ProtectorS => OpticalSelection::with_lens_accessory(LensAccessory::ProtectorS),
-            Self::ProtectorAS => OpticalSelection::with_lens_accessory(LensAccessory::ProtectorAS),
-            Self::UnspecifiedAccessory => {
-                OpticalSelection::with_lens_accessory(LensAccessory::Auto)
-            }
-            Self::Nd16 => OpticalSelection::with_lens_accessory(LensAccessory::Nd16),
-            Self::Nd32 => OpticalSelection::with_lens_accessory(LensAccessory::Nd32),
-            Self::Nd64 => OpticalSelection::with_lens_accessory(LensAccessory::Nd64),
-            Self::Nd128 => OpticalSelection::with_lens_accessory(LensAccessory::Nd128),
+            Self::ProtectorA => OpticalConfig::with_lens_accessory(LensAccessory::ProtectorA),
+            Self::ProtectorS => OpticalConfig::with_lens_accessory(LensAccessory::ProtectorS),
+            Self::ProtectorAS => OpticalConfig::with_lens_accessory(LensAccessory::ProtectorAS),
+            Self::UnspecifiedAccessory => OpticalConfig::with_lens_accessory(LensAccessory::Auto),
+            Self::Nd16 => OpticalConfig::with_lens_accessory(LensAccessory::Nd16),
+            Self::Nd32 => OpticalConfig::with_lens_accessory(LensAccessory::Nd32),
+            Self::Nd64 => OpticalConfig::with_lens_accessory(LensAccessory::Nd64),
+            Self::Nd128 => OpticalConfig::with_lens_accessory(LensAccessory::Nd128),
         }
     }
 
-    pub(crate) fn from_selection(selection: OpticalSelection) -> crate::Result<Self> {
+    pub(crate) fn from_selection(selection: OpticalConfig) -> crate::Result<Self> {
         const PROFILES: &[OpticalProfile] = &[
             OpticalProfile::BareAir,
             OpticalProfile::BareUnderwater,
@@ -170,7 +168,7 @@ impl OpticalProfile {
             OpticalProfile::Nd64,
             OpticalProfile::Nd128,
         ];
-        if selection == OpticalSelection::default() {
+        if selection == OpticalConfig::default() {
             return Ok(Self::StrictAuto);
         }
         PROFILES.iter().copied().find(|profile| {
@@ -263,9 +261,9 @@ pub enum OpticalEvidence {
 /// Optical choices retained for inspection and reproducible rendering.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpticalResolution {
-    pub requested: OpticalSelection,
-    pub detected: OpticalSelection,
-    pub effective: OpticalSelection,
+    pub requested: OpticalConfig,
+    pub detected: OpticalConfig,
+    pub effective: OpticalConfig,
     pub evidence: OpticalEvidence,
     /// Whether the metadata sensor window changed the source coordinate mapping.
     pub sensor_crop_applied: bool,
@@ -286,7 +284,7 @@ pub struct OpticalResolution {
 /// Detection results available during bounded probing, even when rendering is unsupported.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OpticalInspection {
-    pub detected: Option<OpticalSelection>,
+    pub detected: Option<OpticalConfig>,
     pub evidence: Option<OpticalEvidence>,
     pub encoded_lens_id: Option<u32>,
     /// Reason automatic selection could not be established.
@@ -294,10 +292,10 @@ pub struct OpticalInspection {
 }
 
 pub(crate) fn merge_selection(
-    requested: OpticalSelection,
-    detected: OpticalSelection,
-) -> crate::Result<OpticalSelection> {
-    let effective = OpticalSelection {
+    requested: OpticalConfig,
+    detected: OpticalConfig,
+) -> crate::Result<OpticalConfig> {
+    let effective = OpticalConfig {
         housing: if requested.housing == Housing::Auto {
             detected.housing
         } else {
@@ -347,17 +345,17 @@ mod tests {
 
     #[test]
     fn auto_mount_preserves_detected_mount_and_explicit_none_overrides_it() {
-        let detected = OpticalSelection {
+        let detected = OpticalConfig {
             mounting_accessory: MountingAccessory::DiveBuddy,
-            ..OpticalSelection::new(Housing::DiveCase, Environment::Underwater)
+            ..OpticalConfig::new(Housing::DiveCase, Environment::Underwater)
         };
         assert_eq!(
-            merge_selection(OpticalSelection::default(), detected).unwrap(),
+            merge_selection(OpticalConfig::default(), detected).unwrap(),
             detected
         );
-        let explicit_none = OpticalSelection {
+        let explicit_none = OpticalConfig {
             mounting_accessory: MountingAccessory::None,
-            ..OpticalSelection::default()
+            ..OpticalConfig::default()
         };
         assert_eq!(
             merge_selection(explicit_none, detected)
@@ -366,8 +364,8 @@ mod tests {
             MountingAccessory::None
         );
         assert!(merge_selection(
-            OpticalSelection::default(),
-            OpticalSelection {
+            OpticalConfig::default(),
+            OpticalConfig {
                 mounting_accessory: MountingAccessory::Auto,
                 ..detected
             }

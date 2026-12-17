@@ -397,13 +397,7 @@ impl From<CoreExportPhase> for PyExportPhase {
 #[derive(Clone, Debug)]
 struct PyStitchConfig {
     #[pyo3(get, set)]
-    housing: PyHousing,
-    #[pyo3(get, set)]
-    environment: PyEnvironment,
-    #[pyo3(get, set)]
-    lens_accessory: PyLensAccessory,
-    #[pyo3(get, set)]
-    mounting_accessory: PyMountingAccessory,
+    optics: PyOpticalConfig,
     #[pyo3(get, set)]
     underwater_color: PyUnderwaterColorOptions,
     #[pyo3(get, set)]
@@ -431,13 +425,10 @@ struct PyStitchConfig {
 #[pymethods]
 impl PyStitchConfig {
     #[new]
-    #[pyo3(signature = (*, housing=None, environment=None, lens_accessory=None, mounting_accessory=None, underwater_color=None, stabilization=None, rolling_shutter=None, backend=None, seam_mode=None, seam_blend=None, color_conversion=None, color_plus=false, deflicker=false, width=None, height=None))]
+    #[pyo3(signature = (*, optics=None, underwater_color=None, stabilization=None, rolling_shutter=None, backend=None, seam_mode=None, seam_blend=None, color_conversion=None, color_plus=false, deflicker=false, width=None, height=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
-        housing: Option<PyHousing>,
-        environment: Option<PyEnvironment>,
-        lens_accessory: Option<PyLensAccessory>,
-        mounting_accessory: Option<PyMountingAccessory>,
+        optics: Option<PyOpticalConfig>,
         underwater_color: Option<PyUnderwaterColorOptions>,
         stabilization: Option<PyStabilization>,
         rolling_shutter: Option<PyRollingShutterCorrection>,
@@ -451,10 +442,7 @@ impl PyStitchConfig {
         height: Option<u32>,
     ) -> PyResult<Self> {
         let config = Self {
-            housing: housing.unwrap_or(PyHousing::Auto),
-            environment: environment.unwrap_or(PyEnvironment::Auto),
-            lens_accessory: lens_accessory.unwrap_or(PyLensAccessory::Auto),
-            mounting_accessory: mounting_accessory.unwrap_or(PyMountingAccessory::Auto),
+            optics: optics.unwrap_or_default(),
             underwater_color: underwater_color.unwrap_or_default(),
             stabilization: stabilization.unwrap_or(PyStabilization::DirectionLock),
             rolling_shutter: rolling_shutter.unwrap_or(PyRollingShutterCorrection::Auto),
@@ -488,32 +476,34 @@ impl PyStitchConfig {
         width: Option<u32>,
         height: Option<u32>,
     ) -> PyResult<Self> {
-        let config = Self {
-            housing: housing.unwrap_or(PyHousing::Auto),
-            environment: PyEnvironment::Underwater,
-            lens_accessory: PyLensAccessory::Auto,
-            mounting_accessory: mounting_accessory.unwrap_or(PyMountingAccessory::Auto),
-            underwater_color: underwater_color.unwrap_or_default(),
-            stabilization: PyStabilization::DirectionLock,
-            rolling_shutter: rolling_shutter.unwrap_or(PyRollingShutterCorrection::Auto),
-            backend: backend.unwrap_or(PyProcessingBackend::Auto),
-            seam_mode: seam_mode.unwrap_or(PySeamMode::Fixed),
-            seam_blend: seam_blend.unwrap_or(PySeamBlend::Auto),
-            color_conversion: color_conversion.unwrap_or(PyColorConversion::Auto),
+        let preset = CoreStitchConfig::underwater_photogrammetry(
+            housing.map(Into::into).unwrap_or_default(),
+        )
+        .map_err(to_py_error)?;
+        let mut optics = preset.optics;
+        if let Some(mount) = mounting_accessory {
+            optics.mounting_accessory = mount.into();
+        }
+        Self::new(
+            Some(optics.into()),
+            underwater_color,
+            Some(PyStabilization::DirectionLock),
+            rolling_shutter,
+            backend,
+            seam_mode,
+            seam_blend,
+            color_conversion,
             color_plus,
             deflicker,
             width,
             height,
-        };
-        let core = config.to_core().map_err(to_py_error)?;
-        CoreStitchConfig::underwater_photogrammetry(core.housing).map_err(to_py_error)?;
-        Ok(config)
+        )
     }
 
     fn __repr__(&self) -> String {
         format!(
-            "StitchConfig(housing={:?}, environment={:?}, lens_accessory={:?}, mounting_accessory={:?}, underwater_color={:?}, stabilization={:?}, rolling_shutter={:?}, backend={:?}, seam_mode={:?}, seam_blend={:?}, color_conversion={:?}, color_plus={:?}, deflicker={:?}, width={:?}, height={:?})",
-            self.housing, self.environment, self.lens_accessory, self.mounting_accessory, self.underwater_color, self.stabilization, self.rolling_shutter, self.backend, self.seam_mode, self.seam_blend, self.color_conversion, self.color_plus, self.deflicker, self.width, self.height
+            "StitchConfig(optics={}, underwater_color={:?}, stabilization={:?}, rolling_shutter={:?}, backend={:?}, seam_mode={:?}, seam_blend={:?}, color_conversion={:?}, color_plus={:?}, deflicker={:?}, width={:?}, height={:?})",
+            self.optics.__repr__(), self.underwater_color, self.stabilization, self.rolling_shutter, self.backend, self.seam_mode, self.seam_blend, self.color_conversion, self.color_plus, self.deflicker, self.width, self.height
         )
     }
 }
@@ -533,10 +523,7 @@ impl PyStitchConfig {
         };
 
         Ok(CoreStitchConfig {
-            housing: self.housing.into(),
-            environment: self.environment.into(),
-            lens_accessory: self.lens_accessory.into(),
-            mounting_accessory: self.mounting_accessory.into(),
+            optics: self.optics.into(),
             underwater_color: self.underwater_color.to_core()?,
             stabilization: self.stabilization.into(),
             rolling_shutter: self.rolling_shutter.into(),
@@ -1641,10 +1628,7 @@ fn make_exporter(inputs: Vec<PathBuf>, config: Option<PyStitchConfig>) -> PyResu
 
 fn default_py_config() -> PyStitchConfig {
     PyStitchConfig {
-        housing: PyHousing::Auto,
-        environment: PyEnvironment::Auto,
-        lens_accessory: PyLensAccessory::Auto,
-        mounting_accessory: PyMountingAccessory::Auto,
+        optics: PyOpticalConfig::default(),
         underwater_color: PyUnderwaterColorOptions::default(),
         stabilization: PyStabilization::DirectionLock,
         rolling_shutter: PyRollingShutterCorrection::Auto,
@@ -1864,6 +1848,41 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optical_settings_survive_the_export_snapshot_and_report_conversion() {
+        use insta360_rs::{Environment, Housing, LensAccessory, MountingAccessory, OpticalConfig};
+
+        let mut config = default_py_config();
+        assert_eq!(config.to_core().unwrap().optics, OpticalConfig::default());
+        for (optics, expected) in [
+            (
+                PyOpticalConfig::new(None, None, Some(PyLensAccessory::Nd32), None),
+                OpticalConfig {
+                    lens_accessory: LensAccessory::Nd32,
+                    ..OpticalConfig::default()
+                },
+            ),
+            (
+                PyOpticalConfig::new(
+                    Some(PyHousing::DiveCasePro),
+                    Some(PyEnvironment::Underwater),
+                    Some(PyLensAccessory::None),
+                    Some(PyMountingAccessory::DiveBuddy),
+                ),
+                OpticalConfig {
+                    housing: Housing::DiveCasePro,
+                    environment: Environment::Underwater,
+                    lens_accessory: LensAccessory::None,
+                    mounting_accessory: MountingAccessory::DiveBuddy,
+                },
+            ),
+        ] {
+            config.optics = optics;
+            assert_eq!(config.to_core().unwrap().optics, expected);
+            assert_eq!(PyOpticalConfig::from(expected), optics);
+        }
+    }
 
     #[test]
     fn studio_modes_remain_distinct_in_the_export_snapshot() {

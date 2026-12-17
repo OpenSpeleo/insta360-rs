@@ -57,6 +57,14 @@ class InstalledApiTests(unittest.TestCase):
                 if hasattr(_native, name):
                     self.assertIs(getattr(sdk, name), getattr(_native, name))
 
+    def assert_signature_matches_stub(self, function, stub):
+        params = inspect.signature(function).parameters
+        expected = [arg.arg for arg in stub.args.args if arg.arg != "self"]
+        expected.extend(arg.arg for arg in stub.args.kwonlyargs)
+        self.assertEqual(list(params), expected)
+        for arg in stub.args.kwonlyargs:
+            self.assertEqual(params[arg.arg].kind, inspect.Parameter.KEYWORD_ONLY)
+
     def test_installed_typing_contract_covers_exports_members_and_signatures(self):
         package = Path(sdk.__file__).parent
         self.assertTrue((package / "py.typed").is_file())
@@ -80,14 +88,13 @@ class InstalledApiTests(unittest.TestCase):
                     if name:
                         with self.subTest(type=node.name, member=name):
                             self.assertTrue(hasattr(runtime, name))
+                    if isinstance(member, ast.FunctionDef) and member.args.kwonlyargs:
+                        factory = (
+                            runtime if name == "__init__" else getattr(runtime, name)
+                        )
+                        self.assert_signature_matches_stub(factory, member)
             if isinstance(node, ast.FunctionDef) and node.name != "capabilities":
-                runtime = inspect.signature(getattr(sdk, node.name))
-                expected = [arg.arg for arg in node.args.args + node.args.kwonlyargs]
-                self.assertEqual(list(runtime.parameters), expected)
-                for arg in node.args.kwonlyargs:
-                    self.assertEqual(
-                        runtime.parameters[arg.arg].kind, inspect.Parameter.KEYWORD_ONLY
-                    )
+                self.assert_signature_matches_stub(getattr(sdk, node.name), node)
         self.assertEqual(names, set(sdk.__all__))
 
     def test_exception_hierarchy_and_messages(self):

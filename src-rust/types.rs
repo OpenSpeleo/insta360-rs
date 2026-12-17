@@ -87,21 +87,23 @@ pub enum MountingAccessory {
     DiveBuddy,
 }
 
-/// Independent optical requests. Each `Auto` component is resolved from metadata.
+/// Physical optics requested for a recording. Each omitted component defaults
+/// to automatic resolution, independently of explicit choices for the others.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct OpticalSelection {
-    #[serde(default)]
+#[serde(default, deny_unknown_fields)]
+#[cfg_attr(feature = "cli", derive(clap::Args))]
+pub struct OpticalConfig {
+    #[cfg_attr(feature = "cli", arg(long, value_enum, default_value_t))]
     pub housing: Housing,
-    #[serde(default)]
+    #[cfg_attr(feature = "cli", arg(long, value_enum, default_value_t))]
     pub environment: Environment,
-    #[serde(default)]
+    #[cfg_attr(feature = "cli", arg(long, value_enum, default_value_t))]
     pub lens_accessory: LensAccessory,
-    #[serde(default)]
+    #[cfg_attr(feature = "cli", arg(long, value_enum, default_value_t))]
     pub mounting_accessory: MountingAccessory,
 }
 
-impl OpticalSelection {
+impl OpticalConfig {
     /// Selects a housing and medium without a lens or mounting accessory.
     pub const fn new(housing: Housing, environment: Environment) -> Self {
         Self {
@@ -133,6 +135,50 @@ pub enum UnderwaterColorMode {
     Ai,
 }
 
+/// Trained underwater color preset. The discriminants are the stable style
+/// identifiers in saved projects and the model manifest. Serde retains the
+/// original 32-bit encoding for existing configurations.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+#[serde(try_from = "u32", into = "u32")]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
+#[cfg_attr(feature = "cli", value(rename_all = "verbatim"))]
+pub enum UnderwaterColorStyle {
+    #[default]
+    A = 0,
+    B = 1,
+    C = 2,
+    D = 3,
+}
+
+impl UnderwaterColorStyle {
+    /// All supported styles in presentation order.
+    pub const ALL: [Self; 4] = [Self::A, Self::B, Self::C, Self::D];
+}
+
+impl From<UnderwaterColorStyle> for u32 {
+    fn from(style: UnderwaterColorStyle) -> Self {
+        style as Self
+    }
+}
+
+impl TryFrom<u32> for UnderwaterColorStyle {
+    type Error = &'static str;
+
+    fn try_from(id: u32) -> Result<Self, Self::Error> {
+        Self::ALL
+            .into_iter()
+            .find(|&style| u32::from(style) == id)
+            .ok_or("unknown underwater color style")
+    }
+}
+
+impl std::fmt::Display for UnderwaterColorStyle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{self:?}")
+    }
+}
+
 /// Controls underwater restoration. Omitted values use the selected mode's defaults.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -140,7 +186,8 @@ pub struct UnderwaterColorOptions {
     #[serde(default)]
     pub mode: UnderwaterColorMode,
     pub strength: Option<f32>,
-    pub style: Option<u32>,
+    /// AI preset, defaulting to [`UnderwaterColorStyle::A`] when omitted.
+    pub style: Option<UnderwaterColorStyle>,
 }
 
 /// Version of the native projection encoded by an Insta360 lens offset.
@@ -525,14 +572,9 @@ pub enum ColorConversion {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StitchConfig {
+    /// Physical setup, resolved separately for each recording chapter.
     #[serde(default)]
-    pub housing: Housing,
-    #[serde(default)]
-    pub environment: Environment,
-    #[serde(default)]
-    pub lens_accessory: LensAccessory,
-    #[serde(default)]
-    pub mounting_accessory: MountingAccessory,
+    pub optics: OpticalConfig,
     #[serde(default)]
     pub underwater_color: UnderwaterColorOptions,
     pub calibration_policy: CalibrationPolicy,
@@ -559,10 +601,7 @@ pub struct StitchConfig {
 impl Default for StitchConfig {
     fn default() -> Self {
         Self {
-            housing: Housing::Auto,
-            environment: Environment::Auto,
-            lens_accessory: LensAccessory::Auto,
-            mounting_accessory: MountingAccessory::Auto,
+            optics: OpticalConfig::default(),
             underwater_color: UnderwaterColorOptions::default(),
             calibration_policy: CalibrationPolicy::PreferNewest,
             stabilization: Stabilization::DirectionLock,
@@ -579,21 +618,14 @@ impl Default for StitchConfig {
 }
 
 impl StitchConfig {
-    /// Returns the shared optical request used by every renderer.
-    pub const fn optical_selection(&self) -> OpticalSelection {
-        OpticalSelection {
-            housing: self.housing,
-            environment: self.environment,
-            lens_accessory: self.lens_accessory,
-            mounting_accessory: self.mounting_accessory,
-        }
-    }
-
     /// Uses underwater geometry while keeping restoration opt-in and housing detection available.
     pub fn underwater_photogrammetry(housing: Housing) -> crate::Result<Self> {
         Ok(Self {
-            housing,
-            environment: Environment::Underwater,
+            optics: OpticalConfig {
+                housing,
+                environment: Environment::Underwater,
+                ..OpticalConfig::default()
+            },
             ..Self::default()
         })
     }

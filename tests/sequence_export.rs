@@ -1,7 +1,5 @@
 #![cfg(feature = "media")]
 
-use insta360_rs::{Environment, Housing};
-
 #[allow(dead_code)]
 mod common;
 
@@ -15,8 +13,9 @@ use ffmpeg::util::mathematics::rescale::Rescale;
 use ffmpeg_next as ffmpeg;
 use insta360_rs::media::{ExportEvent, Exporter};
 use insta360_rs::{
-    AudioPolicy, EquirectangularProjection, InputSet, MediaAcceleration, ProcessingBackend,
-    RecordingSequence, RollingShutterCorrection, Stabilization, StitchConfig, VideoExportOptions,
+    AudioPolicy, Environment, EquirectangularProjection, Housing, InputSet, MediaAcceleration,
+    OpticalConfig, ProcessingBackend, RecordingSequence, RollingShutterCorrection, Stabilization,
+    StitchConfig, VideoExportOptions,
 };
 
 fn varint(out: &mut Vec<u8>, mut value: u64) {
@@ -196,8 +195,11 @@ fn exporter(sequence: RecordingSequence) -> Exporter {
 
 fn cpu_config() -> StitchConfig {
     StitchConfig {
-        housing: Housing::InvisibleDiveCase,
-        environment: Environment::Underwater,
+        optics: OpticalConfig {
+            housing: Housing::InvisibleDiveCase,
+            environment: Environment::Underwater,
+            ..OpticalConfig::default()
+        },
         stabilization: Stabilization::Off,
         rolling_shutter: RollingShutterCorrection::Off,
         backend: ProcessingBackend::Cpu,
@@ -536,8 +538,11 @@ fn check_exact_replay(mode: insta360_rs::UnderwaterColorMode) {
     ])
     .unwrap();
     let settings = StitchConfig {
-        housing: Housing::InvisibleDiveCase,
-        environment: Environment::Underwater,
+        optics: OpticalConfig {
+            housing: Housing::InvisibleDiveCase,
+            environment: Environment::Underwater,
+            ..OpticalConfig::default()
+        },
         stabilization: Stabilization::DirectionLock,
         rolling_shutter: RollingShutterCorrection::Off,
         backend: ProcessingBackend::Cpu,

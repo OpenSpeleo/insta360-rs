@@ -13,7 +13,7 @@ mod recording_corpus;
 
 use insta360_rs::{
     assets::sha256, calibration::OffsetSource, telemetry::decode_camera_exposure_record,
-    CalibrationResolver, InputSet, InsvReader, OpticalSelection,
+    CalibrationResolver, InputSet, InsvReader, OpticalConfig,
 };
 use recording_corpus::{for_each_recording, Recording};
 use serde::Deserialize;
@@ -345,11 +345,7 @@ fn lfs_recording_inventory() {
         assert_fields(&detected, &expectations.effective_optics);
         assert_eq!(info.optics.encoded_lens_id, Some(recording.source_lens));
         let calibration = CalibrationResolver::default()
-            .resolve_metadata(
-                metadata,
-                &OpticalSelection::default(),
-                OffsetSource::Current,
-            )
+            .resolve_metadata(metadata, &OpticalConfig::default(), OffsetSource::Current)
             .unwrap();
         assert_eq!(
             calibration.offset_version,

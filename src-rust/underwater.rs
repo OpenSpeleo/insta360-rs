@@ -34,7 +34,7 @@ mod model;
 mod style;
 
 use crate::assets::AssetProvider;
-use crate::{Error, Result, UnderwaterColorMode, UnderwaterColorOptions};
+use crate::{Error, Result, UnderwaterColorMode, UnderwaterColorOptions, UnderwaterColorStyle};
 
 /// Returns the actual linked independent MNN library's version, not a build marker.
 /// Builds without `underwater-ai` return [`Error::MissingCapability`].
@@ -304,11 +304,6 @@ impl UnderwaterColorOptions {
                 "underwater color strength must be finite and between 0 and 1".into(),
             ));
         }
-        if self.style.is_some_and(|style| style > 3) {
-            return Err(Error::InvalidMedia(
-                "underwater AI style must be between 0 and 3".into(),
-            ));
-        }
         Ok(())
     }
 
@@ -320,9 +315,9 @@ impl UnderwaterColorOptions {
         })
     }
 
-    /// Returns the AI style index, defaulting to style zero.
-    pub fn effective_style(&self) -> u32 {
-        self.style.unwrap_or(0)
+    /// Returns the requested AI preset or [`UnderwaterColorStyle::A`].
+    pub fn effective_style(&self) -> UnderwaterColorStyle {
+        self.style.unwrap_or_default()
     }
 }
 
@@ -555,19 +550,15 @@ mod tests {
             ..off
         };
         assert_eq!(ai.effective_strength(), 1.0);
-        assert_eq!(ai.effective_style(), 0);
+        assert_eq!(ai.effective_style(), UnderwaterColorStyle::A);
         for options in [
             UnderwaterColorOptions {
                 strength: Some(0.0),
                 ..off
             },
             UnderwaterColorOptions {
-                style: Some(0),
+                style: Some(UnderwaterColorStyle::A),
                 ..off
-            },
-            UnderwaterColorOptions {
-                style: Some(4),
-                ..ai
             },
         ] {
             assert!(options.validate().is_err());
@@ -587,7 +578,7 @@ mod tests {
             .is_err());
         }
         for strength in [0.0, 0.5, 1.0] {
-            for style in 0..=3 {
+            for style in UnderwaterColorStyle::ALL {
                 UnderwaterColorOptions {
                     strength: Some(strength),
                     style: Some(style),

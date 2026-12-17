@@ -274,14 +274,14 @@ use std::time::Duration;
 
 use insta360_rs::{
     AudioPolicy, ColorConversion, EquirectangularProjection, Exporter,
-    InputSet, MediaAcceleration, Housing, ProcessingBackend,
+    InputSet, MediaAcceleration, OpticalConfig, ProcessingBackend,
     Stabilization, StitchConfig, VideoExportOptions,
 };
 
 fn main() -> insta360_rs::Result<()> {
     let inputs = InputSet::discover("recording.insv")?;
     let config = StitchConfig {
-        housing: Housing::Auto,
+        optics: OpticalConfig::default(),
         stabilization: Stabilization::Off,
         backend: ProcessingBackend::Auto,
         color_conversion: ColorConversion::Auto,
@@ -302,6 +302,7 @@ fn main() -> insta360_rs::Result<()> {
                 }),
                 start: Some(Duration::from_secs(120)),
                 duration: Some(Duration::from_secs(60)),
+                ..VideoExportOptions::default()
             },
         )
         .wait()?;
@@ -456,7 +457,7 @@ Shared stitch options:
 | `--lens-accessory`                            | `auto`, `none`, lens guards, protectors and ND filters                                                     | `auto`           | Independent lens accessory; see `--help` and the housing catalog.                                                                                    |
 | `--mounting-accessory`                        | `auto`, `none`, `dive-buddy`                                                                               | `auto`           | Independent mount selection; incompatible combinations fail.                                                                                         |
 | `--underwater-color`                          | `off`, `ai`                                                                                                | `off`            | Explicit color restoration after stitching.                                                                                                          |
-| `--underwater-strength`, `--underwater-style` | Strength 0–1 and style 0–3                                                                                 | Mode-specific    | AI defaults to full strength and style 0.                                                                                                            |
+| `--underwater-strength`, `--underwater-style` | Strength 0–1 and preset `A`, `B`, `C` or `D`                                                               | Mode-specific    | AI defaults to full strength and preset A.                                                                                                           |
 | `--stabilization`                             | `off`, `flow-state`, `direction-lock` (Studio variants unavailable)                                        | `direction-lock` | Gravity-referenced correction with validated exposure/video timing.                                                                                  |
 | `--rolling-shutter`                           | `auto`, `off`, `required`                                                                                  | `auto`           | Source-sensor motion correction; requires an enabled stabilization mode.                                                                             |
 | `--backend`                                   | `auto`, `cpu`, `gpu`                                                                                       | `auto`           | Stitch renderer. `auto` attempts GPU and may restart the whole job on CPU. Explicit choices are strict.                                              |
@@ -589,7 +590,10 @@ encoders visible at runtime.
 
 ## Calibration and underwater capture
 
-Factory calibration belongs to the recording. Resolution follows this order:
+Factory calibration belongs to the recording. Rust and Python use one
+[`OpticalConfig`](docs/housings.md#selection-and-overrides) in
+`StitchConfig.optics`. Each component defaults to automatic detection.
+Resolution follows this order:
 
 1. explicit caller housing, environment, lens accessory and mounting components;
 2. conclusive recorded accessory/offset state and automatic guard result;
@@ -606,7 +610,7 @@ intrinsics, distortion coefficients, principal points, or extrinsics. A valid
 recorded blend angle takes precedence, including after housing conversion.
 
 For the supplied X5 recording with Dive Case Pro underwater selected,
-`housing=Auto` reads offset state 10 and converts the type-113 V6 factory
+`optics.housing=Auto` reads offset state 10 and converts the type-113 V6 factory
 calibration to Pro type 119. Pro has different physical curves and a different
 contour from the standard Invisible Dive Case (117/118). Do not select an
 underwater profile only because a scene visually contains water: the setting

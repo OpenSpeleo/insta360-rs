@@ -4,11 +4,11 @@
 
 Keep the normal path small:
 
-- **Optical selection**: `housing`, `environment`, `lens_accessory` and
-  `mounting_accessory` default to `Auto`. Explicit components override metadata.
-  Housing values distinguish standard Invisible Dive Case from Dive Case Pro.
-  Ambiguous or conflicting selections fail explicitly. See
-  [housings](housings.md).
+- Set **optics** with an `OpticalConfig` in `StitchConfig.optics`. Its
+  `housing`, `environment`, `lens_accessory` and `mounting_accessory` default to
+  `Auto`. Explicit components override metadata. Housing values distinguish
+  standard Invisible Dive Case from Dive Case Pro. Ambiguous or conflicting
+  selections fail explicitly. See [housings](housings.md).
 - **Stabilization**: `DirectionLock` holds the initial heading with a level
   horizon; `FlowState` preserves heading while leveling; `Off` bypasses motion.
   Both enabled modes use six-axis fusion, with no absolute compass reference.
@@ -37,8 +37,10 @@ Keep the normal path small:
   LUT. Both CPU and GPU exports apply the transform. See
   [asset usage](asset-usage.md).
 - **Underwater color** defaults to `Off`. The optional `Ai` mode accepts
-  strength from 0 to 1 and style 0–3. The defaults are strength 1 and style 0.
-  Off rejects both parameters.
+  strength from 0 to 1 and an `UnderwaterColorStyle` preset. The defaults are
+  strength 1 and preset A. For example, use
+  `--underwater-color ai --underwater-style C`. The CLI accepts letters A–D in
+  either case and rejects numeric indices. Off rejects both parameters.
 - **Output size**: an even, 2:1 equirectangular width/height.
 - **ColorPlus and deflicker** are independent RGB8 media options. Both default
   to off. Enabling them requires the `ai-stitching` feature and the matching

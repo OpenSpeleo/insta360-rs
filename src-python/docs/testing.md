@@ -192,10 +192,17 @@ accuracy.
 
 ## Housing and restoration coverage
 
-Rebuild the extension after calibration or processor changes. The full suite
-checks all housing/environment/accessory enum mappings, strict option controls,
-read-only probe and export optical reports, and actual AI image exports. Each of
-four AI styles executes inference; independent selected-image exports must reset
+Rebuild the extension after calibration or processor changes. Configuration
+tests cover each optical enum, independent automatic defaults, read-only
+components, replacement of `StitchConfig.optics` and rejection of old flat
+keywords. The job snapshot test passes a probed `OpticalConfig` to a real export
+and checks that replacing it after submission leaves the recorded request
+intact.
+
+The full suite also checks strict option controls, read-only probe and export
+optical reports, and actual AI image exports. Tests reject raw style indices and
+exercise all four `UnderwaterColorStyle` presets through inference. Omitting the
+style must match an explicit `A`. Independent selected-image exports must reset
 temporal state, and zero restoration strength preserves exact output. CI
 requires the AI engine on every platform through
 `INSTA360_RS_REQUIRE_UNDERWATER_AI=1`. The full Linux and Windows suites,

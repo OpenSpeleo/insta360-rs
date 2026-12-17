@@ -20,7 +20,7 @@ pub enum Error {
     AmbiguousOpticalSetup { candidates: Vec<String> },
     #[error("conflicting optical selection {selection:?}: {reason}")]
     ConflictingOptics {
-        selection: crate::OpticalSelection,
+        selection: crate::OpticalConfig,
         reason: String,
     },
     #[error("requested capability is unavailable: {0}")]

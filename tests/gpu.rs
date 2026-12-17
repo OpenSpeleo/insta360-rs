@@ -253,7 +253,7 @@ fn excluded_chroma_texels_cannot_contaminate_housing_boundaries() {
 #[test]
 fn native_v1_v2_polynomials_share_cpu_gpu_normalization_and_reuse_frames() {
     use insta360_rs::calibration::CalibrationCandidate;
-    use insta360_rs::{CalibrationResolver, OpticalSelection};
+    use insta360_rs::{CalibrationResolver, OpticalConfig};
 
     if !gpu_available_or_skip() {
         return;
@@ -296,7 +296,7 @@ fn native_v1_v2_polynomials_share_cpu_gpu_normalization_and_reuse_frames() {
         let calibration = CalibrationResolver::default()
             .resolve(
                 &[CalibrationCandidate::new(version, None, fields.join("_"))],
-                &OpticalSelection::default(),
+                &OpticalConfig::default(),
             )
             .unwrap();
         let expected = cpu
@@ -1028,7 +1028,7 @@ fn assert_masked_panorama_parity(
 fn camera_housing_metadata_masks_match_cpu_and_reuse_gpu_frames() {
     use insta360_rs::calibration::OffsetSource;
     use insta360_rs::container::InsvMetadata;
-    use insta360_rs::{CalibrationResolver, OpticalSelection};
+    use insta360_rs::{CalibrationResolver, OpticalConfig};
 
     if !gpu_available_or_skip() {
         return;
@@ -1077,11 +1077,7 @@ fn camera_housing_metadata_masks_match_cpu_and_reuse_gpu_frames() {
             });
         }
         let calibration = CalibrationResolver::default()
-            .resolve_metadata(
-                &metadata,
-                &OpticalSelection::default(),
-                OffsetSource::Current,
-            )
+            .resolve_metadata(&metadata, &OpticalConfig::default(), OffsetSource::Current)
             .unwrap();
         assert_eq!(
             calibration.lenses.each_ref().map(|lens| lens.lens_type),

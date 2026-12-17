@@ -6,11 +6,11 @@ use std::time::Duration;
 use clap::{Parser, Subcommand, ValueEnum};
 
 use crate::{
-    probe, AudioPolicy, BackendReport, ColorConversion, EffectiveBackend, Environment,
-    EquirectangularProjection, ExportResult, FrameSelection, Housing, ImageExportOptions, InputSet,
-    LensAccessory, MediaAcceleration, MountingAccessory, ProcessingBackend,
-    RollingShutterCorrection, SeamBlend, SeamMode, Stabilization, StitchConfig,
-    UnderwaterColorMode, UnderwaterColorOptions, VideoBitDepth, VideoExportOptions,
+    probe, AudioPolicy, BackendReport, ColorConversion, EffectiveBackend,
+    EquirectangularProjection, ExportResult, FrameSelection, ImageExportOptions, InputSet,
+    MediaAcceleration, OpticalConfig, ProcessingBackend, RollingShutterCorrection, SeamBlend,
+    SeamMode, Stabilization, StitchConfig, UnderwaterColorMode, UnderwaterColorOptions,
+    UnderwaterColorStyle, VideoBitDepth, VideoExportOptions,
 };
 
 use super::{ExportEvent, ExportJob, Exporter, MediaCapabilities, VideoDestination};
@@ -95,20 +95,15 @@ enum Command {
 
 #[derive(Clone, Debug, clap::Args)]
 struct StitchArguments {
-    #[arg(long, value_enum, default_value_t = Housing::Auto)]
-    housing: Housing,
-    #[arg(long, value_enum, default_value_t = Environment::Auto)]
-    environment: Environment,
-    #[arg(long, value_enum, default_value_t = LensAccessory::Auto)]
-    lens_accessory: LensAccessory,
-    #[arg(long, value_enum, default_value_t = MountingAccessory::Auto)]
-    mounting_accessory: MountingAccessory,
+    #[command(flatten)]
+    optics: OpticalConfig,
     #[arg(long, value_enum, default_value_t = UnderwaterColorMode::Off)]
     underwater_color: UnderwaterColorMode,
     #[arg(long)]
     underwater_strength: Option<f32>,
-    #[arg(long)]
-    underwater_style: Option<u32>,
+    /// Underwater AI preset. Defaults to A when AI restoration is enabled.
+    #[arg(long, value_enum, ignore_case = true)]
+    underwater_style: Option<UnderwaterColorStyle>,
     #[arg(long, value_enum, default_value_t = Stabilization::DirectionLock)]
     stabilization: Stabilization,
     /// Correct motion during sensor readout (requires stabilization).
@@ -185,10 +180,7 @@ enum CliMediaAcceleration {
 impl StitchArguments {
     fn config(&self) -> StitchConfig {
         StitchConfig {
-            housing: self.housing,
-            environment: self.environment,
-            lens_accessory: self.lens_accessory,
-            mounting_accessory: self.mounting_accessory,
+            optics: self.optics,
             underwater_color: UnderwaterColorOptions {
                 mode: self.underwater_color,
                 strength: self.underwater_strength,
@@ -444,6 +436,7 @@ fn seconds_to_duration(seconds: f64) -> crate::Result<Duration> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Environment, Housing, LensAccessory, MountingAccessory};
 
     #[test]
     fn parses_extract_single_and_split_inputs_without_stitch_options() {
@@ -553,6 +546,7 @@ mod tests {
             RollingShutterCorrection::Off
         );
         assert!(matches!(stitch.backend, CliBackend::Cpu));
+        assert_eq!(stitch.config().optics, OpticalConfig::default());
         assert_eq!(stitch.config().color_conversion, ColorConversion::Auto);
     }
 
@@ -709,6 +703,28 @@ mod tests {
     }
 
     #[test]
+    fn named_underwater_presets_accept_either_case() {
+        use UnderwaterColorStyle::{A, B, C, D};
+        for (name, expected) in [("A", A), ("b", B), ("C", C), ("d", D)] {
+            let arguments = Arguments::try_parse_from([
+                "insta360-rs",
+                "export-frames",
+                "source.insv",
+                "output",
+                "--underwater-color",
+                "ai",
+                "--underwater-style",
+                name,
+            ])
+            .unwrap();
+            let Command::ExportFrames { stitch, .. } = arguments.command else {
+                panic!("expected export-frames");
+            };
+            assert_eq!(stitch.config().underwater_color.style, Some(expected));
+        }
+    }
+
+    #[test]
     fn optical_and_restoration_controls_reach_both_export_configs() {
         for command in ["export-frames", "export-video"] {
             let arguments = Arguments::try_parse_from([
@@ -729,7 +745,7 @@ mod tests {
                 "--underwater-strength",
                 "0.4",
                 "--underwater-style",
-                "2",
+                "C",
             ])
             .unwrap();
             let stitch = match arguments.command {
@@ -739,13 +755,16 @@ mod tests {
                 _ => unreachable!(),
             };
             let config = stitch.config();
-            assert_eq!(config.housing, Housing::DiveCasePro);
-            assert_eq!(config.environment, Environment::Underwater);
-            assert_eq!(config.lens_accessory, LensAccessory::None);
-            assert_eq!(config.mounting_accessory, MountingAccessory::DiveBuddy);
+            assert_eq!(config.optics.housing, Housing::DiveCasePro);
+            assert_eq!(config.optics.environment, Environment::Underwater);
+            assert_eq!(config.optics.lens_accessory, LensAccessory::None);
+            assert_eq!(
+                config.optics.mounting_accessory,
+                MountingAccessory::DiveBuddy
+            );
             assert_eq!(config.underwater_color.mode, UnderwaterColorMode::Ai);
             assert_eq!(config.underwater_color.strength, Some(0.4));
-            assert_eq!(config.underwater_color.style, Some(2));
+            assert_eq!(config.underwater_color.style, Some(UnderwaterColorStyle::C));
             config.underwater_color.validate().unwrap();
         }
         for (flag, value) in [
@@ -753,6 +772,8 @@ mod tests {
             ("--housing", "unknown"),
             ("--environment", "sea"),
             ("--underwater-color", "colorplus"),
+            ("--underwater-style", "2"),
+            ("--underwater-style", "E"),
         ] {
             assert!(Arguments::try_parse_from([
                 "insta360-rs",

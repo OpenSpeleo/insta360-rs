@@ -1221,7 +1221,7 @@ fn camera_aliases_keep_unrecognized_letters_and_digits_out_of_known_profiles() {
     use insta360_rs::container::decode_metadata_record;
     use insta360_rs::motion::profile::CameraMotionProfile;
     use insta360_rs::profile::inspection_camera;
-    use insta360_rs::{CalibrationResolver, CameraModel, OpticalSelection};
+    use insta360_rs::{CalibrationResolver, CameraModel, OpticalConfig};
 
     let resolver = CalibrationResolver::default();
     for (name, lens) in [
@@ -1245,7 +1245,7 @@ fn camera_aliases_keep_unrecognized_letters_and_digits_out_of_known_profiles() {
             CameraMotionProfile::from_metadata(&metadata).is_ok(),
             "{name}"
         );
-        let resolved = resolver.resolve_metadata(&metadata, &OpticalSelection::default(), Current);
+        let resolved = resolver.resolve_metadata(&metadata, &OpticalConfig::default(), Current);
         if lens == 71 {
             // X3 and X4 require different masks for this shared source.
             assert!(matches!(
@@ -1274,10 +1274,10 @@ fn camera_aliases_keep_unrecognized_letters_and_digits_out_of_known_profiles() {
 fn malformed_camera_cannot_inherit_a_unique_lens_profile() {
     use insta360_rs::calibration::OffsetSource::Current;
     use insta360_rs::container::decode_metadata_record;
-    use insta360_rs::{CalibrationResolver, CameraModel, Environment, Housing, OpticalSelection};
+    use insta360_rs::{CalibrationResolver, CameraModel, Environment, Housing, OpticalConfig};
 
     let resolver = CalibrationResolver::default();
-    let explicit = OpticalSelection::new(Housing::None, Environment::Air);
+    let explicit = OpticalConfig::new(Housing::None, Environment::Air);
     for (field, supported) in [
         (&[][..], true),
         (&[18, 0], true),
@@ -1291,7 +1291,7 @@ fn malformed_camera_cannot_inherit_a_unique_lens_profile() {
         let metadata = decode_metadata_record(&wire).unwrap();
         let report = resolver.inspect_metadata_optics(&metadata, Current);
         assert_eq!(report.encoded_lens_id, Some(113));
-        for selection in [OpticalSelection::default(), explicit] {
+        for selection in [OpticalConfig::default(), explicit] {
             let value = resolver.resolve_metadata(&metadata, &selection, Current);
             if supported {
                 let expected = if metadata.camera_name.as_deref() == Some("XYZ") {
@@ -1345,7 +1345,7 @@ fn malformed_camera_cannot_inherit_a_unique_lens_profile() {
 fn duplicate_factory_offsets_cannot_select_a_calibration_by_sort_order() {
     use insta360_rs::calibration::OffsetSource::{Current, Original};
     use insta360_rs::container::decode_metadata_record;
-    use insta360_rs::{CalibrationResolver, OpticalSelection};
+    use insta360_rs::{CalibrationResolver, OpticalConfig};
 
     let resolver = CalibrationResolver::default();
     let first = offset(113, 6);
@@ -1365,7 +1365,7 @@ fn duplicate_factory_offsets_cannot_select_a_calibration_by_sort_order() {
             bytes(&mut wire, other_tag, first.as_bytes());
             let metadata = decode_metadata_record(&wire).unwrap();
             let resolve =
-                |source| resolver.resolve_metadata(&metadata, &OpticalSelection::default(), source);
+                |source| resolver.resolve_metadata(&metadata, &OpticalConfig::default(), source);
             assert_eq!(resolve(independent).unwrap().raw_offset, first);
             if a == b {
                 assert_eq!(resolve(source).unwrap().raw_offset, first);
@@ -1373,10 +1373,10 @@ fn duplicate_factory_offsets_cannot_select_a_calibration_by_sort_order() {
                 integer(&mut wire, tag, 0);
                 let malformed = decode_metadata_record(&wire).unwrap();
                 assert!(resolver
-                    .resolve_metadata(&malformed, &OpticalSelection::default(), source)
+                    .resolve_metadata(&malformed, &OpticalConfig::default(), source)
                     .is_err());
                 assert!(resolver
-                    .resolve_metadata(&malformed, &OpticalSelection::default(), independent)
+                    .resolve_metadata(&malformed, &OpticalConfig::default(), independent)
                     .is_ok());
             } else {
                 assert!(resolve(source)
@@ -1884,10 +1884,8 @@ fn split_lens_processing_honors_evidence_on_either_input_without_changing_the_ar
                 assert!(optics.detected.is_none());
                 assert!(optics.ambiguity.unwrap().contains(reason));
                 if matches!(reason, "offset state" | "lens accessory" | "guard result") {
-                    use insta360_rs::{
-                        CalibrationResolver, Environment, Housing, OpticalSelection,
-                    };
-                    let explicit = OpticalSelection::new(Housing::None, Environment::Air);
+                    use insta360_rs::{CalibrationResolver, Environment, Housing, OpticalConfig};
+                    let explicit = OpticalConfig::new(Housing::None, Environment::Air);
                     let calibration = CalibrationResolver::default()
                         .resolve_metadata(
                             meta,

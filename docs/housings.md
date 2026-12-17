@@ -9,11 +9,10 @@ real-recording qualification are reported separately.
 
 ## Selection and overrides
 
-`StitchConfig` separates `housing`, `environment`, `lens_accessory` and
-`mounting_accessory`. Each defaults to `Auto`. The old `OpticalSetup` enum,
-`optical_setup` field and `--optical-setup` flag have been removed. Old
-serialized configuration fields produce an error instead of being silently
-ignored.
+`StitchConfig.optics` holds an `OpticalConfig` in Rust and Python. Its
+`housing`, `environment`, `lens_accessory` and `mounting_accessory` each default
+to `Auto`. A housing can be used in air or underwater, so selecting one leaves
+the medium and accessories under independent control.
 
 Housing values are `Auto`, `None`, `VentureCase`, `DiveCase`,
 `SphericalDiveCase`, `InvisibleDiveCase` and `DiveCasePro`. Environment is
@@ -42,24 +41,44 @@ sensor-crop normalization was applied. A recorded selection is evidence of a
 firmware setting, not an independent visual measurement of installed hardware.
 
 ```rust
-use insta360_rs::{Environment, Housing, StitchConfig};
+use insta360_rs::{Environment, Housing, OpticalConfig, StitchConfig};
 let config = StitchConfig {
-    housing: Housing::DiveCasePro,
-    environment: Environment::Underwater,
+    optics: OpticalConfig {
+        housing: Housing::DiveCasePro,
+        environment: Environment::Underwater,
+        ..OpticalConfig::default()
+    },
     ..StitchConfig::default()
 };
 ```
 
 ```python
-from insta360_rs import Environment, Housing, StitchConfig
-config = StitchConfig(housing=Housing.DIVE_CASE_PRO,
-                      environment=Environment.UNDERWATER)
+from insta360_rs import Environment, Housing, OpticalConfig, StitchConfig
+
+optics = OpticalConfig(housing=Housing.DIVE_CASE_PRO, environment=Environment.UNDERWATER)
+config = StitchConfig(optics=optics)
 ```
 
 CLI equivalents are `--housing dive-case-pro --environment underwater`.
 `underwater_photogrammetry(Housing::Auto)` in Rust and
 `StitchConfig.underwater_photogrammetry()` in Python preserve housing detection,
 select the underwater environment, and leave color restoration off.
+
+Use the Rust struct update syntax above to keep automatic accessory detection.
+`OpticalConfig::new(housing, environment)` explicitly selects no lens or
+mounting accessory. In Python, replace the immutable value by assigning a new
+`OpticalConfig` to `config.optics`.
+
+### Migrating existing configurations
+
+Rename `OpticalSelection` to `OpticalConfig` and replace Rust calls to
+`config.optical_selection()` with `config.optics`. Move the four former
+top-level fields into `optics`, including in serialized SDK configurations. For
+example, move `"environment": "Underwater"` into
+`"optics": {"environment": "Underwater"}` and leave the other stitching settings
+at the top level. Omitted optical fields stay automatic. Unknown fields,
+including misplaced top-level overrides and the older `optical_setup` field,
+produce an error. The four CLI flags are unchanged.
 
 ## Image-based resolution
 
@@ -256,9 +275,10 @@ interchangeable physical calibration. Missing values remain explicit.
 ## Opt-in underwater color restoration
 
 `UnderwaterColorOptions` defaults to `Off`. Selecting a housing leaves this
-setting unchanged. `Ai` accepts finite strength in [0, 1] and a style index from
-0 to 3. Defaults are strength 1 and style 0. Zero strength preserves the
-original bytes. Supplying controls with Off is an error.
+setting unchanged. `Ai` accepts finite strength in [0, 1] and a named
+`UnderwaterColorStyle` preset from A through D. Defaults are strength 1 and
+preset A. Zero strength preserves the original bytes. Supplying controls with
+Off is an error.
 
 Restoration applies after any requested I-Log conversion. AI restoration on the
 GPU applies its integer LUT before output conversion, retaining direct YUV

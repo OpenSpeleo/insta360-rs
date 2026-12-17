@@ -1,7 +1,7 @@
 //! Cross-entry-point optical configuration contracts.
 use insta360_rs::calibration::{CalibrationCandidate, OffsetSource};
 use insta360_rs::container::{EmbeddedOffset, InsvMetadata};
-use insta360_rs::{CalibrationResolver, Environment, Housing, MountingAccessory, OpticalSelection};
+use insta360_rs::{CalibrationResolver, Environment, Housing, MountingAccessory, OpticalConfig};
 
 fn embedded() -> EmbeddedOffset {
     // Two V6 bare X5 lens records; all tangential/prism terms are zero.
@@ -36,18 +36,11 @@ fn shared_housing_ids_use_the_same_mask_without_a_camera_name() {
         );
         assert_eq!(
             inspection.detected,
-            Some(OpticalSelection::new(
-                Housing::InvisibleDiveCase,
-                environment
-            ))
+            Some(OpticalConfig::new(Housing::InvisibleDiveCase, environment))
         );
         assert_eq!(inspection.ambiguity, None);
         let unnamed = resolver
-            .resolve_metadata(
-                &metadata,
-                &OpticalSelection::default(),
-                OffsetSource::Current,
-            )
+            .resolve_metadata(&metadata, &OpticalConfig::default(), OffsetSource::Current)
             .unwrap();
         assert_eq!(unnamed.camera_model, None);
         unnamed.validate_for_stitching().unwrap();
@@ -58,7 +51,7 @@ fn shared_housing_ids_use_the_same_mask_without_a_camera_name() {
             let resolved = resolver
                 .resolve_metadata(
                     &identified,
-                    &OpticalSelection::default(),
+                    &OpticalConfig::default(),
                     OffsetSource::Current,
                 )
                 .unwrap();
@@ -80,9 +73,9 @@ fn all_resolver_entry_points_preserve_optical_resolution() {
     let resolver = CalibrationResolver::default();
     let raw = embedded();
     for mounting_accessory in [MountingAccessory::None, MountingAccessory::Auto] {
-        let selection = OpticalSelection {
+        let selection = OpticalConfig {
             mounting_accessory,
-            ..OpticalSelection::new(Housing::None, Environment::Air)
+            ..OpticalConfig::new(Housing::None, Environment::Air)
         };
         // Explicit optical fields still select the bare candidate when only
         // mount detection is automatic and a different optical candidate exists.
@@ -109,9 +102,9 @@ fn all_resolver_entry_points_preserve_optical_resolution() {
 fn candidate_resolution_rejects_incompatible_mounting_accessory() {
     let resolver = CalibrationResolver::default();
     let raw = embedded();
-    let selection = OpticalSelection {
+    let selection = OpticalConfig {
         mounting_accessory: MountingAccessory::DiveBuddy,
-        ..OpticalSelection::new(Housing::None, Environment::Air)
+        ..OpticalConfig::new(Housing::None, Environment::Air)
     };
     let candidate = CalibrationCandidate::new(6, Some("bare".into()), &raw.value);
     assert!(resolver.resolve_embedded_offset(&raw, &selection).is_err());
@@ -122,9 +115,9 @@ fn candidate_resolution_rejects_incompatible_mounting_accessory() {
 fn partial_auto_uses_the_selected_candidates_encoded_lens_identity() {
     let resolver = CalibrationResolver::default();
     let raw = embedded();
-    let selection = OpticalSelection {
+    let selection = OpticalConfig {
         environment: Environment::Air,
-        ..OpticalSelection::default()
+        ..OpticalConfig::default()
     };
     let metadata = InsvMetadata {
         camera_name: Some("Insta360 X5".into()),
@@ -144,13 +137,13 @@ fn unnamed_candidates_can_use_encoded_identity_without_treating_optional_profile
     let resolver = CalibrationResolver::default();
     let raw = embedded();
     let unnamed = CalibrationCandidate::new(6, None, &raw.value);
-    let auto = OpticalSelection::default();
+    let auto = OpticalConfig::default();
     let resolved = resolver
         .resolve(std::slice::from_ref(&unnamed), &auto)
         .unwrap();
     assert_eq!(
         resolved.optical_resolution.unwrap().effective,
-        OpticalSelection::new(Housing::None, Environment::Air)
+        OpticalConfig::new(Housing::None, Environment::Air)
     );
     // An additional optional named profile is a separate user choice, not
     // evidence that the camera used it instead of the unnamed calibration.

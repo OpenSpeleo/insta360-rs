@@ -146,14 +146,17 @@ from insta360_rs import (
     VideoBitDepth,
     Environment,
     Housing,
+    OpticalConfig,
     ProcessingBackend,
     StitchConfig,
     export_video,
 )
 
 config = StitchConfig(
-    housing=Housing.DIVE_CASE_PRO,
-    environment=Environment.UNDERWATER,
+    optics=OpticalConfig(
+        housing=Housing.DIVE_CASE_PRO,
+        environment=Environment.UNDERWATER,
+    ),
     backend=ProcessingBackend.AUTO,
 )
 
@@ -206,9 +209,13 @@ Python callbacks.
 `probe()` canonicalizes the registered ONE, ONE X, ONE R/RS, X2–X6 and X4 Air
 camera aliases. `info.optics` reports detected housing/environment/accessories,
 the encoded lens ID and any ambiguity. Successful exports expose `result.optics`
-with requested, detected and effective values. Housing, environment, lens
-accessory and mount are independent enums; only established calibrations and
-conversions are accepted. See [housings](../../docs/housings.md).
+with requested, detected and effective `OpticalConfig` values. Use
+`result.optics.requested == config.optics` to compare the request with the
+configuration. To change settings for a later export, replace the whole value.
+For example, `config.optics = OpticalConfig()` restores automatic detection of
+the housing, environment, lens accessory and mount. The exporter checks that the
+recording supports the requested combination. See
+[housings](../../docs/housings.md).
 
 `StitchConfig(color_conversion=ColorConversion.AUTO)` selects the matching X5 or
 X6 I-Log-to-Rec.709 table when recording metadata identifies I-Log. Use
@@ -217,15 +224,17 @@ older I-Log file with missing metadata. The option also applies to
 `StitchConfig.underwater_photogrammetry()`. CPU and GPU exports both execute the
 transform. See [runtime asset usage](../../docs/asset-usage.md).
 
-Underwater restoration is opt-in and leaves pixel geometry unchanged.
-`UnderwaterColorOptions` is immutable; assign a new options value to the mutable
-`config.underwater_color` property when changing settings:
+Underwater restoration is opt-in and leaves pixel geometry unchanged. Choose one
+of the named presets `UnderwaterColorStyle.A`, `B`, `C` or `D`. AI uses `A` when
+you omit the style. To change settings, replace the immutable
+`UnderwaterColorOptions` value on your configuration.
 
 ```python
-from insta360_rs import UnderwaterColorMode, UnderwaterColorOptions
-# AI uses the optional independent MNN engine; packaged wheels include it.
+from insta360_rs import UnderwaterColorMode, UnderwaterColorOptions, UnderwaterColorStyle
+
+# Packaged wheels include the MNN engine used for AI restoration.
 config.underwater_color = UnderwaterColorOptions(
-    mode=UnderwaterColorMode.AI, strength=1.0, style=0
+    mode=UnderwaterColorMode.AI, strength=1.0, style=UnderwaterColorStyle.B
 )
 ```
 

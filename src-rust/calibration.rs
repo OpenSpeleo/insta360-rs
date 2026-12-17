@@ -19,7 +19,7 @@ use crate::container::{
 use crate::motion::Orientation;
 use crate::optics::{merge_selection, OpticalEvidence, OpticalProfile, OpticalResolution};
 use crate::profile::{camera_profiles, lens_profiles_for_id, optical_lens_profile, CameraProfile};
-use crate::types::{CalibrationPolicy, CameraModel, OpticalSelection, ProjectionGeneration};
+use crate::types::{CalibrationPolicy, CameraModel, OpticalConfig, ProjectionGeneration};
 use crate::{Error, Result};
 
 const SUPPORTED_VERSIONS: [u8; 4] = [6, 3, 2, 1];
@@ -470,7 +470,7 @@ impl CalibrationResolver {
     pub fn resolve_metadata(
         &self,
         metadata: &InsvMetadata,
-        optical_selection: &OpticalSelection,
+        optics: &OpticalConfig,
         source: OffsetSource,
     ) -> Result<ResolvedCalibration> {
         if metadata.ambiguous_metadata {
@@ -502,7 +502,7 @@ impl CalibrationResolver {
         validate_camera_generation(camera, calibration.offset_version)?;
         let crop_applied = normalize_sensor_crop(&mut calibration, metadata.crop_window.as_ref())?;
         let (resolved_setup, mut optical_resolution) =
-            resolve_optical_selection(Some(metadata), *optical_selection, camera, &calibration)?;
+            resolve_optical_selection(Some(metadata), *optics, camera, &calibration)?;
         apply_registered_setup(&mut calibration, camera, &resolved_setup)?;
         optical_resolution.sensor_crop_applied = crop_applied;
         optical_resolution.target_lens_id = calibration.lenses[0].lens_type;
@@ -568,7 +568,7 @@ impl CalibrationResolver {
     pub fn resolve_embedded_offset(
         &self,
         offset: &EmbeddedOffset,
-        optical_selection: &OpticalSelection,
+        optics: &OpticalConfig,
     ) -> Result<ResolvedCalibration> {
         let source = if offset.original {
             OffsetSource::Original
@@ -579,7 +579,7 @@ impl CalibrationResolver {
         let mut calibration = parse_offset(&candidate, source)?;
         let camera = infer_camera_profile(&calibration);
         let (optical_setup, mut resolution) =
-            resolve_optical_selection(None, *optical_selection, camera, &calibration)?;
+            resolve_optical_selection(None, *optics, camera, &calibration)?;
         apply_registered_setup(&mut calibration, camera, &optical_setup)?;
         resolution.target_lens_id = calibration.lenses[0].lens_type;
         calibration.optical_resolution = Some(resolution);
@@ -593,7 +593,7 @@ impl CalibrationResolver {
     pub fn resolve(
         &self,
         candidates: &[CalibrationCandidate],
-        optical_selection: &OpticalSelection,
+        optics: &OpticalConfig,
     ) -> Result<ResolvedCalibration> {
         if candidates.is_empty() {
             return Err(Error::MissingCalibration(
@@ -601,9 +601,9 @@ impl CalibrationResolver {
             ));
         }
 
-        let optical_setup = if optical_selection.housing == crate::Housing::Auto
-            || optical_selection.environment == crate::Environment::Auto
-            || optical_selection.lens_accessory == crate::LensAccessory::Auto
+        let optical_setup = if optics.housing == crate::Housing::Auto
+            || optics.environment == crate::Environment::Auto
+            || optics.lens_accessory == crate::LensAccessory::Auto
         {
             // The candidate collection must first identify one profile. Its
             // encoded lens identity then fills the caller's Auto components.
@@ -611,7 +611,7 @@ impl CalibrationResolver {
         } else {
             // Mounting does not select a lens profile. Resolve its Auto value
             // and validate it with encoded evidence in the candidate loop.
-            OpticalProfile::from_selection(*optical_selection)?
+            OpticalProfile::from_selection(*optics)?
         };
         let selected_profile = select_profile(candidates, &optical_setup)?;
         let mut matching: Vec<&CalibrationCandidate> = candidates
@@ -632,7 +632,7 @@ impl CalibrationResolver {
             match parse_offset(candidate, OffsetSource::Current).and_then(|mut calibration| {
                 let camera = infer_camera_profile(&calibration);
                 let (effective, mut resolution) =
-                    resolve_optical_selection(None, *optical_selection, camera, &calibration)?;
+                    resolve_optical_selection(None, *optics, camera, &calibration)?;
                 apply_registered_setup(&mut calibration, camera, &effective)?;
                 resolution.target_lens_id = calibration.lenses[0].lens_type;
                 calibration.optical_resolution = Some(resolution);
@@ -757,7 +757,7 @@ fn normalize_sensor_crop(
 
 fn resolve_optical_selection(
     metadata: Option<&InsvMetadata>,
-    requested: OpticalSelection,
+    requested: OpticalConfig,
     camera: Option<&CameraProfile>,
     calibration: &ResolvedCalibration,
 ) -> Result<(OpticalProfile, OpticalResolution)> {
@@ -773,7 +773,7 @@ fn resolve_optical_selection(
         && requested.lens_accessory != crate::LensAccessory::Auto;
     let detected = match recorded {
         Some(Ok(profile)) => profile.selection(),
-        Some(Err(_)) if fully_explicit => OpticalSelection::default(),
+        Some(Err(_)) if fully_explicit => OpticalConfig::default(),
         Some(Err(error)) => return Err(error),
         None => encoded.map(OpticalProfile::selection).unwrap_or_default(),
     };

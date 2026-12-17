@@ -214,6 +214,12 @@ recovery, including an opt-in copy test on a volume without hard links using
 
 ## Calibration policy
 
+`StitchConfig.optics` carries a single `OpticalConfig` from the caller to
+chapter calibration. Rust, Python and the CLI share its defaults. Each chapter
+resolves automatic components against its own recording. The requested, detected
+and effective values in `OpticalResolution` use the same type, so callers can
+compare them without reconstructing the optical settings.
+
 Factory calibration is part of the recording. The resolver preserves every
 available offset and selects the newest valid representation in this order: V6,
 V3, V2, then V1. It retains recorded crop/layout for dispatch, applies recorded

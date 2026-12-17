@@ -7,7 +7,7 @@ use crate::{
     optics::{merge_selection, OpticalEvidence, OpticalProfile},
     paired::PairedReader,
     stitch::{calibration_to_source_dimensions, project_camera_ray},
-    CalibrationResolver, Error, LensFrame, OpticalSelection, RecordingChapter, RecordingSequence,
+    CalibrationResolver, Error, LensFrame, OpticalConfig, RecordingChapter, RecordingSequence,
     ResolvedCalibration, Result, StitchConfig,
 };
 use std::{sync::atomic::AtomicBool, time::Duration};
@@ -75,7 +75,7 @@ pub fn resolve_chapter_calibration(
     check_cancel(cancel)?;
     let metadata = &chapter.inspection.metadata;
     let resolver = CalibrationResolver::new(config.calibration_policy);
-    let requested = config.optical_selection();
+    let requested = config.optics;
     let result = resolver.resolve_metadata(metadata, &requested, OffsetSource::Current);
     if !matches!(result, Err(Error::MissingCalibration(_))) {
         return result;
@@ -111,7 +111,7 @@ fn classify(
     resolver: &CalibrationResolver,
     search: ImageSearch,
     cancel: &AtomicBool,
-) -> Result<OpticalSelection> {
+) -> Result<OpticalConfig> {
     use OpticalProfile::*;
     let metadata = &chapter.inspection.metadata;
     let mut candidates = Vec::new();
