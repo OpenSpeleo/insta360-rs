@@ -138,6 +138,29 @@ rounding a displayed time. Applications may instead retain the displayed
 original frame handles for a current-pair export, avoiding another seek or
 decode.
 
+For sampled images, `PairedReader::open_accelerated_range` tries the same
+hardware devices as preview. `next_pair_at_or_after` consumes forward to the
+first pair at or after an absolute recording time, within the half-open range.
+It checks both clocks on intervening frames and downloads or splits only the
+selected pictures. At the end of the range it returns `None`. It never reuses
+the last pair for a later sample. `decode_stats()` counts validated pairs,
+materialized pairs and attempted hardware transfers. Packed sources use one
+surface for both lenses.
+
+The reader bounds unmatched frames per lens to catch synchronization failures.
+The stream pixel guard also applies. Device surfaces can share decoder buffers,
+so estimating resident bytes from those handles could force unnecessary software
+retries. Callers control the number of concurrent readers and queued outputs
+according to host resources.
+
+If hardware decoding or transfer fails, the reader replays the chapter range in
+software. It validates the last returned identity and resumes after it. A failed
+transfer must recover the same selected identity. Replayed pictures contribute
+to decode work. Corrupt pictures, unmatched timestamps and cancellation remain
+errors. Audio forwarding disables replay because the caller may already have
+consumed the packets. Existing `open` and `open_range` readers continue to
+decode in software.
+
 Interactive applications can instead use `paired::PairedPreviewReader` with
 `PreviewAcceleration::Auto` or `Software`. It retains an independent demuxer and
 decoder worker for each lens and returns the same exact native pair contract.

@@ -328,6 +328,34 @@ fn legacy_and_packed_pairs_keep_native_identity_nonzero_origins_and_repeated_see
             identities.push(pair.identity());
         }
         assert_eq!(identities.len(), 60);
+        let mut sampled = PairedReader::open_accelerated_range(
+            &sequence,
+            Duration::from_millis(500),
+            Duration::from_secs(3),
+        )
+        .unwrap();
+        let selected = sampled
+            .next_pair_at_or_after(Duration::from_secs(2), &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(selected.identity(), identities[24]);
+        assert_lens_colors(&selected);
+        let sources = sampled.frame_sources(&selected).unwrap();
+        assert_eq!(
+            sources[1].crop,
+            matches!(layout, Layout::Packed).then_some([64, 0, 64, 64])
+        );
+        let stats = sampled.decode_stats();
+        assert_eq!(stats.materialized_pairs, 1);
+        assert!(stats.validated_pairs >= 19);
+        assert!(
+            stats.hardware_transfer_attempts
+                <= if matches!(layout, Layout::Packed) {
+                    1
+                } else {
+                    2
+                }
+        );
         let mut preview =
             PairedPreviewReader::new(&sequence, PreviewAcceleration::Software).unwrap();
         let last = preview

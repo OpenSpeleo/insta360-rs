@@ -903,6 +903,47 @@ mod decoded {
         assert_eq!(times[12], 400000);
     }
     #[test]
+    fn sampled_range_checks_exact_clocks_across_chapters_without_holding_at_eof() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = video(dir.path(), 0, 2);
+        video(dir.path(), 1, 2);
+        let sequence = RecordingSequence::discover(a).unwrap();
+        let cancel = AtomicBool::new(false);
+        let end = Duration::from_millis(500);
+        let mut reader =
+            PairedReader::open_accelerated_range(&sequence, Duration::ZERO, end).unwrap();
+        assert!(matches!(
+            reader.next_pair_at_or_after(Duration::ZERO, &AtomicBool::new(true)),
+            Err(insta360_rs::Error::Cancelled)
+        ));
+        // 2/30 s displays as 66667 us but is strictly earlier.
+        for (target, chapter, expected) in [
+            (66_667, 0, 100_000),
+            (400_000, 1, 400_000),
+            (400_000, 1, 433_333),
+        ] {
+            let time = Duration::from_micros(target);
+            let pair = reader
+                .next_pair_at_or_after(time, &cancel)
+                .unwrap()
+                .unwrap();
+            assert_eq!(pair.chapter_index, chapter);
+            assert_eq!(pair.timestamp_micros, expected);
+            assert!(!reader.pair_before_time(&pair, time).unwrap());
+            assert_eq!(reader.frame_sources(&pair).unwrap()[1].stream_index, 1);
+        }
+        assert!(reader
+            .next_pair_at_or_after(end, &cancel)
+            .unwrap()
+            .is_none());
+        assert!(reader.next_pair(&cancel).unwrap().is_none());
+        let stats = reader.decode_stats();
+        assert_eq!(stats.validated_pairs, 15);
+        assert_eq!(stats.materialized_pairs, 3);
+        assert!(stats.hardware_transfer_attempts <= 6);
+    }
+
+    #[test]
     fn seeks_recording_time_and_honors_cancellation() {
         let dir = tempfile::tempdir().unwrap();
         let a = video(dir.path(), 0, 2);
@@ -973,6 +1014,14 @@ mod decoded {
             _ => panic!("missing partner must fail"),
         };
         assert!(error.to_string().contains("not simultaneous"));
+        let mut sampled =
+            PairedReader::open_accelerated_range(&sequence, Duration::ZERO, sequence.duration)
+                .unwrap();
+        // An unmatched pair before the requested sample must still fail.
+        assert!(matches!(
+            sampled.next_pair_at_or_after(Duration::from_millis(300), &cancel),
+            Err(insta360_rs::Error::InvalidMedia(message)) if message.contains("not simultaneous")
+        ));
     }
 
     #[test]

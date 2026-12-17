@@ -14,8 +14,9 @@ pub(crate) use layout::DecodedLayout;
 mod preview;
 pub use preview::{PairedPreviewReader, PreviewAcceleration, PreviewDecodeStats, PreviewSelection};
 
+// Guard against a missing lens independently of resolution and backing
+// storage. Decoder surfaces can be opaque or shared with the reference pool.
 const MAX_QUEUED_FRAMES: usize = 16;
-const MAX_QUEUED_BYTES: usize = 256 * 1024 * 1024;
 const MAX_AUDIO_BYTES: usize = 64 * 1024 * 1024;
 const MAX_AUDIO_PACKETS: usize = 65536;
 
@@ -147,6 +148,9 @@ pub struct PairedReader {
     audio_packets: Vec<(usize, ffmpeg::Packet)>,
     audio_bytes: usize,
     exact_start: Option<FramePairIdentity>,
+    accelerated: bool,
+    last_selected: Option<FramePairIdentity>,
+    stats: PreviewDecodeStats,
 }
 
 impl PairedReader {
@@ -176,7 +180,7 @@ impl PairedReader {
     /// A/B identity comes from declared track order, validated `_00_`/`_10_`
     /// filenames, or the calibrated left/right halves of a proven packed layout.
     pub fn open(sequence: &RecordingSequence, start: Duration) -> Result<Self> {
-        Self::open_interval(sequence, start, None)
+        Self::open_interval(sequence, start, None, false)
     }
 
     /// Opens a half-open recording interval. The exclusive end is capped at EOF.
@@ -186,17 +190,30 @@ impl PairedReader {
         start: Duration,
         end: Duration,
     ) -> Result<Self> {
-        if start >= end {
-            return Err(invalid("pair interval must have positive duration"));
-        }
-        Self::open_interval(sequence, start, Some(end.min(sequence.duration)))
+        Self::open_interval(sequence, start, Some(end), false)
+    }
+
+    /// Opens a half-open image range with hardware decoding where supported.
+    /// Use [Self::next_pair_at_or_after] to avoid downloading unselected pictures.
+    /// The software reader remains the default for continuous exports.
+    pub fn open_accelerated_range(
+        sequence: &RecordingSequence,
+        start: Duration,
+        end: Duration,
+    ) -> Result<Self> {
+        Self::open_interval(sequence, start, Some(end), true)
     }
 
     fn open_interval(
         sequence: &RecordingSequence,
         start: Duration,
         end: Option<Duration>,
+        accelerated: bool,
     ) -> Result<Self> {
+        if end.is_some_and(|end| start >= end) {
+            return Err(invalid("pair interval must have positive duration"));
+        }
+        let end = end.map(|end| end.min(sequence.duration));
         ffmpeg::init().map_err(media)?;
         if start > sequence.duration {
             return Err(invalid("seek lies beyond the recording"));
@@ -214,6 +231,9 @@ impl PairedReader {
             audio_packets: Vec::new(),
             audio_bytes: 0,
             exact_start: None,
+            accelerated,
+            last_selected: None,
+            stats: PreviewDecodeStats::default(),
         };
         reader.open_chapter()?;
         Ok(reader)
@@ -338,7 +358,6 @@ impl PairedReader {
         }
         current.queues.iter_mut().for_each(VecDeque::clear);
         current.input_eof.fill(false);
-        current.queued_bytes = 0;
         current.discard_before = time;
         Ok(())
     }
@@ -416,21 +435,43 @@ impl PairedReader {
 
     /// Returns the next exact lens pair; missing/duplicate/unmatched timestamps fail.
     pub fn next_pair(&mut self, cancel: &AtomicBool) -> Result<Option<FramePair>> {
-        loop {
+        self.next_pair_at_or_after(Duration::ZERO, cancel)
+    }
+
+    /// Cumulative pair and hardware transfer counters. Replayed pictures count
+    /// as decode work; the range reader does no speculative downloads.
+    pub fn decode_stats(&self) -> PreviewDecodeStats {
+        self.stats
+    }
+
+    /// Consumes the next pair at or after an absolute recording time. Checks
+    /// every intervening pair, never repeats a prior selection or holds at EOF.
+    pub fn next_pair_at_or_after(
+        &mut self,
+        target: Duration,
+        cancel: &AtomicBool,
+    ) -> Result<Option<FramePair>> {
+        let mut retry_selection = None;
+        'read: loop {
             check_cancel(cancel)?;
             let Some(current) = self.current.as_mut() else {
                 return Ok(None);
             };
-            if let Some((a, b)) = current.take_pair()? {
+            if let Some(frames) = current.take_pair()? {
                 let chapter = &self.sequence.chapters[self.chapter_index];
-                let a_pts = a
+                let a_pts = frames
+                    .first
                     .pts()
                     .ok_or_else(|| invalid("camera A frame has no presentation timestamp"))?;
-                let b_pts = b
+                let b_pts = frames
+                    .second
+                    .as_ref()
+                    .unwrap_or(&frames.first)
                     .pts()
                     .ok_or_else(|| invalid("camera B frame has no presentation timestamp"))?;
                 let a_time_base = current.decoders[0].time_base;
                 let b_time_base = current.camera_decoder(1).time_base;
+                self.stats.validated_pairs += 1;
                 if let Some(identity) = self.exact_start {
                     if self.chapter_index != identity.chapter_index {
                         return Err(invalid(
@@ -449,7 +490,39 @@ impl PairedReader {
                         return Err(invalid("the displayed pair no longer exists in the source"));
                     }
                     self.exact_start = None;
+                    if self.last_selected == Some(identity) {
+                        // Software replay caught up to the last published pair.
+                        continue;
+                    }
                 }
+                if target
+                    .checked_sub(chapter.timeline_start)
+                    .is_some_and(|local| {
+                        pts_before_time(a_pts, current.decoders[0].start_pts, a_time_base, local)
+                    })
+                {
+                    continue;
+                }
+                let identity = FramePairIdentity {
+                    chapter_index: self.chapter_index,
+                    a_pts,
+                    a_time_base,
+                    b_pts,
+                    b_time_base,
+                };
+                if retry_selection.is_some_and(|expected| expected != identity) {
+                    return Err(invalid("software recovery changed the selected pair"));
+                }
+                let (a, b) = match frames.materialize(&mut self.stats) {
+                    Ok(pair) => pair,
+                    Err(error) => {
+                        retry_selection = Some(identity);
+                        self.retry_in_software(error, cancel)?;
+                        continue;
+                    }
+                };
+                self.last_selected = Some(identity);
+                self.stats.materialized_pairs += 1;
                 let source_timestamp_micros = a_pts.rescale(a_time_base, (1, 1_000_000));
                 let relative =
                     relative_timestamp_micros(a_pts, current.decoders[0].start_pts, a_time_base)?;
@@ -475,7 +548,7 @@ impl PairedReader {
                 if current.queues.iter().any(|queue| !queue.is_empty()) {
                     return Err(invalid("chapter ended with an unmatched camera frame"));
                 }
-                if self.exact_start.is_some() {
+                if self.exact_start.is_some() || retry_selection.is_some() {
                     return Err(invalid(
                         "the displayed pair is beyond the available chapter frames",
                     ));
@@ -491,6 +564,7 @@ impl PairedReader {
                     return Ok(None);
                 }
                 self.chapter_index += 1;
+                self.last_selected = None;
                 self.open_chapter()?;
                 continue;
             }
@@ -502,7 +576,10 @@ impl PairedReader {
             else {
                 for index in 0..current.decoders.len() {
                     if current.decoders[index].input == input_index {
-                        current.drain_decoder(index, cancel)?;
+                        if let Err(error) = current.drain_decoder(index, cancel) {
+                            self.retry_in_software(error, cancel)?;
+                            continue 'read;
+                        }
                     }
                 }
                 current.input_eof[input_index] = true;
@@ -511,7 +588,9 @@ impl PairedReader {
             if let Some(index) = current.decoders.iter().position(|decoder| {
                 decoder.input == input_index && decoder.index == packet.stream()
             }) {
-                current.decode(index, &packet, cancel)?;
+                if let Err(error) = current.decode(index, &packet, cancel) {
+                    self.retry_in_software(error, cancel)?;
+                }
             } else if self.audio_enabled
                 && current.audio_streams[input_index].contains(&packet.stream())
             {
@@ -526,13 +605,35 @@ impl PairedReader {
         }
     }
 
+    // Retry codec/transfer failures once. Replaying the current range from
+    // its original start revalidates every reference picture and both clocks.
+    // Audio consumers may already have taken packets and cannot replay them.
+    fn retry_in_software(&mut self, error: Error, cancel: &AtomicBool) -> Result<()> {
+        if self.audio_enabled
+            || !matches!(error, Error::Media(_))
+            || !self
+                .current
+                .as_ref()
+                .is_some_and(ChapterReader::uses_hardware)
+        {
+            return Err(error);
+        }
+        check_cancel(cancel)?;
+        self.accelerated = false;
+        self.exact_start = self.last_selected;
+        self.open_chapter()
+    }
+
     fn open_chapter(&mut self) -> Result<()> {
         self.current = None;
         let Some(chapter) = self.sequence.chapters.get(self.chapter_index) else {
             return Ok(());
         };
-        let mut current =
-            ChapterReader::open(chapter, self.start.saturating_sub(chapter.timeline_start))?;
+        let mut current = ChapterReader::open(
+            chapter,
+            self.start.saturating_sub(chapter.timeline_start),
+            self.accelerated,
+        )?;
         current.end = self
             .end
             .map(|end| end.saturating_sub(chapter.timeline_start));
@@ -545,7 +646,7 @@ impl PairedReader {
     pub(crate) fn validate_chapter(
         chapter: &crate::RecordingChapter,
     ) -> Result<Vec<ffmpeg::codec::decoder::Video>> {
-        let reader = ChapterReader::open(chapter, Duration::ZERO)?;
+        let reader = ChapterReader::open(chapter, Duration::ZERO, false)?;
         Ok(reader
             .decoders
             .into_iter()
@@ -559,13 +660,18 @@ struct Decoder {
     index: usize,
     time_base: ffmpeg::Rational,
     decoder: ffmpeg::codec::decoder::Video,
+    hardware: bool,
     last_pts: Option<i64>,
     start_pts: i64,
     ended: bool,
 }
 
 impl Decoder {
-    fn open(input: &ffmpeg::format::context::Input, source: layout::LensSource) -> Result<Self> {
+    fn open(
+        input: &ffmpeg::format::context::Input,
+        source: layout::LensSource,
+        accelerated: bool,
+    ) -> Result<Self> {
         let stream = input
             .streams()
             .filter(|stream| stream.parameters().medium() == ffmpeg::media::Type::Video)
@@ -577,6 +683,7 @@ impl Decoder {
         }
         let mut context =
             ffmpeg::codec::context::Context::from_parameters(stream.parameters()).map_err(media)?;
+        let hardware = accelerated && preview::initialize_hardware(&mut context);
         context.set_threading(ffmpeg::codec::threading::Config {
             kind: ffmpeg::codec::threading::Type::Frame,
             count: 4,
@@ -584,13 +691,17 @@ impl Decoder {
         unsafe {
             (*context.as_mut_ptr()).max_pixels = crate::stream::MAX_FRAME_PIXELS as i64;
         }
+        let decoder = match crate::stream::checked_video_decoder(context).video() {
+            Ok(decoder) => decoder,
+            Err(_) if hardware => return Self::open(input, source, false),
+            Err(error) => return Err(media(error)),
+        };
         Ok(Self {
             input: source.input,
             index: stream.index(),
             time_base,
-            decoder: crate::stream::checked_video_decoder(context)
-                .video()
-                .map_err(media)?,
+            decoder,
+            hardware,
             last_pts: None,
             start_pts: stream.start_time(),
             ended: false,
@@ -668,7 +779,6 @@ struct ChapterReader {
     decoders: Vec<Decoder>,
     packed: Option<(u32, u32)>,
     queues: [VecDeque<ffmpeg::frame::Video>; 2],
-    queued_bytes: usize,
     input_eof: Vec<bool>,
     origin_micros: i64,
     discard_before: Duration,
@@ -678,7 +788,7 @@ struct ChapterReader {
 }
 
 impl ChapterReader {
-    fn open(chapter: &crate::RecordingChapter, local: Duration) -> Result<Self> {
+    fn open(chapter: &crate::RecordingChapter, local: Duration, accelerated: bool) -> Result<Self> {
         let layout = DecodedLayout::inspect(chapter)?;
         let inputs = chapter.inputs.open_media_inputs()?;
         for (input_index, input) in inputs.iter().enumerate() {
@@ -699,10 +809,14 @@ impl ChapterReader {
             }
         }
         let [a_source, b_source] = layout.lenses;
-        let a = Decoder::open(&inputs[a_source.input], a_source)?;
+        let a = Decoder::open(&inputs[a_source.input], a_source, accelerated)?;
         let mut decoders = vec![a];
         if layout.packed.is_none() {
-            decoders.push(Decoder::open(&inputs[b_source.input], b_source)?);
+            decoders.push(Decoder::open(
+                &inputs[b_source.input],
+                b_source,
+                accelerated,
+            )?);
         }
         let a = &decoders[0];
         for decoder in &decoders {
@@ -750,7 +864,6 @@ impl ChapterReader {
             decoders,
             packed: layout.packed,
             queues: [VecDeque::new(), VecDeque::new()],
-            queued_bytes: 0,
             input_eof,
             origin_micros,
             discard_before: local,
@@ -762,6 +875,10 @@ impl ChapterReader {
             current.seek(seek_target)?;
         }
         Ok(current)
+    }
+
+    fn uses_hardware(&self) -> bool {
+        self.decoders.iter().any(|decoder| decoder.hardware)
     }
 
     fn camera_decoder(&self, camera: usize) -> &Decoder {
@@ -896,25 +1013,24 @@ impl ChapterReader {
             ) {
                 continue;
             }
-            retain_frame(&mut self.queues[index], &mut self.queued_bytes, frame)?;
+            retain_frame(&mut self.queues[index], frame)?;
         }
     }
 
-    fn take_pair(&mut self) -> Result<Option<(ffmpeg::frame::Video, ffmpeg::frame::Video)>> {
+    fn take_pair(&mut self) -> Result<Option<DecodedPair>> {
         if let Some(dimensions) = self.packed {
             let Some(frame) = self.queues[0].pop_front() else {
                 return Ok(None);
             };
-            self.queued_bytes = self.queued_bytes.saturating_sub(frame_bytes(&frame));
             if (frame.width(), frame.height()) != dimensions {
                 return Err(invalid(
                     "packed video dimensions changed from the validated source windows",
                 ));
             }
-            return Ok(Some((
-                copy_packed_lens(&frame, 0)?,
-                copy_packed_lens(&frame, 1)?,
-            )));
+            return Ok(Some(DecodedPair {
+                first: frame,
+                second: None,
+            }));
         }
         let (Some(a), Some(b)) = (self.queues[0].front(), self.queues[1].front()) else {
             return Ok(None);
@@ -946,10 +1062,37 @@ impl ChapterReader {
         let b = self.queues[1]
             .pop_front()
             .ok_or_else(|| invalid("camera B frame disappeared"))?;
-        self.queued_bytes = self
-            .queued_bytes
-            .saturating_sub(frame_bytes(&a) + frame_bytes(&b));
-        Ok(Some((a, b)))
+        Ok(Some(DecodedPair {
+            first: a,
+            second: Some(b),
+        }))
+    }
+}
+
+// Keep device surfaces or the original packed frame until the sample is known.
+struct DecodedPair {
+    first: ffmpeg::frame::Video,
+    second: Option<ffmpeg::frame::Video>,
+}
+
+impl DecodedPair {
+    fn materialize(
+        self,
+        stats: &mut PreviewDecodeStats,
+    ) -> Result<(ffmpeg::frame::Video, ffmpeg::frame::Video)> {
+        let mut download = |frame| {
+            if preview::is_hardware_frame(&frame)? {
+                stats.hardware_transfer_attempts += 1;
+                preview::transfer_native_frame(frame)
+            } else {
+                Ok(frame)
+            }
+        };
+        let first = download(self.first)?;
+        match self.second {
+            Some(second) => Ok((first, download(second)?)),
+            None => Ok((copy_packed_lens(&first, 0)?, copy_packed_lens(&first, 1)?)),
+        }
     }
 }
 
@@ -995,27 +1138,17 @@ fn copy_packed_lens(frame: &ffmpeg::frame::Video, camera: usize) -> Result<ffmpe
 
 fn retain_frame(
     queue: &mut VecDeque<ffmpeg::frame::Video>,
-    bytes: &mut usize,
     frame: ffmpeg::frame::Video,
 ) -> Result<()> {
-    let next = bytes
-        .checked_add(frame_bytes(&frame))
-        .ok_or_else(|| invalid("decoded frame backlog overflow"))?;
-    if next > MAX_QUEUED_BYTES || queue.len() >= MAX_QUEUED_FRAMES {
+    if queue.len() >= MAX_QUEUED_FRAMES {
         return Err(invalid(
             "camera synchronization exceeds the bounded frame backlog",
         ));
     }
-    *bytes = next;
     queue.push_back(frame);
     Ok(())
 }
 
-fn frame_bytes(frame: &ffmpeg::frame::Video) -> usize {
-    (0..frame.planes())
-        .map(|plane| frame.data(plane).len())
-        .sum()
-}
 fn compare_pts(a: i64, a_base: ffmpeg::Rational, b: i64, b_base: ffmpeg::Rational) -> i32 {
     // Rescaling either side to i64 can overflow even for valid time bases.
     // A signed timestamp and two positive i32 factors fit exactly in i128.
@@ -1066,38 +1199,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn frame_and_audio_retention_enforce_both_count_and_memory_bounds() {
+    fn unmatched_lens_backlog_is_a_sync_error_without_codec_retry() {
         let mut queue = VecDeque::new();
-        let mut bytes = 0;
+        let frame =
+            || crate::stream::allocate_video_frame(ffmpeg::format::Pixel::RGB24, 8, 8).unwrap();
         for _ in 0..16 {
-            retain_frame(
-                &mut queue,
-                &mut bytes,
-                crate::stream::allocate_video_frame(ffmpeg::format::Pixel::RGB24, 8, 8).unwrap(),
-            )
-            .unwrap();
+            retain_frame(&mut queue, frame()).unwrap();
         }
-        let previous = bytes;
-        assert!(retain_frame(
-            &mut queue,
-            &mut bytes,
-            crate::stream::allocate_video_frame(ffmpeg::format::Pixel::RGB24, 8, 8).unwrap()
-        )
-        .is_err());
+        assert!(matches!(
+            retain_frame(&mut queue, frame()),
+            Err(Error::InvalidMedia(_))
+        ));
         assert_eq!(queue.len(), 16);
-        assert_eq!(bytes, previous);
-        queue.clear();
-        bytes = 256 * 1024 * 1024;
-        assert!(retain_frame(
-            &mut queue,
-            &mut bytes,
-            crate::stream::allocate_video_frame(ffmpeg::format::Pixel::RGB24, 8, 8).unwrap()
-        )
-        .is_err());
-        assert!(queue.is_empty());
+        queue.pop_front();
+        retain_frame(&mut queue, frame()).unwrap();
+    }
 
+    #[test]
+    fn audio_retention_enforces_count_and_memory_bounds() {
         let mut packets = Vec::new();
-        bytes = 0;
+        let mut bytes = 0;
         for _ in 0..65_536 {
             retain_audio(&mut packets, &mut bytes, 0, ffmpeg::Packet::empty()).unwrap();
         }

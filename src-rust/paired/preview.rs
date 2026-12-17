@@ -50,7 +50,7 @@ pub struct PreviewDecodeStats {
     pub materialized_pairs: u64,
     /// Completed eager-prefetch pairs consumed or drained, including those later discarded.
     pub speculative_pairs: u64,
-    /// Hardware frames sent to their lens worker for a host transfer. A failed
+    /// Hardware frames submitted for a host transfer. A failed
     /// attempt may recover by decoding that exact frame in software.
     pub hardware_transfer_attempts: u64,
 }
@@ -1201,7 +1201,7 @@ impl LensReader {
     }
 }
 
-fn initialize_hardware(context: &mut ffmpeg::codec::context::Context) -> bool {
+pub(super) fn initialize_hardware(context: &mut ffmpeg::codec::context::Context) -> bool {
     use ffmpeg::ffi::{AVHWDeviceType as Device, AVPixelFormat};
     // Each decoder owns its own device reference. The callback reads only its
     // codec context and the sentinel-terminated format list supplied by FFmpeg.
@@ -1300,7 +1300,7 @@ fn initialize_hardware(context: &mut ffmpeg::codec::context::Context) -> bool {
     false
 }
 
-fn is_hardware_frame(frame: &ffmpeg::frame::Video) -> Result<bool> {
+pub(super) fn is_hardware_frame(frame: &ffmpeg::frame::Video) -> Result<bool> {
     // SAFETY: format is read from a live FFmpeg frame; descriptors are static.
     unsafe {
         let descriptor = ffmpeg::ffi::av_pix_fmt_desc_get(frame.format().into());
@@ -1311,7 +1311,7 @@ fn is_hardware_frame(frame: &ffmpeg::frame::Video) -> Result<bool> {
     }
 }
 
-fn transfer_native_frame(frame: ffmpeg::frame::Video) -> Result<ffmpeg::frame::Video> {
+pub(super) fn transfer_native_frame(frame: ffmpeg::frame::Video) -> Result<ffmpeg::frame::Video> {
     if !is_hardware_frame(&frame)? {
         return Ok(frame);
     }

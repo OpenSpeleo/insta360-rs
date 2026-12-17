@@ -150,8 +150,8 @@ equations and limits.
 
 `VideoExportOptions::acceleration` is independent. Its `Auto`, `Software`, and
 `Hardware` policies currently control HEVC encoder selection, not stitching.
-Explicit `Hardware` fails if no named hardware encoder can be opened. Export
-decoding remains software, while native random-access previews have a separate
+Explicit `Hardware` fails if no named hardware encoder can be opened. Video
+export uses software decoding. Native random-access previews have a separate
 hardware-decoding policy. Native GPU codec surfaces are not exposed. `Auto`
 tries hardware HEVC encoders first at each eligible precision, then software. A
 failure after encoding starts ends the export.
@@ -217,6 +217,12 @@ interval with the start at or before the recording duration. The reader caps the
 end at the duration and keeps the original chapter indices. `next_pair` returns
 `None` for an empty selection and continues returning `None` after the last
 selected pair. Use `open` to read through physical EOF.
+
+For sampled images, `PairedReader::open_accelerated_range` accepts the same
+interval. `next_pair_at_or_after(target, cancel)` takes an absolute recording
+time, preserves exact lens timing and only materializes selected pictures. See
+[recording sequences](recording-sequences.md) for recovery behavior and transfer
+counters.
 
 For interactive playback of separate lens tracks,
 `PairedPreviewReader::for_playback` can cross an invalid compressed picture.
