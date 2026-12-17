@@ -450,3 +450,12 @@ The changelog is a curated public release history:
 - Name a dedicated changelog commit `[Changelog Update]`.
 - When preparing a version tag, move applicable entries into
   `## vMAJOR.MINOR.PATCH - YYYY-MM-DD` and leave `Unreleased` at the top.
+
+## Current behavior only
+
+**No legacy behavior unless explicitly requested.** Do not introduce or retain
+legacy execution paths, compatibility modes, historical calibration defaults or
+silent migrations unless the user explicitly requests them. Require current
+input contracts and provide actionable errors for unsupported inputs. Remove
+obsolete implementation, tests, configuration and documentation when replacing a
+feature.
