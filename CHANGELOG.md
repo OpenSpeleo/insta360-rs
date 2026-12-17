@@ -8,6 +8,9 @@ details are intentionally omitted.
 
 ### Features
 
+- Group camera and accessory settings in `OpticalConfig` and choose underwater
+  color presets by name (A–D). See the
+  [migration guide](docs/housings.md#migrating-existing-configurations). f32a7b4
 - Choose how to blend brightness differences at panorama seams. 93e863b
 - Use AI stitching, stabilization and rolling shutter correction on more
   compatible 360° recordings.
