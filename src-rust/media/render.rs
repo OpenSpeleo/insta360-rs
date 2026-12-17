@@ -334,6 +334,42 @@ impl RecordingFrameRenderer {
         fallback: Option<GpuFailure>,
         context: &ExportContext,
     ) -> Result<Self> {
+        Self::build(sequence, config, |backend| {
+            StitchSession::select(backend, requested, fallback, context)
+        })
+    }
+
+    /// Opens a strict GPU renderer and requests optional pass timestamps for diagnostics.
+    /// Rendering remains available if the adapter lacks timestamp queries.
+    #[cfg(feature = "gpu")]
+    pub fn new_with_gpu_timing(sequence: RecordingSequence, config: StitchConfig) -> Result<Self> {
+        Self::build(sequence, config, |backend| {
+            if backend != ProcessingBackend::Gpu {
+                return Err(Error::InvalidMedia(
+                    "GPU timing requires the explicit GPU backend".into(),
+                ));
+            }
+            Ok(StitchSession::from_gpu(
+                crate::gpu::GpuStitcher::open(true)?,
+                backend,
+            ))
+        })
+    }
+
+    /// Timings for the last successful stitch, when requested and supported.
+    #[cfg(feature = "gpu")]
+    pub fn gpu_timings(&self) -> Option<crate::gpu::GpuPassTimings> {
+        match &self.stitcher.renderer {
+            SessionRenderer::Gpu(gpu) => gpu.timings(),
+            SessionRenderer::Cpu(_) => None,
+        }
+    }
+
+    fn build(
+        sequence: RecordingSequence,
+        config: StitchConfig,
+        open: impl FnOnce(ProcessingBackend) -> Result<StitchSession>,
+    ) -> Result<Self> {
         config.stabilization.validate_capabilities()?;
         config.seam_mode.validate_for(&sequence)?;
         let dimensions = inspect_frame_dimensions(&sequence)?;
@@ -343,8 +379,8 @@ impl RecordingFrameRenderer {
         let frame_rate = sequence.chapters[0].inspection.fps;
         let underwater =
             underwater_color::UnderwaterProcessor::new(config.underwater_color, frame_rate)?;
-        let mut stitcher = StitchSession::select(config.backend, requested, fallback, context)?;
-        stitcher.set_seam_mode(config.seam_mode)?;
+        let mut stitcher = open(config.backend)?;
+        stitcher.configure_seam(&config)?;
         Ok(Self {
             enhancements: enhancements::Enhancements::new(&config)?,
             plan_inputs: sequence

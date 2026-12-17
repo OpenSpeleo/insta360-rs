@@ -76,7 +76,7 @@ and failure clean up job-owned files where ownership can still be verified.
 
 ## Configuration and enums
 
-`StitchConfig(*, housing=None, environment=None, lens_accessory=None, mounting_accessory=None, underwater_color=None, stabilization=None, rolling_shutter=None, backend=None, seam_mode=None, color_conversion=None, color_plus=False, deflicker=False, width=None, height=None)`
+`StitchConfig(*, housing=None, environment=None, lens_accessory=None, mounting_accessory=None, underwater_color=None, stabilization=None, rolling_shutter=None, backend=None, seam_mode=None, seam_blend=None, color_conversion=None, color_plus=False, deflicker=False, width=None, height=None)`
 accepts only keyword arguments. The two enhancement flags require booleans. The
 other arguments accept `None` to select their defaults.
 
@@ -91,6 +91,7 @@ other arguments accept `None` to select their defaults.
 | `rolling_shutter`    | `RollingShutterCorrection.AUTO`           |
 | `backend`            | `ProcessingBackend.AUTO`                  |
 | `seam_mode`          | `SeamMode.FIXED`                          |
+| `seam_blend`         | `SeamBlend.AUTO`                          |
 | `color_conversion`   | `ColorConversion.AUTO`                    |
 | `color_plus`         | `False`                                   |
 | `deflicker`          | `False`                                   |
@@ -110,11 +111,17 @@ at export. A typed unavailable choice remains inspectable; attempting to render
 it fails without switching to another algorithm. These modes do not promise
 identical Insta360 Studio output.
 
-`StitchConfig.underwater_photogrammetry(*, housing=None, mounting_accessory=None, underwater_color=None, rolling_shutter=None, backend=None, seam_mode=None, color_conversion=None, color_plus=False, deflicker=False, width=None, height=None)`
-uses direction lock, `Environment.UNDERWATER`, automatic housing detection and
-underwater color Off and fixed seams. An explicit housing overrides detection.
-The preset still requires corresponding recorded calibration and supported
-motion data.
+`seam_blend` controls how the CPU and GPU combine aligned lens colors.
+`SeamBlend.AUTO` chooses `SINGLE_BAND` for the recognized X4 plastic guard pair
+and `TWO_BAND` otherwise. Both explicit choices override that policy and keep
+the same geometry, masks, exposure gains and stabilization. See the
+[blend comparison](../../docs/settings.md#seam-alignment-and-blending).
+
+`StitchConfig.underwater_photogrammetry(*, housing=None, mounting_accessory=None, underwater_color=None, rolling_shutter=None, backend=None, seam_mode=None, seam_blend=None, color_conversion=None, color_plus=False, deflicker=False, width=None, height=None)`
+defaults to direction lock, `Environment.UNDERWATER`, automatic housing
+detection, underwater color Off, fixed alignment and automatic blending. An
+explicit housing overrides detection. The preset still requires corresponding
+recorded calibration and supported motion data.
 
 `UnderwaterColorOptions(*, mode=None, strength=None, style=None)` is an
 immutable value validated at construction and in the export snapshot. Replace
@@ -149,6 +156,7 @@ cannot be combined with `Stabilization.OFF`.
 | `Stabilization`            | `OFF`, `FLOW_STATE`, `DIRECTION_LOCK`, `STUDIO_FLOW_STATE`, `STUDIO_DIRECTION_LOCK`                                                               |
 | `RollingShutterCorrection` | `AUTO`, `OFF`, `REQUIRED`                                                                                                                         |
 | `ProcessingBackend`        | `AUTO`, `CPU`, `GPU`                                                                                                                              |
+| `SeamBlend`                | `AUTO`, `SINGLE_BAND`, `TWO_BAND`                                                                                                                 |
 | `SeamMode`                 | `FIXED`, `DYNAMIC`, `OPTICAL_FLOW`, `AI`                                                                                                          |
 | `ColorConversion`          | `AUTO`, `PRESERVE`, `I_LOG_TO_REC709`                                                                                                             |
 | `EffectiveBackend`         | `CPU`, `GPU`, `UNKNOWN`                                                                                                                           |

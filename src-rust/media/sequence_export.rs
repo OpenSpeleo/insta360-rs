@@ -311,7 +311,7 @@ fn export_attempt(
     ffmpeg::init().map_err(|error| media_error("initializing FFmpeg", error))?;
     // Runtime GPU opening uses the typed failure path for whole-job Auto retry.
     let mut stitcher = StitchSession::select(config.backend, requested, fallback, context)?;
-    stitcher.set_seam_mode(config.seam_mode)?;
+    stitcher.configure_seam(config)?;
     context.emit(ExportEvent::BackendSelected(Box::new(
         stitcher.report.clone(),
     )));

@@ -13,8 +13,8 @@ use insta360_rs::{
     GpuAdapterInfo as CoreGpuAdapterInfo, GpuFailure as CoreGpuFailure, ImageExportOptions,
     ImageFormat as CoreImageFormat, InputSet, MediaAcceleration as CoreMediaAcceleration,
     ProcessingBackend as CoreProcessingBackend,
-    RollingShutterCorrection as CoreRollingShutterCorrection, SeamMode as CoreSeamMode,
-    Stabilization as CoreStabilization, StitchConfig as CoreStitchConfig,
+    RollingShutterCorrection as CoreRollingShutterCorrection, SeamBlend as CoreSeamBlend,
+    SeamMode as CoreSeamMode, Stabilization as CoreStabilization, StitchConfig as CoreStitchConfig,
     VideoBitDepth as CoreVideoBitDepth, VideoExportOptions,
 };
 use insta360_rs::{
@@ -175,6 +175,32 @@ impl PySeamMode {
     /// Returns build/qualification limitations without opening a model or device.
     fn unavailable_reason(&self) -> Option<&'static str> {
         CoreSeamMode::from(*self).unavailable_reason()
+    }
+}
+
+/// How to blend lens colors after alignment.
+#[pyclass(
+    name = "SeamBlend",
+    module = "insta360_rs._native",
+    eq,
+    eq_int,
+    from_py_object,
+    rename_all = "SCREAMING_SNAKE_CASE"
+)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PySeamBlend {
+    Auto,
+    SingleBand,
+    TwoBand,
+}
+
+impl From<PySeamBlend> for CoreSeamBlend {
+    fn from(value: PySeamBlend) -> Self {
+        match value {
+            PySeamBlend::Auto => Self::Auto,
+            PySeamBlend::SingleBand => Self::SingleBand,
+            PySeamBlend::TwoBand => Self::TwoBand,
+        }
     }
 }
 
@@ -389,6 +415,8 @@ struct PyStitchConfig {
     #[pyo3(get, set)]
     seam_mode: PySeamMode,
     #[pyo3(get, set)]
+    seam_blend: PySeamBlend,
+    #[pyo3(get, set)]
     color_conversion: PyColorConversion,
     #[pyo3(get, set)]
     color_plus: bool,
@@ -403,7 +431,7 @@ struct PyStitchConfig {
 #[pymethods]
 impl PyStitchConfig {
     #[new]
-    #[pyo3(signature = (*, housing=None, environment=None, lens_accessory=None, mounting_accessory=None, underwater_color=None, stabilization=None, rolling_shutter=None, backend=None, seam_mode=None, color_conversion=None, color_plus=false, deflicker=false, width=None, height=None))]
+    #[pyo3(signature = (*, housing=None, environment=None, lens_accessory=None, mounting_accessory=None, underwater_color=None, stabilization=None, rolling_shutter=None, backend=None, seam_mode=None, seam_blend=None, color_conversion=None, color_plus=false, deflicker=false, width=None, height=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         housing: Option<PyHousing>,
@@ -415,6 +443,7 @@ impl PyStitchConfig {
         rolling_shutter: Option<PyRollingShutterCorrection>,
         backend: Option<PyProcessingBackend>,
         seam_mode: Option<PySeamMode>,
+        seam_blend: Option<PySeamBlend>,
         color_conversion: Option<PyColorConversion>,
         color_plus: bool,
         deflicker: bool,
@@ -431,6 +460,7 @@ impl PyStitchConfig {
             rolling_shutter: rolling_shutter.unwrap_or(PyRollingShutterCorrection::Auto),
             backend: backend.unwrap_or(PyProcessingBackend::Auto),
             seam_mode: seam_mode.unwrap_or(PySeamMode::Fixed),
+            seam_blend: seam_blend.unwrap_or(PySeamBlend::Auto),
             color_conversion: color_conversion.unwrap_or(PyColorConversion::Auto),
             color_plus,
             deflicker,
@@ -442,7 +472,7 @@ impl PyStitchConfig {
     }
 
     #[staticmethod]
-    #[pyo3(signature = (*, housing=None, mounting_accessory=None, underwater_color=None, rolling_shutter=None, backend=None, seam_mode=None, color_conversion=None, color_plus=false, deflicker=false, width=None, height=None))]
+    #[pyo3(signature = (*, housing=None, mounting_accessory=None, underwater_color=None, rolling_shutter=None, backend=None, seam_mode=None, seam_blend=None, color_conversion=None, color_plus=false, deflicker=false, width=None, height=None))]
     #[allow(clippy::too_many_arguments)]
     fn underwater_photogrammetry(
         housing: Option<PyHousing>,
@@ -451,6 +481,7 @@ impl PyStitchConfig {
         rolling_shutter: Option<PyRollingShutterCorrection>,
         backend: Option<PyProcessingBackend>,
         seam_mode: Option<PySeamMode>,
+        seam_blend: Option<PySeamBlend>,
         color_conversion: Option<PyColorConversion>,
         color_plus: bool,
         deflicker: bool,
@@ -467,6 +498,7 @@ impl PyStitchConfig {
             rolling_shutter: rolling_shutter.unwrap_or(PyRollingShutterCorrection::Auto),
             backend: backend.unwrap_or(PyProcessingBackend::Auto),
             seam_mode: seam_mode.unwrap_or(PySeamMode::Fixed),
+            seam_blend: seam_blend.unwrap_or(PySeamBlend::Auto),
             color_conversion: color_conversion.unwrap_or(PyColorConversion::Auto),
             color_plus,
             deflicker,
@@ -480,8 +512,8 @@ impl PyStitchConfig {
 
     fn __repr__(&self) -> String {
         format!(
-            "StitchConfig(housing={:?}, environment={:?}, lens_accessory={:?}, mounting_accessory={:?}, underwater_color={:?}, stabilization={:?}, rolling_shutter={:?}, backend={:?}, seam_mode={:?}, color_conversion={:?}, color_plus={:?}, deflicker={:?}, width={:?}, height={:?})",
-            self.housing, self.environment, self.lens_accessory, self.mounting_accessory, self.underwater_color, self.stabilization, self.rolling_shutter, self.backend, self.seam_mode, self.color_conversion, self.color_plus, self.deflicker, self.width, self.height
+            "StitchConfig(housing={:?}, environment={:?}, lens_accessory={:?}, mounting_accessory={:?}, underwater_color={:?}, stabilization={:?}, rolling_shutter={:?}, backend={:?}, seam_mode={:?}, seam_blend={:?}, color_conversion={:?}, color_plus={:?}, deflicker={:?}, width={:?}, height={:?})",
+            self.housing, self.environment, self.lens_accessory, self.mounting_accessory, self.underwater_color, self.stabilization, self.rolling_shutter, self.backend, self.seam_mode, self.seam_blend, self.color_conversion, self.color_plus, self.deflicker, self.width, self.height
         )
     }
 }
@@ -510,6 +542,7 @@ impl PyStitchConfig {
             rolling_shutter: self.rolling_shutter.into(),
             backend: self.backend.into(),
             seam_mode: self.seam_mode.into(),
+            seam_blend: self.seam_blend.into(),
             color_conversion: self.color_conversion.into(),
             color_plus: self.color_plus,
             deflicker: self.deflicker,
@@ -1617,6 +1650,7 @@ fn default_py_config() -> PyStitchConfig {
         rolling_shutter: PyRollingShutterCorrection::Auto,
         backend: PyProcessingBackend::Auto,
         seam_mode: PySeamMode::Fixed,
+        seam_blend: PySeamBlend::Auto,
         color_conversion: PyColorConversion::Auto,
         color_plus: false,
         deflicker: false,
@@ -1786,6 +1820,7 @@ fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_class::<PyRollingShutterCorrection>()?;
     module.add_class::<PyProcessingBackend>()?;
     module.add_class::<PySeamMode>()?;
+    module.add_class::<PySeamBlend>()?;
     module.add_class::<PyColorConversion>()?;
     module.add_class::<PyEffectiveBackend>()?;
     module.add_class::<PyImageFormat>()?;
@@ -1870,6 +1905,26 @@ mod tests {
             assert_eq!(config.to_core().unwrap().seam_mode, expected);
             assert_eq!(mode.unavailable_reason(), expected.unavailable_reason());
             assert!(config.__repr__().contains(&format!("seam_mode={mode:?}")));
+        }
+    }
+
+    #[test]
+    fn seam_blend_defaults_and_explicit_choices_reach_core() {
+        assert_eq!(
+            default_py_config().to_core().unwrap().seam_blend,
+            CoreSeamBlend::Auto
+        );
+        for (blend, expected) in [
+            (PySeamBlend::Auto, CoreSeamBlend::Auto),
+            (PySeamBlend::SingleBand, CoreSeamBlend::SingleBand),
+            (PySeamBlend::TwoBand, CoreSeamBlend::TwoBand),
+        ] {
+            let config = PyStitchConfig {
+                seam_blend: blend,
+                ..default_py_config()
+            };
+            assert_eq!(config.to_core().unwrap().seam_blend, expected);
+            assert!(config.__repr__().contains(&format!("seam_blend={blend:?}")));
         }
     }
 

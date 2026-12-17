@@ -460,6 +460,8 @@ Shared stitch options:
 | `--stabilization`                             | `off`, `flow-state`, `direction-lock` (Studio variants unavailable)                                        | `direction-lock` | Gravity-referenced correction with validated exposure/video timing.                                                                                  |
 | `--rolling-shutter`                           | `auto`, `off`, `required`                                                                                  | `auto`           | Source-sensor motion correction; requires an enabled stabilization mode.                                                                             |
 | `--backend`                                   | `auto`, `cpu`, `gpu`                                                                                       | `auto`           | Stitch renderer. `auto` attempts GPU and may restart the whole job on CPU. Explicit choices are strict.                                              |
+| `--stitching-optimization`                    | `off`, `dynamic`, `optical-flow`, `ai`                                                                     | `off`            | Align the overlap. Off retains the calibrated projection.                                                                                            |
+| `--seam-blend`                                | `auto`, `single-band`, `two-band`                                                                          | `auto`           | Blend lens colors across the overlap independently of alignment.                                                                                     |
 | `--color-conversion`                          | `auto`, `preserve`, `i-log-to-rec709`                                                                      | `auto`           | Converts identified X5 or X6 I-Log to Rec.709 with the matching LUT, preserves encoded values, or explicitly requests conversion for unmarked I-Log. |
 | `--color-plus`                                | flag                                                                                                       | off              | Predict and apply an adaptive RGB8 color table.                                                                                                      |
 | `--deflicker`                                 | flag                                                                                                       | off              | Smooth exposure across continuous RGB8 frames using model-estimated motion.                                                                          |
@@ -495,6 +497,24 @@ unavailable or fail to open. Export decoding is software in every mode, and an
 encoder failure after frames have already been submitted does not restart the
 job.
 
+### Choosing the seam blend
+
+Both `export-frames` and `export-video` accept `--seam-blend`. The default
+`auto` uses two bands to smooth brightness differences, except with the
+recognized X4 plastic guard pair where a single band avoids a dark arc.
+
+To reduce work in the overlap, try a single band on a short clip and check for
+visible brightness changes at the seam.
+
+```sh
+insta360-rs export-video recording.insv sample.mp4 --duration 5 --seam-blend single-band
+```
+
+This keeps the selected alignment and stabilization. For a separate speed
+tradeoff, `--rolling-shutter off` keeps global stabilization but skips motion
+correction during sensor readout. Check fast pans for distortion. See
+[stitch settings](docs/settings.md#seam-alignment-and-blending).
+
 ### Direction Lock
 
 Direction Lock preflight validates the gyro data and timestamp mapping:
@@ -524,7 +544,7 @@ API type crosses the public API boundary.
 ```text
 INSV → FFmpeg software decode
      → direct YUV420 upload (8-bit or 10-bit), or CPU swscale to RGB
-     → wgpu projection + distortion + masks + radiometry + fixed seam blend
+     → wgpu projection + distortion + masks + radiometry + seam blending
      → optional bundled X5 or X6 I-Log 3D LUT
      → GPU RGB still, 8-bit YUV420 video or packed 10-bit RGB
      → synchronous CPU-visible readback
@@ -533,8 +553,8 @@ INSV → FFmpeg software decode
 
 The adapter, device, pipelines, bind groups, and dimension-dependent buffers are
 retained and reused for a job. Projection, bilinear sampling, optical validity
-masks, overlap statistics, color gains, fixed high-frequency seam, two-band
-blend, optional 3D LUT, and video RGB-to-YUV420 conversion run on the GPU.
+masks, overlap statistics, color gains, single-band or two-band blending,
+optional 3D LUT, and video RGB-to-YUV420 conversion run on the GPU.
 
 For stitched exports, decoding remains on the CPU, each frame is synchronously
 read back, and FFmpeg receives CPU-visible output. Native random-access previews

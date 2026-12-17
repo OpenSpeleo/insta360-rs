@@ -5,7 +5,7 @@ use insta360_rs::{Environment, Housing};
 const X5_DIVING_WATER_LENS_TYPE: u32 = 117;
 const OFFSET_FLAGS: u32 = 0x400;
 
-pub fn x5_v6_underwater_calibration(width: u32, height: u32) -> ResolvedCalibration {
+pub fn dual_v6_offset(width: u32, height: u32, lens_type: u32) -> EmbeddedOffset {
     let canvas_width = width * 2;
     let focal = f64::from(width) * 0.86;
     let lens = |center_x: f64| {
@@ -26,7 +26,7 @@ pub fn x5_v6_underwater_calibration(width: u32, height: u32) -> ResolvedCalibrat
         values.extend([
             f64::from(canvas_width),
             f64::from(height),
-            f64::from(X5_DIVING_WATER_LENS_TYPE),
+            f64::from(lens_type),
         ]);
         values
     };
@@ -38,11 +38,15 @@ pub fn x5_v6_underwater_calibration(width: u32, height: u32) -> ResolvedCalibrat
         fields.push(value.to_string());
     }
     fields.push(((6_u32 << 16) | OFFSET_FLAGS).to_string());
-    let offset = EmbeddedOffset {
+    EmbeddedOffset {
         version: 6,
         original: false,
         value: fields.join("_"),
-    };
+    }
+}
+
+pub fn x5_v6_underwater_calibration(width: u32, height: u32) -> ResolvedCalibration {
+    let offset = dual_v6_offset(width, height, X5_DIVING_WATER_LENS_TYPE);
     CalibrationResolver::default()
         .resolve_embedded_offset(
             &offset,

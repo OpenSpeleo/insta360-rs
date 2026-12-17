@@ -10,6 +10,7 @@ mod flow;
 mod mask;
 mod optimization;
 mod source;
+mod visibility;
 use mask::FisheyeMask;
 pub(crate) use mask::MaskCache;
 #[cfg(feature = "gpu")]
@@ -19,6 +20,7 @@ use source::ProjectionSource;
 pub use source::{
     ChromaLocation, Nv12Frame, Plane, StitchSource, Yuv42016Frame, Yuv420Frame, YuvMatrix, YuvRange,
 };
+pub(crate) use visibility::Visibility;
 
 use rayon::prelude::*;
 
@@ -218,6 +220,7 @@ pub trait StitchEngine {
 /// Clones share a bounded mask cache; the stitcher no longer implements `Copy`.
 #[derive(Clone, Debug)]
 pub struct CpuStitcher {
+    seam_blend: crate::SeamBlend,
     feather_fraction: f64,
     masks: Arc<MaskCache>,
 }
@@ -225,6 +228,7 @@ pub struct CpuStitcher {
 impl Default for CpuStitcher {
     fn default() -> Self {
         Self {
+            seam_blend: crate::SeamBlend::Auto,
             feather_fraction: DEFAULT_FEATHER_FRACTION,
             masks: Arc::new(MaskCache::default()),
         }
@@ -242,12 +246,18 @@ impl CpuStitcher {
         Arc::clone(&self.masks)
     }
 
-    #[cfg(feature = "media")]
+    #[cfg(all(feature = "media", any(test, feature = "gpu")))]
     pub(crate) fn with_masks(masks: Arc<MaskCache>) -> Self {
         Self {
+            seam_blend: crate::SeamBlend::Auto,
             feather_fraction: DEFAULT_FEATHER_FRACTION,
             masks,
         }
+    }
+
+    /// Selects the overlap blend without changing prepared geometry or masks.
+    pub fn set_seam_blend(&mut self, blend: crate::SeamBlend) {
+        self.seam_blend = blend;
     }
 
     /// Creates a stitcher with an edge feather expressed as a lens-size fraction.
@@ -259,7 +269,7 @@ impl CpuStitcher {
         }
         Ok(Self {
             feather_fraction,
-            masks: Arc::new(MaskCache::default()),
+            ..Self::default()
         })
     }
 
@@ -367,12 +377,13 @@ impl CpuStitcher {
         rgb.resize(output_len, quantize([0.0; RGB_CHANNELS]));
         let output_to_camera = motion.correction().inverse();
         let lens_geometry = resolved_render_geometry(calibration)?;
-        let single_band = uses_guard_seam_blend(calibration);
+        let single_band = self.seam_blend.resolve(calibration) == crate::SeamBlend::SingleBand;
         let prepared_masks = self.masks.prepare(
             lenses.each_ref().map(ProjectionSource::dimensions),
             calibration,
         )?;
         let fisheye_masks = prepared_masks.each_ref().map(Option::as_ref);
+        let visibility = Visibility::for_frame(calibration, motion);
         let color_adjustment = estimate_color_adjustment(
             lenses,
             calibration,
@@ -382,6 +393,7 @@ impl CpuStitcher {
             fisheye_masks,
             lens_geometry,
             motion.readout(),
+            Visibility::overlap_rows(visibility, projection.height as usize),
         );
 
         rgb.par_chunks_mut(width)
@@ -395,11 +407,18 @@ impl CpuStitcher {
                     for (lens_index, (frame, lens)) in
                         lenses.iter().zip(calibration.lenses.iter()).enumerate()
                     {
+                        let ray =
+                            plan.map_or(direction, |plan| plan.direction(lens_index, direction));
+                        if motion.readout()[lens_index].is_some()
+                            && visibility[lens_index].excludes(ray)
+                        {
+                            continue;
+                        }
                         samples[lens_index] = project_and_sample(
                             frame,
                             lens,
                             lens_index,
-                            plan.map_or(direction, |plan| plan.direction(lens_index, direction)),
+                            ray,
                             self.feather_fraction,
                             fisheye_masks[lens_index],
                             lens_geometry[lens_index],
@@ -563,7 +582,6 @@ fn project_and_sample(
         return None;
     }
 
-    let sample = frame.sample_inside(source_x, source_y, fisheye_mask);
     let edge_distance = source_x
         .min(source_y)
         .min(f64::from(frame_width - 1) - source_x)
@@ -588,8 +606,8 @@ fn project_and_sample(
             )
         },
     );
-    (detail_weight > 0.0 || illumination_weight > 0.0).then_some(ProjectedSample {
-        color: sample,
+    (detail_weight > 0.0 || illumination_weight > 0.0).then(|| ProjectedSample {
+        color: frame.sample_inside(source_x, source_y, fisheye_mask),
         source_x,
         source_y,
         detail_weight,
@@ -607,6 +625,7 @@ fn estimate_color_adjustment(
     fisheye_masks: [Option<&FisheyeMask>; 2],
     lens_geometry: [Option<ResolvedLensGeometry>; 2],
     readout: &[Option<ReadoutPoseTable>; 2],
+    rows: std::ops::Range<usize>,
 ) -> ColorAdjustment {
     if calibration.lenses.iter().all(|lens| lens.lens_type == 0) {
         return ColorAdjustment::neutral(width, height);
@@ -626,7 +645,7 @@ fn estimate_color_adjustment(
             readout,
         )
     };
-    let first_pass = collect_color_statistics(width, height, &sample, |_| {
+    let first_pass = collect_color_statistics(width, rows.clone(), &sample, |_| {
         COLOR_ADJUSTMENT_INITIAL_THRESHOLD
     });
 
@@ -640,7 +659,7 @@ fn estimate_color_adjustment(
         })
         .collect();
 
-    let second_pass = collect_color_statistics(width, height, &sample, |column| thresholds[column]);
+    let second_pass = collect_color_statistics(width, rows, &sample, |column| thresholds[column]);
 
     let means = smooth_color_means(
         &windowed_color_means(&second_pass, longitude_window),
@@ -672,7 +691,7 @@ fn estimate_color_adjustment(
 
 fn collect_color_statistics(
     width: usize,
-    height: usize,
+    rows: std::ops::Range<usize>,
     sample: &(impl Fn(usize, usize) -> [Option<ProjectedSample>; 2] + Sync),
     threshold: impl Fn(usize) -> f64 + Sync,
 ) -> Vec<ColorColumnStats> {
@@ -684,7 +703,7 @@ fn collect_color_statistics(
             let threshold = threshold(column);
             // Each column is independent. Keep its original ascending row
             // order so parallel execution cannot change floating-point sums.
-            for row in (0..height).step_by(COLOR_ADJUSTMENT_SAMPLE_STRIDE) {
+            for row in rows.clone().step_by(COLOR_ADJUSTMENT_SAMPLE_STRIDE) {
                 if let [Some(first), Some(second)] = sample(column, row) {
                     if maximum_channel_difference(first.color, second.color) < threshold {
                         add_color_pair(statistics, first.color, second.color);
@@ -799,11 +818,23 @@ fn smooth_color_means(
         .collect()
 }
 
-/// The X4 plastic guard darkens the outer rim. Sampling the wide illumination
-/// band there introduces a dark arc in otherwise smooth overlap.
-pub(crate) fn uses_guard_seam_blend(calibration: &ResolvedCalibration) -> bool {
-    calibration.lenses.iter().all(|lens| lens.lens_type == 107)
-        && optical_lens_profile(calibration.camera_model.as_ref(), 107).is_some()
+impl crate::SeamBlend {
+    /// Resolve an automatic request against the actual calibrated lens pair.
+    /// Explicit requests apply to every optical setup.
+    pub fn resolve(self, calibration: &ResolvedCalibration) -> Self {
+        match self {
+            // The plastic guard darkens the outer rim. Wide illumination
+            // blending introduces a dark arc in otherwise smooth overlap.
+            Self::Auto
+                if calibration.lenses.iter().all(|lens| lens.lens_type == 107)
+                    && optical_lens_profile(calibration.camera_model.as_ref(), 107).is_some() =>
+            {
+                Self::SingleBand
+            }
+            Self::Auto => Self::TwoBand,
+            explicit => explicit,
+        }
+    }
 }
 
 fn blend_projected_samples(
@@ -836,6 +867,15 @@ fn blend_projected_samples(
                         / detail_total
                 }));
             }
+            let illumination_total = first.illumination_weight + second.illumination_weight;
+            if detail_total <= f64::EPSILON || illumination_total <= f64::EPSILON {
+                return Some(if first.detail_weight >= second.detail_weight {
+                    color[0]
+                } else {
+                    color[1]
+                });
+            }
+
             let mut low = [
                 low_frequency_rgb(
                     frames.first()?,
@@ -852,15 +892,6 @@ fn blend_projected_samples(
             ];
             low[0] = apply_rgb_gain(low[0], gains[0]);
             low[1] = apply_rgb_gain(low[1], gains[1]);
-            let illumination_total = first.illumination_weight + second.illumination_weight;
-            if detail_total <= f64::EPSILON || illumination_total <= f64::EPSILON {
-                return Some(if first.detail_weight >= second.detail_weight {
-                    color[0]
-                } else {
-                    color[1]
-                });
-            }
-
             let mut output = [0.0; RGB_CHANNELS];
             for channel in 0..RGB_CHANNELS {
                 let high_first = color[0][channel] - low[0][channel];
@@ -1037,7 +1068,7 @@ fn camera_ray_within_fov(
     }
     match lens.model {
         LensProjectionModel::OmniRadtan | LensProjectionModel::OmniRadtanPro => {
-            ray[2] / norm >= geometry.half_fov_radians().cos() - 0.01
+            ray[2] / norm >= geometry.half_fov_radians().cos() - visibility::OMNI_FOV_MARGIN
         }
         LensProjectionModel::PinholePolynomialV1 | LensProjectionModel::PinholePolynomialV2 => {
             ray[0].hypot(ray[1]).atan2(ray[2]) < geometry.half_fov_radians()
@@ -1276,7 +1307,7 @@ mod tests {
                         (20 + column % 71) as f64
                     }
                 };
-                let parallel = collect_color_statistics(width, 257, &sample, threshold);
+                let parallel = collect_color_statistics(width, 0..257, &sample, threshold);
                 let mut serial = vec![ColorColumnStats::default(); width];
                 // Preserve the previous row-major traversal as the reference.
                 for row in (0..257).step_by(COLOR_ADJUSTMENT_SAMPLE_STRIDE) {

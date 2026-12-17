@@ -1,11 +1,17 @@
 # Stitching optimization and source support
 
 Stitching optimization is separate from physical optics, stabilization, color
-restoration and execution backend. `SeamMode::Fixed` remains the default; the
-application calls this setting **Off**. Off still performs calibrated
-projection, housing exclusion, overlap color adjustment and fixed two-band
-blending. It does not mean exporting unstitched lenses, and it is not a claim of
-Studio pixel parity.
+restoration and execution backend. `SeamMode::Fixed` remains the default.
+FrameForge calls this setting **Off**. It still performs calibrated projection,
+housing exclusion, overlap color adjustment and the selected seam blend.
+
+`SeamBlend::Auto` keeps the established profile choice. A registered pair of
+type 107 plastic guards uses a single band to avoid a dark arc at the rim. Other
+setups use two bands. Explicit choices work with every alignment mode.
+Single-band blending uses the narrow detail weights on corrected colors and
+skips the two 5×5 low-frequency filters. Two-band blending keeps those detail
+weights while spreading illumination across the wider overlap. Neither choice
+changes the lens projection or the alignment algorithm.
 
 ## Portable algorithms
 

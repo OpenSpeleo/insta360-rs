@@ -1,7 +1,7 @@
 #![cfg(feature = "gpu")]
 
 use insta360_rs::calibration::synthetic_dual_fisheye_calibration;
-use insta360_rs::{CpuStitcher, EquirectangularProjection, LensFrame, Orientation};
+use insta360_rs::{CpuStitcher, EquirectangularProjection, LensFrame, Orientation, SeamBlend};
 
 mod common;
 #[path = "common/correspondence.rs"]
@@ -158,8 +158,8 @@ fn excluded_chroma_texels_cannot_contaminate_housing_boundaries() {
         assert!(values.contains(&255));
         values
     });
-    let renderer = insta360_rs::gpu::GpuStitcher::new().unwrap();
-    for location in [GpuChromaLocation::Left, GpuChromaLocation::Center] {
+    let mut renderer = insta360_rs::gpu::GpuStitcher::new().unwrap();
+    let check = |renderer: &insta360_rs::gpu::GpuStitcher, location| {
         let lens = |u| GpuYuv420Frame {
             width: size,
             height: size,
@@ -241,6 +241,12 @@ fn excluded_chroma_texels_cannot_contaminate_housing_boundaries() {
             baseline, positive,
             "positive control must change scene chroma"
         );
+    };
+    for blend in [SeamBlend::SingleBand, SeamBlend::TwoBand] {
+        renderer.set_seam_blend(blend);
+        for location in [GpuChromaLocation::Left, GpuChromaLocation::Center] {
+            check(&renderer, location);
+        }
     }
 }
 
@@ -944,14 +950,33 @@ fn gpu_matches_cpu_for_x5_v6_underwater_mask_and_orientation() {
     };
     let orientation = Orientation::from_euler_degrees(13.0, -21.0, 37.0)
         .expect("compound stabilization orientation");
-    let cpu = CpuStitcher::new()
-        .stitch_with_orientation(&lenses, &calibration, projection, orientation)
-        .expect("CPU X5 stitch");
-    let renderer = insta360_rs::gpu::GpuStitcher::new().expect("GPU renderer");
-    let gpu = renderer
-        .stitch_with_orientation(&lenses, &calibration, projection, orientation)
-        .expect("GPU X5 stitch");
+    let mut cpu = CpuStitcher::new();
+    let mut renderer = insta360_rs::gpu::GpuStitcher::new().expect("GPU renderer");
+    let [auto, single, two] =
+        [SeamBlend::Auto, SeamBlend::SingleBand, SeamBlend::TwoBand].map(|blend| {
+            cpu.set_seam_blend(blend);
+            renderer.set_seam_blend(blend);
+            let expected = cpu
+                .stitch_with_orientation(&lenses, &calibration, projection, orientation)
+                .expect("CPU X5 stitch");
+            let gpu = renderer
+                .stitch_with_orientation(&lenses, &calibration, projection, orientation)
+                .expect("GPU X5 stitch");
+            assert_masked_panorama_parity(&expected, &gpu, software_vulkan(&renderer));
+            gpu
+        });
+    assert_eq!(auto, two);
+    assert_ne!(
+        single, two,
+        "changing the blend must update a reused renderer"
+    );
+}
 
+fn assert_masked_panorama_parity(
+    cpu: &insta360_rs::PanoramaFrame,
+    gpu: &insta360_rs::PanoramaFrame,
+    software_vulkan: bool,
+) {
     let cpu_holes = cpu
         .as_rgb8()
         .as_chunks::<3>()
@@ -984,13 +1009,7 @@ fn gpu_matches_cpu_for_x5_v6_underwater_mask_and_orientation() {
     // https://docs.vulkan.org/spec/latest/chapters/textures.html#textures-unnormalized-to-integer
     // Mesa 22/25 software filtering measures mean 0.695, p99 3, and max 4 DN.
     // Keep the tighter budgets for hardware adapters and the same maximum for all.
-    let adapter = renderer.adapter_info();
-    let (maximum_mean, maximum_percentile_99) =
-        if adapter.backend == "Vulkan" && adapter.device_type == "Cpu" {
-            (1.0, 3)
-        } else {
-            (0.5, 2)
-        };
+    let (maximum_mean, maximum_percentile_99) = if software_vulkan { (1.0, 3) } else { (0.5, 2) };
     assert!(
         mean <= maximum_mean,
         "GPU/CPU mean difference reached {mean:.4} DN"
@@ -1008,7 +1027,7 @@ fn gpu_matches_cpu_for_x5_v6_underwater_mask_and_orientation() {
 #[test]
 fn camera_housing_metadata_masks_match_cpu_and_reuse_gpu_frames() {
     use insta360_rs::calibration::OffsetSource;
-    use insta360_rs::container::{EmbeddedOffset, InsvMetadata};
+    use insta360_rs::container::InsvMetadata;
     use insta360_rs::{CalibrationResolver, OpticalSelection};
 
     if !gpu_available_or_skip() {
@@ -1025,6 +1044,7 @@ fn camera_housing_metadata_masks_match_cpu_and_reuse_gpu_frames() {
     for (camera, lens_id) in [
         ("Insta360 X4", 71),
         ("Insta360 X4", 106),
+        ("Insta360 X4", 107),
         ("Insta360 X5", 113),
         ("Insta360 X6", 193),
         ("Insta360 X5", 117),
@@ -1040,22 +1060,9 @@ fn camera_housing_metadata_masks_match_cpu_and_reuse_gpu_frames() {
         ("Insta360 X4 Air", 149),
         ("Insta360 X4 Air", 150),
     ] {
-        let fixture = x5_v6_underwater_calibration(128, 128);
-        let mut fields = fixture
-            .raw_offset
-            .split('_')
-            .map(str::to_owned)
-            .collect::<Vec<_>>();
-        for index in [27, 54] {
-            fields[index] = lens_id.to_string();
-        }
         let mut metadata = InsvMetadata {
             camera_name: Some(camera.into()),
-            offsets: vec![EmbeddedOffset {
-                version: 6,
-                original: false,
-                value: fields.join("_"),
-            }],
+            offsets: vec![common::dual_v6_offset(128, 128, lens_id)],
             blend_angle: Some(190),
             ..InsvMetadata::default()
         };

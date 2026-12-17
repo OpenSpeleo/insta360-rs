@@ -2328,9 +2328,58 @@ fn unavailable_ai_fails_preflight_and_both_exports_before_creating_outputs() {
     assert!(!video.exists());
 }
 
+#[cfg(feature = "gpu")]
+#[test]
+fn optional_gpu_timestamps_preserve_pixels_and_require_explicit_gpu() {
+    use insta360_rs::media::RecordingFrameRenderer;
+    let directory = tempfile::tempdir().unwrap();
+    let inputs = fixture(
+        directory.path(),
+        "Insta360 X5",
+        113,
+        6,
+        Layout::Tracks,
+        3,
+        "0.25",
+        false,
+    );
+    let sequence = RecordingSequence::single(inputs).unwrap();
+    let mut settings = config();
+    assert!(
+        RecordingFrameRenderer::new_with_gpu_timing(sequence.clone(), settings.clone()).is_err()
+    );
+    if insta360_rs::gpu::available_adapters().is_empty() {
+        assert!(std::env::var_os("INSTA360_RS_REQUIRE_GPU").is_none());
+        return;
+    }
+    settings.backend = ProcessingBackend::Gpu;
+    let cancel = AtomicBool::new(false);
+    let mut reader = PairedReader::open(&sequence, Duration::ZERO).unwrap();
+    let pair = reader.next_pair(&cancel).unwrap().unwrap();
+    let mut normal = RecordingFrameRenderer::new(sequence.clone(), settings.clone()).unwrap();
+    let mut timed = RecordingFrameRenderer::new_with_gpu_timing(sequence, settings).unwrap();
+    assert!(timed.gpu_timings().is_none());
+    for width in [128, 256, 256] {
+        let projection = EquirectangularProjection {
+            width,
+            height: width / 2,
+        };
+        let expected = normal.render(&pair, projection, &cancel).unwrap();
+        assert!(normal.gpu_timings().is_none());
+        let measured = timed.render(&pair, projection, &cancel).unwrap();
+        assert_eq!(expected.frame, measured.frame);
+        if let Some(times) = timed.gpu_timings() {
+            assert!(times.radiometry_ms.unwrap() >= 0.);
+            assert!(times.stitch_ms >= 0.);
+            assert!(times.pack_ms.unwrap() >= 0.);
+        }
+    }
+}
+
 #[test]
 fn reusable_exact_frame_rendering_matches_still_export_for_every_layout() {
     use insta360_rs::media::{inspect_frame_dimensions, RecordingFrameRenderer};
+    use insta360_rs::SeamBlend;
     let cancel = AtomicBool::new(false);
     for layout in [Layout::Tracks, Layout::Legacy, Layout::Packed] {
         let directory = tempfile::tempdir().unwrap();
@@ -2363,22 +2412,22 @@ fn reusable_exact_frame_rendering_matches_still_export_for_every_layout() {
         assert_eq!(pair.identity(), identity);
         assert_eq!(pair.a.data(0), originals[0]);
         assert_eq!(pair.b.data(0), originals[1]);
-        let exported = Exporter::new(inputs, settings)
-            .unwrap()
-            .export_frames(
-                directory.path().join("still"),
-                FrameSelection::Indices(vec![0]),
-                ImageExportOptions::default(),
-            )
-            .wait()
-            .unwrap();
-        assert_eq!(
-            output.frame.as_rgb8(),
+        let export = |settings, name: &str| {
+            let exported = Exporter::new(inputs.clone(), settings)
+                .unwrap()
+                .export_frames(
+                    directory.path().join(name),
+                    FrameSelection::Indices(vec![0]),
+                    ImageExportOptions::default(),
+                )
+                .wait()
+                .unwrap();
             image::open(&exported.outputs[0])
                 .unwrap()
                 .to_rgb8()
-                .as_raw()
-        );
+                .into_raw()
+        };
+        assert_eq!(output.frame.as_rgb8(), export(settings.clone(), "still"));
         assert!(matches!(
             renderer.render(&pair, projection, &AtomicBool::new(true)),
             Err(insta360_rs::Error::Cancelled)
@@ -2391,6 +2440,21 @@ fn reusable_exact_frame_rendering_matches_still_export_for_every_layout() {
                 .as_rgb8(),
             output.frame.as_rgb8()
         );
+        // The fixture has a red and a blue eye. Verify the explicit blend
+        // reaches both the preview and export paths on this same source pair.
+        let single = StitchConfig {
+            seam_blend: SeamBlend::SingleBand,
+            ..settings
+        };
+        let preview = RecordingFrameRenderer::new(sequence, single.clone())
+            .unwrap()
+            .render(&pair, projection, &cancel)
+            .unwrap();
+        assert_ne!(
+            preview.frame, output.frame,
+            "{layout:?} ignored single-band blending"
+        );
+        assert_eq!(preview.frame.as_rgb8(), export(single, "single"));
     }
 }
 
@@ -2433,6 +2497,7 @@ fn native_texture_limits_recover_on_cpu_for_auto_renders_and_exports() {
     let projection = config().projection.unwrap();
     let settings = |backend| StitchConfig {
         backend,
+        seam_blend: insta360_rs::SeamBlend::SingleBand,
         ..config()
     };
     let explicit = RecordingFrameRenderer::new(sequence.clone(), settings(ProcessingBackend::Gpu))
@@ -2449,9 +2514,17 @@ fn native_texture_limits_recover_on_cpu_for_auto_renders_and_exports() {
     #[cfg(not(feature = "gpu"))]
     assert_eq!(failure.code, GpuFailureCode::NotCompiled);
 
-    let mut cpu = RecordingFrameRenderer::new(sequence.clone(), config()).unwrap();
+    let mut cpu =
+        RecordingFrameRenderer::new(sequence.clone(), settings(ProcessingBackend::Cpu)).unwrap();
     let reference = cpu.render(&pair, projection, &cancel).unwrap();
     assert!(reference.backend.fallback.is_none());
+    // This pair distinguishes an explicit blend from its automatic two-band
+    // default. Falling back must keep the requested pixels on the CPU.
+    let automatic_blend = RecordingFrameRenderer::new(sequence.clone(), config())
+        .unwrap()
+        .render(&pair, projection, &cancel)
+        .unwrap();
+    assert_ne!(reference.frame, automatic_blend.frame);
     assert!(reference
         .frame
         .as_rgb8()
@@ -3144,7 +3217,7 @@ fn ai_stitching_renders_earlier_and_unregistered_panoramic_cameras() {
 #[test]
 fn retained_seam_geometry_is_exact_pair_bound_and_survives_save_resize() {
     use insta360_rs::media::RecordingFrameRenderer;
-    use insta360_rs::SeamMode;
+    use insta360_rs::{SeamBlend, SeamMode};
     let directory = tempfile::tempdir().unwrap();
     let inputs = fixture(
         directory.path(),
@@ -3221,6 +3294,16 @@ fn retained_seam_geometry_is_exact_pair_bound_and_survives_save_resize() {
             !Arc::ptr_eq(next.stitch_plan.as_ref().unwrap(), &plan),
             "cancelled retained render must not leak its plan to the next pair"
         );
+
+        // A retained preview also identifies the requested rendering recipe.
+        // Even an explicit choice equivalent to Auto for these optics is a change.
+        let mut changed = settings.clone();
+        changed.seam_blend = SeamBlend::TwoBand;
+        let mut changed = RecordingFrameRenderer::new(sequence.clone(), changed).unwrap();
+        assert!(matches!(
+            changed.render_with_stitch_plan(&first, save_size, Arc::clone(&plan), &cancel),
+            Err(insta360_rs::Error::InvalidMedia(_))
+        ));
 
         settings.seam_mode = SeamMode::Fixed;
         let mut fixed = RecordingFrameRenderer::new(sequence.clone(), settings).unwrap();

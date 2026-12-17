@@ -13,7 +13,7 @@ mod recording_corpus;
 use insta360_rs::calibration::synthetic_dual_fisheye_calibration;
 use insta360_rs::{
     CpuStitcher, EquirectangularProjection, Error, LensFrame, Orientation, PanoramaFrame,
-    StitchEngine,
+    SeamBlend, StitchEngine,
 };
 
 #[cfg(feature = "media")]
@@ -95,6 +95,80 @@ fn solid_lens(width: u32, height: u32, color: [u8; 3]) -> LensFrame {
 }
 
 #[test]
+fn automatic_blending_tracks_guard_optics_and_explicit_choices_override_it() {
+    use insta360_rs::calibration::OffsetSource;
+    use insta360_rs::container::InsvMetadata;
+    use insta360_rs::{CalibrationResolver, OpticalSelection};
+
+    // Only the first lens has a bright red patch. Even the corners of this
+    // square (radius <46) stay clear of the overlap (radius about 55). The
+    // two rims agree, so only the wide illumination filter sees the patch
+    // while rendering the seam.
+    let rim = [96, 128, 162];
+    let mut pixels = rim.repeat(128 * 128);
+    for y in 32..96 {
+        for x in 32..96 {
+            pixels[(y * 128 + x) * 3] = 230;
+        }
+    }
+    let lenses = [
+        LensFrame::new(128, 128, pixels).unwrap(),
+        solid_lens(128, 128, rim),
+    ];
+    let projection = EquirectangularProjection {
+        width: 256,
+        height: 128,
+    };
+    let mut cpu = CpuStitcher::new();
+    for (lens_id, expected) in [(107, SeamBlend::SingleBand), (106, SeamBlend::TwoBand)] {
+        let metadata = InsvMetadata {
+            camera_name: Some("Insta360 X4".into()),
+            offsets: vec![common::dual_v6_offset(128, 128, lens_id)],
+            ..InsvMetadata::default()
+        };
+        let calibration = CalibrationResolver::default()
+            .resolve_metadata(
+                &metadata,
+                &OpticalSelection::default(),
+                OffsetSource::Current,
+            )
+            .unwrap();
+        assert_eq!(SeamBlend::Auto.resolve(&calibration), expected);
+        let automatic = cpu.stitch(&lenses, &calibration, projection).unwrap();
+        let [single, two, reset] = [SeamBlend::SingleBand, SeamBlend::TwoBand, SeamBlend::Auto]
+            .map(|blend| {
+                cpu.set_seam_blend(blend);
+                cpu.stitch(&lenses, &calibration, projection).unwrap()
+            });
+        assert_eq!(automatic, reset);
+        assert_eq!(
+            &automatic,
+            if expected == SeamBlend::SingleBand {
+                &single
+            } else {
+                &two
+            }
+        );
+
+        let mut changed = false;
+        for (narrow, wide) in single
+            .as_rgb8()
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(two.as_rgb8().as_chunks::<3>().0)
+        {
+            if narrow != wide {
+                assert_eq!(*narrow, rim);
+                assert_eq!(wide[1..], rim[1..]);
+                changed |= wide[0].abs_diff(rim[0]) >= 4;
+            }
+        }
+        assert!(changed, "lens {lens_id} ignored the illumination band");
+    }
+}
+
+#[test]
 fn prepared_corrections_are_source_deterministic_and_reject_stale_geometry() {
     use insta360_rs::stitch::StitchPlanner;
     use insta360_rs::{FrameMotion, SeamMode};
@@ -158,6 +232,13 @@ fn prepared_corrections_are_source_deterministic_and_reject_stale_geometry() {
         assert!(cpu
             .stitch_with_motion_and_plan(&lenses, &changed, projection, &motion, Some(&plan))
             .is_err());
+        // The low-level correspondence field is independent of final blending.
+        let mut single = cpu.clone();
+        single.set_seam_blend(SeamBlend::SingleBand);
+        let corrected_single = single
+            .stitch_with_motion_and_plan(&lenses, &calibration, projection, &motion, Some(&plan))
+            .unwrap();
+        assert!(error(&corrected_single) < error(&fixed) * 0.9);
         // Output resolution is deliberately absent from plan validation.
         let larger = EquirectangularProjection {
             width: 1024,
@@ -310,23 +391,26 @@ fn masked_source_pixels_do_not_change_cpu_blending() {
         width: 256,
         height: 128,
     };
-    let stitcher = CpuStitcher::new();
-    let render = |exterior| {
-        stitcher
-            .stitch(
-                &common::x5_underwater_lenses_with_exterior(exterior),
-                &calibration,
-                projection,
-            )
-            .expect("masked X5 stitch")
-    };
-    let black_exterior = render(0);
-    let white_exterior = render(255);
-    assert!(black_exterior
-        .as_rgb8()
-        .iter()
-        .all(|channel| *channel == 100));
-    assert_eq!(black_exterior, white_exterior);
+    let mut stitcher = CpuStitcher::new();
+    for blend in [SeamBlend::SingleBand, SeamBlend::TwoBand] {
+        stitcher.set_seam_blend(blend);
+        let render = |exterior| {
+            stitcher
+                .stitch(
+                    &common::x5_underwater_lenses_with_exterior(exterior),
+                    &calibration,
+                    projection,
+                )
+                .expect("masked X5 stitch")
+        };
+        let black_exterior = render(0);
+        let white_exterior = render(255);
+        assert!(black_exterior
+            .as_rgb8()
+            .iter()
+            .all(|channel| *channel == 100));
+        assert_eq!(black_exterior, white_exterior, "{blend:?}");
+    }
 }
 
 #[test]
@@ -393,15 +477,23 @@ fn color_compensation_keeps_bright_lens_hemispheres_visible() {
         width: 256,
         height: 128,
     };
+    let mut cpu = CpuStitcher::new();
     for levels in [[22, 220], [220, 22]] {
         let lenses = levels.map(|level| solid_lens(128, 128, [level; 3]));
-        let panorama = CpuStitcher::new()
-            .stitch(&lenses, &calibration, projection)
-            .expect("unequal exposures stitch");
+        let [single, two] = [SeamBlend::SingleBand, SeamBlend::TwoBand].map(|blend| {
+            cpu.set_seam_blend(blend);
+            cpu.stitch(&lenses, &calibration, projection)
+                .expect("unequal exposures stitch")
+        });
         // Both source images have a strictly positive constant signal. A
         // correction ramp must approach one at its own optical axis; extending
         // a body-latitude ramp into the opposite hemisphere made black wedges.
-        let minimum = *panorama.as_rgb8().iter().min().expect("pixels");
+        let minimum = *single
+            .as_rgb8()
+            .iter()
+            .chain(two.as_rgb8())
+            .min()
+            .expect("pixels");
         assert!(
             minimum >= 20,
             "color compensation erased a valid ray: {minimum}"
@@ -409,10 +501,22 @@ fn color_compensation_keeps_bright_lens_hemispheres_visible() {
         for (column, level) in [(127, levels[0]), (255, levels[1])] {
             let pixel = ((64 * projection.width + column) * 3) as usize;
             assert_eq!(
-                panorama.as_rgb8()[pixel],
+                single.as_rgb8()[pixel],
                 level,
                 "optical axis must stay neutral"
             );
+            assert_eq!(
+                two.as_rgb8()[pixel],
+                level,
+                "optical axis must stay neutral"
+            );
+            // About 66 degrees off-axis only this lens contributes. Both
+            // blends must still correct its exposure toward the pair mean.
+            let shoulder = pixel - 47 * 3;
+            let corrected = single.as_rgb8()[shoulder];
+            assert_eq!(corrected, two.as_rgb8()[shoulder]);
+            let mean = levels[0].midpoint(levels[1]);
+            assert!(corrected.abs_diff(mean) < level.abs_diff(mean));
         }
     }
 }

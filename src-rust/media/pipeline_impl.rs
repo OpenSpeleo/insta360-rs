@@ -724,9 +724,14 @@ impl StitchSession {
     #[cfg(feature = "gpu")]
     fn open_gpu(requested: ProcessingBackend) -> std::result::Result<Self, Box<GpuFailure>> {
         let stitcher = crate::gpu::GpuStitcher::new().map_err(gpu_failure_from_error)?;
+        Ok(Self::from_gpu(stitcher, requested))
+    }
+
+    #[cfg(feature = "gpu")]
+    fn from_gpu(stitcher: crate::gpu::GpuStitcher, requested: ProcessingBackend) -> Self {
         let report = BackendReport::gpu(requested, stitcher.adapter_info().clone());
         let planner = StitchPlanner::with_masks(stitcher.mask_cache());
-        Ok(Self {
+        Self {
             renderer: SessionRenderer::Gpu(Box::new(stitcher)),
             report,
             converters: std::array::from_fn(|_| RgbFrameConverter::default()),
@@ -735,7 +740,7 @@ impl StitchSession {
             planner,
             current_plan: None,
             retained_plan: None,
-        })
+        }
     }
 
     #[cfg(not(feature = "gpu"))]
@@ -744,12 +749,12 @@ impl StitchSession {
     }
 
     fn retry_on_cpu(&mut self, failure: GpuFailure) {
-        let masks = match &self.renderer {
-            SessionRenderer::Cpu(stitcher) => stitcher.mask_cache(),
-            #[cfg(feature = "gpu")]
-            SessionRenderer::Gpu(stitcher) => stitcher.mask_cache(),
-        };
-        self.renderer = SessionRenderer::Cpu(CpuStitcher::with_masks(masks));
+        #[cfg(feature = "gpu")]
+        if let SessionRenderer::Gpu(gpu) = &self.renderer {
+            let mut cpu = CpuStitcher::with_masks(gpu.mask_cache());
+            cpu.set_seam_blend(gpu.seam_blend);
+            self.renderer = SessionRenderer::Cpu(cpu);
+        }
         self.report = BackendReport::cpu_fallback(self.report.requested, failure);
     }
 
@@ -761,9 +766,14 @@ impl StitchSession {
         self.color_lut = lut;
     }
 
-    fn set_seam_mode(&mut self, mode: crate::SeamMode) -> Result<()> {
-        mode.validate_capabilities()?;
-        self.seam_mode = mode;
+    fn configure_seam(&mut self, config: &StitchConfig) -> Result<()> {
+        config.seam_mode.validate_capabilities()?;
+        self.seam_mode = config.seam_mode;
+        match &mut self.renderer {
+            SessionRenderer::Cpu(cpu) => cpu.set_seam_blend(config.seam_blend),
+            #[cfg(feature = "gpu")]
+            SessionRenderer::Gpu(gpu) => gpu.set_seam_blend(config.seam_blend),
+        }
         Ok(())
     }
 
@@ -2663,7 +2673,12 @@ mod tests {
         let render = |first: &ffmpeg::frame::Video| {
             let mut session =
                 StitchSession::try_open(BackendAttempt::Cpu, ProcessingBackend::Cpu, None).unwrap();
-            session.set_seam_mode(SeamMode::Dynamic).unwrap();
+            session
+                .configure_seam(&StitchConfig {
+                    seam_mode: SeamMode::Dynamic,
+                    ..Default::default()
+                })
+                .unwrap();
             let frame = session
                 .stitch(
                     SynchronizedPair {

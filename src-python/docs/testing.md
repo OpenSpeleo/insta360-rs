@@ -4,10 +4,10 @@ The installed extension exercises generated recordings and the three shared
 camera recordings. Each real-camera case reads every original stream, compares
 packet bytes and timing, seeks both lenses and exports a five-frame HEVC/AAC
 movie. The suite checks codec configuration, copied audio and strict decoding.
-macOS also decodes all five frames through AVFoundation. Pass
-`--require-recordings` to make a missing or skipped camera qualification fail
-the run. Hardware encoding runs when the linked SDK and host expose a usable
-encoder.
+macOS also decodes all five frames through AVFoundation. Use
+`python scripts/run-tests.py --require-recordings` from `src-python` with the
+extension installed to make a missing or skipped recording fail the run.
+Hardware encoding runs when the linked SDK and host expose a usable encoder.
 [Fixture setup and qualification commands](../../docs/testing.md#licensed-integration-corpus).
 
 ## Run the tests from a checkout
@@ -140,7 +140,10 @@ FFmpeg creates short two-track recordings with distinguishable colors/patterns,
 AAC audio, and B-frames. Helpers append generated INSV metadata and calibration.
 FFprobe independently checks stream/packet properties; image and video output is
 decoded and inspected. Byte comparisons verify preservation and frame selection
-without depending on encoder output being identical across FFmpeg releases.
+without depending on encoder output being identical across FFmpeg releases. The
+seam blend test renders one frame with each policy. For this fixture, automatic
+and two-band output must have identical RGB pixels, and single-band output must
+differ.
 
 Path assertions require absolute paths and use `Path.samefile()` to check file
 or directory identity, including Unicode filenames. Rust's canonical Windows

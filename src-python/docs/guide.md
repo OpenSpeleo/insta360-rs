@@ -249,6 +249,26 @@ Use `SeamMode.AI.unavailable_reason()` to inspect build support without loading
 a model. See [stitching optimization](../../docs/stitching-optimization.md) for
 the algorithms and qualification boundaries.
 
+To reduce the work per frame, try a single band. It skips low-pass filtering in
+the overlap. Inspect the seam for brightness changes, especially against the sky
+or a smooth wall. The default `SeamBlend.AUTO` chooses the blend for the
+calibrated optics.
+
+```python
+from insta360_rs import RollingShutterCorrection, SeamBlend, StitchConfig, export_frames
+
+config = StitchConfig(seam_blend=SeamBlend.SINGLE_BAND)
+export_frames("recording.insv", "single-band", indices=[0], config=config)
+
+# Keep direction lock and skip sensor readout correction for a second comparison.
+config.rolling_shutter = RollingShutterCorrection.OFF
+export_frames("recording.insv", "global-motion", indices=[0], config=config)
+```
+
+If fast motion causes skew, keep `RollingShutterCorrection.AUTO`. Both settings
+work independently of seam alignment with either renderer and can also be passed
+to `StitchConfig.underwater_photogrammetry()`.
+
 Wheels are intended for macOS ARM64, Windows x86_64, and manylinux x86_64. Their
 FFmpeg runtime is capability-pruned and carries its third-party notices. The
 Rust dependency carries the licensed resource bundle; no vendor library is

@@ -62,16 +62,17 @@ peak. Callers should bound concurrent jobs based on memory, not only CPU count.
 Multiple recordings can be processed concurrently, while one recording should
 retain a single demux order to preserve deterministic track synchronization.
 
-The CPU implementation evaluates projection math per output pixel. X5
-radiometric correction adds two deterministic overlap prepasses sampled every
-eight panorama rows, plus a 25-tap low-frequency sample only where both lenses
-contribute.
+The CPU implementation evaluates projection math per output pixel. Radiometric
+correction uses two deterministic overlap passes sampled every eight panorama
+rows. Two-band blending takes another 25 samples per lens where both lenses
+contribute. Single-band blending skips those filters and retains exposure
+matching, detail weights and housing masks.
 
 The opt-in `wgpu` renderer now moves radiometric estimation, projection,
-sampling, mask/seam evaluation, two-band blending, and video RGB-to-YUV420
-conversion to GPU compute. It uploads decoded YUV420P and 8-bit NV12 directly;
-NV12 uses R8 luma and RG8 interleaved chroma textures with decoded row strides.
-This avoids full-resolution RGB conversion and scalar RGB-to-RGBA packing for
+sampling, mask/seam evaluation, blending and video RGB-to-YUV420 conversion to
+GPU compute. It uploads decoded YUV420P and 8-bit NV12 directly; NV12 uses R8
+luma and RG8 interleaved chroma textures with decoded row strides. This avoids
+full-resolution RGB conversion and scalar RGB-to-RGBA packing for
 hardware-decoded preview frames. Source surfaces still transfer to CPU memory
 before upload; this is not native GPU surface sharing. For
 [10-bit SDR video](sequence-stitching.md#video-precision), the renderer uploads
@@ -137,6 +138,14 @@ preparation. Failed preparation leaves no cached partial pair and preserves the
 first lens's error. Downscaled previews still incur full-resolution source-mask
 and upload costs.
 
+For planar 8-bit and NV12 textures, mask upload also marks 16×16 tiles where all
+weights equal one, including a two-pixel halo for both chroma sitings. Each
+marked tile skips mask interpolation and chroma support reconstruction.
+Feathered and excluded regions keep the exact per-tap tests. These optional bits
+add 7,200 bytes per 3840² mask. A mask that would exceed the device binding
+limit uses the original sampling path. RGB and 10-bit textures retain their
+original explicit interpolation.
+
 GPU preparation validates source texture dimensions, storage-buffer sizes,
 dispatch counts, and representable shader parameters. Allocation and binding
 errors return typed GPU failures before caching resources, allowing callers to
@@ -165,6 +174,87 @@ uses at most eight source-coordinate refinement iterations, with early exit at
 0.05 source pixel movement. CPU/GPU radiometry uses the same sensor correction.
 The disabled path keeps a single projection; there is no CPU panorama detour for
 GPU readout correction.
+
+For each lens, expand its calibrated field of view by the largest rotation
+allowed by the readout table. Below 90° the shortest arcs remain in the same
+quaternion hemisphere and interpolation stays inside that bound. Larger
+rotations disable rejection for that lens. A small outward allowance covers
+rounding and the omni model keeps its existing FOV tolerance. Reject rays
+outside this cone before solving for capture time. On the sphere centered on the
+first lens, the intersection can only extend from the axis separation minus the
+second radius to the first radius. Both color passes round out to the original
+sample grid and preserve summation order.
+
+The GPU compiles sampling pipelines on first use for RGB, planar 8-bit, NV12 or
+10-bit input. Each family shares its two radiometry pipelines across blends and
+retains at most two stitch pipelines. Resizing reuses the programs. Ten-bit byte
+order and chroma layout stay independent for each eye. NV12 reads both chroma
+channels from the same filtered texel.
+
+## Measuring stitch performance
+
+Use a fresh output directory per run and a release build. For example, from the
+SDK root with FFmpeg configured, measure a repeated decoded pair with
+
+```sh
+INSTA360_STITCH_INPUT="$PWD/tests/fixtures/recordings/insta360-x4.insv" \
+INSTA360_STITCH_OUTPUT="$(mktemp -d)/capture" \
+INSTA360_STITCH_TIME=0.5 INSTA360_STITCH_WIDTH=7680 \
+INSTA360_STITCH_MODES=off INSTA360_STITCH_BACKENDS=gpu \
+INSTA360_STITCH_STABILIZATION=auto INSTA360_STITCH_ROLLING_SHUTTER=auto \
+INSTA360_STITCH_SEAM_BLEND=auto INSTA360_STITCH_TIMING_ONLY=1 \
+INSTA360_STITCH_GPU_TIMING=1 INSTA360_STITCH_WARMUP=10 INSTA360_STITCH_SAMPLES=60 \
+cargo run --locked --release --features media,gpu,underwater-ai,ai-stitching --example stitch_diagnostics
+```
+
+`INSTA360_STITCH_ROLLING_SHUTTER` accepts `off` (the diagnostic's historical
+default), `auto` and `required`. The SDK defaults to automatic correction.
+`INSTA360_STITCH_SEAM_BLEND` accepts `auto`, `single-band` and `two-band`.
+Timing-only runs omit diagnostic images. The JSON includes the decoded formats,
+projection, resolved blend, warnings, RGB SHA-256 and repeated-frame equality.
+Verify the selected backend and inspect errors before aggregating samples.
+
+`RecordingFrameRenderer::new_with_gpu_timing` requires the explicit GPU backend.
+It requests optional timestamp queries. `gpu_timings()` returns the sum of four
+radiometry pass durations, stitch time and optional packing time. The report
+uses `null` for unavailable measurements and an empty array when no GPU timing
+was requested for a backend. The normal renderer requests no queries. Timing
+data shares the existing readback and device wait. GPU pass times exclude
+transfers and underwater processing. Warm wall times include rendering and
+readback, exclude decode, checksums and PNG output, and should also be measured
+with timestamps disabled. Use advancing frames to measure playback separately.
+
+### Repeated-pair measurements
+
+On Apple M5 Ultra with Metal, the command above decoded the source pair at
+500,500 µs. The table shows median / nearest-rank p95 wall time in milliseconds
+at 7680×3840. Three release processes per cell alternated between the previous
+renderer and the optimized renderer. Each discarded ten warmups and measured 60
+renders without timestamp queries. Both builds used the same diagnostics and
+blend controls. Every matched pair had identical RGB SHA-256, and repeated
+renders were byte-identical. Each row keeps settings fixed.
+
+| Fixture | Sensor correction | Blend         | Before          | After           |
+| ------- | ----------------- | ------------- | --------------- | --------------- |
+| X4      | Auto              | Auto (single) | 11.625 / 11.811 | 6.463 / 6.656   |
+| X4      | Auto              | Two bands     | 13.597 / 14.139 | 7.503 / 7.707   |
+| X4      | Off               | Auto (single) | 7.833 / 8.752   | 5.599 / 5.750   |
+| X5      | Auto              | Auto (two)    | 16.375 / 16.516 | 10.034 / 10.203 |
+| X5      | Off               | Single band   | 10.375 / 10.575 | 7.962 / 8.185   |
+| X6      | Auto              | Auto (two)    | 29.509 / 30.279 | 23.467 / 24.268 |
+
+The X4 sample has two 1920² lenses with plastic guards. Its output here is
+upscaled. The X5 sample has two 3840² lenses. Both use planar 8-bit inputs. X6
+decodes to planar 10-bit, then uses the still renderer's RGB conversion. These
+results do not measure native 10-bit video export or other GPUs.
+
+For X4 automatic processing, median cold time was 122.5 ms before and 116.3 ms
+after. Maximum process RSS was 505.8 and 505.9 MiB respectively. A separate
+60-sample timestamp run measured median radiometry at 4.227 and 0.874 ms, stitch
+at 4.057 and 2.245 ms, and packing at 0.194 and 0.199 ms. Comparing the two
+optimized X4 automatic-blend rows illustrates the additional speed and quality
+tradeoff of disabling readout correction. The same guard profile already selects
+single-band blending.
 
 ## Exact native random-access previews
 

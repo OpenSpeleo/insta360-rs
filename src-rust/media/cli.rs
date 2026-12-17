@@ -9,8 +9,8 @@ use crate::{
     probe, AudioPolicy, BackendReport, ColorConversion, EffectiveBackend, Environment,
     EquirectangularProjection, ExportResult, FrameSelection, Housing, ImageExportOptions, InputSet,
     LensAccessory, MediaAcceleration, MountingAccessory, ProcessingBackend,
-    RollingShutterCorrection, SeamMode, Stabilization, StitchConfig, UnderwaterColorMode,
-    UnderwaterColorOptions, VideoBitDepth, VideoExportOptions,
+    RollingShutterCorrection, SeamBlend, SeamMode, Stabilization, StitchConfig,
+    UnderwaterColorMode, UnderwaterColorOptions, VideoBitDepth, VideoExportOptions,
 };
 
 use super::{ExportEvent, ExportJob, Exporter, MediaCapabilities, VideoDestination};
@@ -119,6 +119,9 @@ struct StitchArguments {
     /// Optimize seam alignment; off retains the calibrated fixed geometry.
     #[arg(long, value_enum, default_value_t = CliStitchingOptimization::Off)]
     stitching_optimization: CliStitchingOptimization,
+    /// Blend aligned lens colors. Single-band skips low-frequency smoothing for speed.
+    #[arg(long, value_enum, default_value_t = SeamBlend::Auto)]
+    seam_blend: SeamBlend,
     /// Convert identified I-Log to Rec.709 automatically, preserve it, or request conversion explicitly.
     #[arg(long, value_enum, default_value_t = CliColorConversion::Auto)]
     color_conversion: CliColorConversion,
@@ -208,6 +211,7 @@ impl StitchArguments {
                 CliStitchingOptimization::OpticalFlow => SeamMode::OpticalFlow,
                 CliStitchingOptimization::Ai => SeamMode::Ai,
             },
+            seam_blend: self.seam_blend,
             color_plus: self.color_plus,
             deflicker: self.deflicker,
             color_conversion: match self.color_conversion {
@@ -604,7 +608,9 @@ mod tests {
                     }
                     _ => panic!("expected export command"),
                 };
-                assert_eq!(stitch.config().seam_mode, expected);
+                let config = stitch.config();
+                assert_eq!(config.seam_mode, expected);
+                assert_eq!(config.seam_blend, SeamBlend::Auto);
             }
             assert!(Arguments::try_parse_from([
                 "insta360-rs",
@@ -615,6 +621,43 @@ mod tests {
                 "unknown",
             ])
             .is_err());
+        }
+    }
+
+    #[test]
+    fn both_export_commands_select_blending_independently_of_alignment_and_motion() {
+        for command in ["export-frames", "export-video"] {
+            let parse = |blend| {
+                Arguments::try_parse_from([
+                    "insta360-rs",
+                    command,
+                    "source.insv",
+                    "output",
+                    "--stitching-optimization",
+                    "dynamic",
+                    "--rolling-shutter",
+                    "off",
+                    "--seam-blend",
+                    blend,
+                ])
+            };
+            for (value, expected) in [
+                ("auto", SeamBlend::Auto),
+                ("single-band", SeamBlend::SingleBand),
+                ("two-band", SeamBlend::TwoBand),
+            ] {
+                let config = match parse(value).unwrap().command {
+                    Command::ExportFrames { stitch, .. } | Command::ExportVideo { stitch, .. } => {
+                        stitch.config()
+                    }
+                    _ => panic!("expected export command"),
+                };
+                assert_eq!(config.seam_blend, expected);
+                assert_eq!(config.seam_mode, SeamMode::Dynamic);
+                assert_eq!(config.rolling_shutter, RollingShutterCorrection::Off);
+                assert_eq!(config.stabilization, Stabilization::DirectionLock);
+            }
+            assert!(parse("unknown").is_err());
         }
     }
 

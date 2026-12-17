@@ -139,6 +139,22 @@ class ExportValidationTests(unittest.TestCase):
     MEDIA_TOOLS_AVAILABLE, "ffmpeg and ffprobe fixture tools unavailable"
 )
 class FrameExportIntegrationTests(ExportFixtureMixin, unittest.TestCase):
+    def test_seam_blend_changes_exported_pixels_and_preserves_automatic_default(self):
+        # This fixture uses lens 113 with overlapping, differently colored views.
+        def render(blend, name):
+            result = api.export_frames(
+                self.source,
+                self.root / name,
+                indices=[0],
+                config=cpu_config(seam_blend=blend, width=256, height=128),
+            )
+            self.assert_cpu_result(result, 1)
+            return rgb_pixels(result.outputs[0])
+
+        automatic = render(api.SeamBlend.AUTO, "auto")
+        self.assertEqual(automatic, render(api.SeamBlend.TWO_BAND, "two"))
+        self.assertNotEqual(automatic, render(api.SeamBlend.SINGLE_BAND, "single"))
+
     def test_seam_modes_export_real_images_or_report_unavailable_capability(self):
         for name in ("DYNAMIC", "OPTICAL_FLOW", "AI"):
             mode = getattr(api.SeamMode, name)

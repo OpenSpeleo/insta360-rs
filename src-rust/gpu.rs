@@ -2,6 +2,10 @@
 
 use std::sync::{mpsc, Arc, Mutex};
 
+mod sampling;
+mod tiles;
+mod timing;
+pub use timing::GpuPassTimings;
 mod underwater;
 pub(crate) use underwater::GpuUnderwaterProcessor;
 use underwater::{UnderwaterPipelines, UnderwaterResources};
@@ -12,7 +16,7 @@ use crate::calibration::LensProjectionModel;
 use crate::color::CubeLut;
 use crate::motion::readout::MAX_READOUT_POSES;
 use crate::motion::{FrameMotion, ReadoutPoseTable};
-use crate::stitch::{MaskCache, PreparedMasks, PreparedStitchPlan};
+use crate::stitch::{MaskCache, PreparedMasks, PreparedStitchPlan, Visibility};
 use crate::{
     EquirectangularProjection, Error, GpuAdapterInfo, GpuFailure, GpuFailureCode, GpuFailureStage,
     LensFrame, Orientation, PanoramaFrame, ResolvedCalibration, Result, StitchEngine,
@@ -161,6 +165,8 @@ struct FrameParams {
     lut_domain_min_size: [f32; 4],
     lut_domain_scale: [f32; 3],
     output_rgb10: u32,
+    radiometry_rows: [u32; 2],
+    tile_offsets: [u32; 2],
 }
 
 #[repr(C)]
@@ -175,6 +181,7 @@ struct LensParams {
     coefficients: [[f32; 4]; 4],
     compatibility: [f32; 4],
     readout: [f32; 4],
+    visibility: [f32; 4],
 }
 
 /// Stateful portable GPU renderer.
@@ -182,11 +189,10 @@ struct LensParams {
 /// It retains the adapter, device, queue, shaders, sampler, and one reusable
 /// resource set for the active input/output dimensions.
 pub struct GpuStitcher {
+    pub(crate) seam_blend: crate::SeamBlend,
     device: wgpu::Device,
     queue: wgpu::Queue,
-    stitch_pipeline: wgpu::ComputePipeline,
-    radiometry_first_pipeline: wgpu::ComputePipeline,
-    radiometry_second_pipeline: wgpu::ComputePipeline,
+    sampling: sampling::Cache,
     radiometry_means_pipeline: wgpu::ComputePipeline,
     radiometry_slopes_pipeline: wgpu::ComputePipeline,
     rgb_to_yuv_pipeline: wgpu::ComputePipeline,
@@ -195,6 +201,7 @@ pub struct GpuStitcher {
     underwater_pipelines: UnderwaterPipelines,
     sampler: wgpu::Sampler,
     adapter: GpuAdapterInfo,
+    queries: Option<timing::Queries>,
     resources: Mutex<Option<GpuFrameResources>>,
     masks: Arc<MaskCache>,
     color_lut: Option<Arc<CubeLut>>,
@@ -203,6 +210,7 @@ pub struct GpuStitcher {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct GpuResourceKey {
     input_kind: GpuInputKind,
+    single_band: bool,
     output_kind: GpuOutputKind,
     lens_width: u32,
     lens_height: u32,
@@ -213,6 +221,7 @@ struct GpuResourceKey {
 }
 
 struct GpuFrameResources {
+    sampling: sampling::Pipelines,
     key: GpuResourceKey,
     _source_textures: [wgpu::Texture; 2],
     yuv_textures: [[wgpu::Texture; 3]; 2],
@@ -226,6 +235,7 @@ struct GpuFrameResources {
     _second_stats_buffer: wgpu::Buffer,
     output_buffer: wgpu::Buffer,
     readback: wgpu::Buffer,
+    timings: Option<GpuPassTimings>,
     packed_output_buffer: wgpu::Buffer,
     stitch_bind_group: wgpu::BindGroup,
     radiometry_first_bind_group: wgpu::BindGroup,
@@ -256,8 +266,17 @@ impl std::fmt::Debug for GpuStitcher {
 }
 
 impl GpuStitcher {
-    /// Opens a high-performance adapter and compiles the fixed stitch shader.
+    /// Opens a high-performance adapter. Sampling pipelines compile on first use.
     pub fn new() -> Result<Self> {
+        Self::open(false)
+    }
+
+    #[cfg(feature = "media")]
+    pub(crate) fn timings(&self) -> Option<GpuPassTimings> {
+        self.resources.lock().ok()?.as_ref()?.timings
+    }
+
+    pub(crate) fn open(profile: bool) -> Result<Self> {
         let instance = create_instance();
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
             power_preference: wgpu::PowerPreference::HighPerformance,
@@ -277,7 +296,11 @@ impl GpuStitcher {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("insta360-rs stitch device"),
             default_queue: wgpu::QueueDescriptor::default(),
-            required_features: wgpu::Features::empty(),
+            required_features: if profile {
+                adapter.features() & wgpu::Features::TIMESTAMP_QUERY
+            } else {
+                wgpu::Features::empty()
+            },
             required_limits: wgpu::Limits::default(),
             experimental_features: wgpu::ExperimentalFeatures::disabled(),
             memory_hints: wgpu::MemoryHints::Performance,
@@ -294,36 +317,14 @@ impl GpuStitcher {
 
         let out_of_memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let queries = device
+            .features()
+            .contains(wgpu::Features::TIMESTAMP_QUERY)
+            .then(|| timing::Queries::new(&device, &queue));
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("insta360-rs fixed stitch shader"),
             source: wgpu::ShaderSource::Wgsl(include_str!("stitch_gpu.wgsl").into()),
         });
-        let stitch_pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("insta360-rs fixed stitch pipeline"),
-            layout: None,
-            module: &shader,
-            entry_point: Some("stitch"),
-            compilation_options: wgpu::PipelineCompilationOptions::default(),
-            cache: None,
-        });
-        let radiometry_first_pipeline =
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("insta360-rs radiometry first pass"),
-                layout: None,
-                module: &shader,
-                entry_point: Some("radiometry_first"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                cache: None,
-            });
-        let radiometry_second_pipeline =
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("insta360-rs radiometry second pass"),
-                layout: None,
-                module: &shader,
-                entry_point: Some("radiometry_second"),
-                compilation_options: wgpu::PipelineCompilationOptions::default(),
-                cache: None,
-            });
         let radiometry_means_pipeline =
             device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
                 label: Some("insta360-rs radiometry window means pass"),
@@ -369,24 +370,11 @@ impl GpuStitcher {
                 cache: None,
             });
         let underwater_pipelines = UnderwaterPipelines::new(&device);
-        let validation_error = pollster::block_on(validation.pop());
-        let out_of_memory_error = pollster::block_on(out_of_memory.pop());
-        if let Some(error) = validation_error {
-            return Err(gpu_unavailable(
-                GpuFailureCode::ShaderValidation,
-                GpuFailureStage::Preparation,
-                format!("validating the stitch shader failed: {error}"),
-                Some(adapter_info),
-            ));
-        }
-        if let Some(error) = out_of_memory_error {
-            return Err(gpu_unavailable(
-                GpuFailureCode::OutOfMemory,
-                GpuFailureStage::Preparation,
-                format!("allocating GPU pipelines failed: {error}"),
-                Some(adapter_info),
-            ));
-        }
+        check_pipeline_errors(
+            pollster::block_on(validation.pop()),
+            pollster::block_on(out_of_memory.pop()),
+            &adapter_info,
+        )?;
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("insta360-rs source sampler"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
@@ -398,11 +386,10 @@ impl GpuStitcher {
             ..Default::default()
         });
         Ok(Self {
+            seam_blend: crate::SeamBlend::Auto,
             device,
             queue,
-            stitch_pipeline,
-            radiometry_first_pipeline,
-            radiometry_second_pipeline,
+            sampling: sampling::Cache::new(shader),
             radiometry_means_pipeline,
             radiometry_slopes_pipeline,
             rgb_to_yuv_pipeline,
@@ -411,10 +398,16 @@ impl GpuStitcher {
             underwater_pipelines,
             sampler,
             adapter: adapter_info,
+            queries,
             resources: Mutex::new(None),
             masks: Arc::new(MaskCache::default()),
             color_lut: None,
         })
+    }
+
+    /// Selects the overlap blend independently of the prepared seam alignment.
+    pub fn set_seam_blend(&mut self, blend: crate::SeamBlend) {
+        self.seam_blend = blend;
     }
 
     /// Adapter used by this renderer.
@@ -719,15 +712,17 @@ impl GpuStitcher {
         validate_device_limits(&self.device, dimensions, projection, &self.adapter)?;
 
         let fisheye_masks = self.masks.prepare(dimensions, calibration)?;
-        let mask_layout = mask_buffer_layout(
-            fisheye_masks
-                .each_ref()
-                .map(|mask| mask.as_ref().map(|mask| (mask.width, mask.height))),
-        );
-        let mask_bytes = mask_layout.bytes;
-        if mask_bytes > self.device.limits().max_storage_buffer_binding_size
-            || mask_bytes > self.device.limits().max_buffer_size
-        {
+        let mask_sizes = fisheye_masks
+            .each_ref()
+            .map(|mask| mask.as_ref().map(|mask| (mask.width, mask.height)));
+        let mask_layout = mask_buffer_layout(mask_sizes);
+        let limits = self.device.limits();
+        let limit = limits
+            .max_storage_buffer_binding_size
+            .min(limits.max_buffer_size);
+        let (tile_offsets, mask_bytes) =
+            tiles::layout(sources.input_kind(), mask_sizes, mask_layout.bytes, limit);
+        if mask_bytes > limit {
             return Err(gpu_unavailable(
                 GpuFailureCode::UnsupportedLimits,
                 GpuFailureStage::Preparation,
@@ -754,7 +749,11 @@ impl GpuStitcher {
             }
             None => ([0.0; 4], [1.0; 3]),
         };
+        let visibility = Visibility::for_frame(calibration, motion);
+        let rows = Visibility::overlap_rows(visibility, projection.height as usize);
         let frame_params = FrameParams {
+            radiometry_rows: [rows.start as u32, rows.end as u32],
+            tile_offsets,
             output_size: [projection.width, projection.height],
             padding: yuv_layout.map_or([0, 0], |layout| [layout.y_stride, layout.chroma_stride]),
             output_to_camera: orientation_array(motion.correction().inverse()),
@@ -762,7 +761,7 @@ impl GpuStitcher {
                 0.08,
                 projection.height as f32 * 0.25,
                 if radiometry_enabled { 1.0 } else { 0.0 },
-                f32::from(crate::stitch::uses_guard_seam_blend(calibration)),
+                0.0,
             ],
             lut_domain_min_size,
             lut_domain_scale,
@@ -776,6 +775,7 @@ impl GpuStitcher {
                 index,
                 source_metadata(sources, index),
                 motion.readout()[index].as_ref(),
+                visibility[index],
             )
         });
         if lens_params
@@ -793,6 +793,7 @@ impl GpuStitcher {
         let output_size = output_buffer_size(projection)?;
         let key = GpuResourceKey {
             input_kind: sources.input_kind(),
+            single_band: self.seam_blend.resolve(calibration) == crate::SeamBlend::SingleBand,
             output_kind,
             lens_width: dimensions[0].0,
             lens_height: dimensions[0].1,
@@ -875,6 +876,14 @@ impl GpuStitcher {
                         16 + u64::from(mask_layout.offsets[index]) * 4,
                         bytemuck::cast_slice(&mask.weights),
                     );
+                    if tile_offsets[index] != u32::MAX {
+                        let interior = tiles::opaque_tiles(&mask.weights, mask.width, mask.height);
+                        self.queue.write_buffer(
+                            &resources.mask_buffer,
+                            16 + u64::from(tile_offsets[index]) * 4,
+                            bytemuck::cast_slice(&interior),
+                        );
+                    }
                     let chroma = pack_chroma_support(&mask.weights, mask.width, mask.height);
                     self.queue.write_buffer(
                         &resources.mask_buffer,
@@ -910,15 +919,15 @@ impl GpuStitcher {
             });
         let radiometry_workgroups = projection.width.div_ceil(64);
         if radiometry_enabled {
-            for (label, pipeline, bind_group) in [
+            for (index, (label, pipeline, bind_group)) in [
                 (
                     "insta360-rs radiometry first pass",
-                    &self.radiometry_first_pipeline,
+                    &resources.sampling.radiometry[0],
                     &resources.radiometry_first_bind_group,
                 ),
                 (
                     "insta360-rs radiometry second pass",
-                    &self.radiometry_second_pipeline,
+                    &resources.sampling.radiometry[1],
                     &resources.radiometry_second_bind_group,
                 ),
                 (
@@ -931,10 +940,13 @@ impl GpuStitcher {
                     &self.radiometry_slopes_pipeline,
                     &resources.radiometry_slopes_bind_group,
                 ),
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                     label: Some(label),
-                    timestamp_writes: None,
+                    timestamp_writes: self.queries.as_ref().map(|q| q.writes(index as u32)),
                 });
                 pass.set_pipeline(pipeline);
                 pass.set_bind_group(0, bind_group, &[]);
@@ -944,9 +956,9 @@ impl GpuStitcher {
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("insta360-rs stitch pass"),
-                timestamp_writes: None,
+                timestamp_writes: self.queries.as_ref().map(|q| q.writes(timing::STITCH)),
             });
-            pass.set_pipeline(&self.stitch_pipeline);
+            pass.set_pipeline(&resources.sampling.stitch);
             pass.set_bind_group(0, &resources.stitch_bind_group, &[]);
             pass.dispatch_workgroups(
                 projection.width.div_ceil(WORKGROUP_WIDTH),
@@ -977,7 +989,7 @@ impl GpuStitcher {
         } else {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("insta360-rs output packing pass"),
-                timestamp_writes: None,
+                timestamp_writes: self.queries.as_ref().map(|q| q.writes(timing::PACK)),
             });
             let (pipeline, workgroups) = match output_kind {
                 GpuOutputKind::Rgb | GpuOutputKind::Rgb10 => {
@@ -992,6 +1004,16 @@ impl GpuStitcher {
         };
         let readback = &resources.readback;
         encoder.copy_buffer_to_buffer(download, 0, readback, 0, download.size());
+        let packed = output_kind != GpuOutputKind::Rgb10;
+        if let Some(queries) = &self.queries {
+            queries.encode(
+                &mut encoder,
+                readback,
+                download.size(),
+                radiometry_enabled,
+                packed,
+            );
+        }
         let submission = self.queue.submit([encoder.finish()]);
         if let Err(error) = check_submission_errors(
             pollster::block_on(validation.pop()),
@@ -1042,7 +1064,7 @@ impl GpuStitcher {
                     )
                 })?;
 
-            let mapped = slice.get_mapped_range().map_err(|error| {
+            let view = slice.get_mapped_range().map_err(|error| {
                 gpu_processing(
                     GpuFailureCode::Readback,
                     GpuFailureStage::Readback,
@@ -1050,6 +1072,11 @@ impl GpuStitcher {
                     &self.adapter,
                 )
             })?;
+            let (mapped, timestamps) = view.split_at(download.size() as usize);
+            resources.timings = self
+                .queries
+                .as_ref()
+                .and_then(|q| q.decode(timestamps, radiometry_enabled, packed));
             let rendered = match output_kind {
                 GpuOutputKind::Rgb10 => GpuRenderedFrame::Rgb10(mapped.to_vec()),
                 GpuOutputKind::Rgb => {
@@ -1070,7 +1097,7 @@ impl GpuStitcher {
                 }
                 GpuOutputKind::Yuv420 => {
                     let yuv_layout = yuv_layout.expect("YUV output requested a layout");
-                    let data = copy_into_recycled_buffer(&mut resources.yuv_download, &mapped);
+                    let data = copy_into_recycled_buffer(&mut resources.yuv_download, mapped);
                     GpuRenderedFrame::Yuv420(GpuYuv420Output {
                         width: projection.width,
                         height: projection.height,
@@ -1086,7 +1113,7 @@ impl GpuStitcher {
                     })
                 }
             };
-            drop(mapped);
+            drop(view);
             Ok(rendered)
         })();
         readback.unmap();
@@ -1275,11 +1302,17 @@ impl GpuStitcher {
         });
         let readback = self.device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("insta360-rs packed panorama readback"),
-            size: packed_size,
+            size: packed_size
+                + if self.queries.is_some() {
+                    timing::BYTES
+                } else {
+                    0
+                },
             usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let stitch_layout = self.stitch_pipeline.get_bind_group_layout(0);
+        let sampling = self.sampling.prepare(&self.device, key, &self.adapter)?;
+        let stitch_layout = sampling.stitch.get_bind_group_layout(0);
         let lut_values = self
             .color_lut
             .as_ref()
@@ -1315,7 +1348,7 @@ impl GpuStitcher {
                 binding(21, correction_buffer.as_entire_binding()),
             ],
         });
-        let radiometry_first_layout = self.radiometry_first_pipeline.get_bind_group_layout(0);
+        let radiometry_first_layout = sampling.radiometry[0].get_bind_group_layout(0);
         let radiometry_first_bind_group =
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("insta360-rs radiometry first-pass bindings"),
@@ -1337,7 +1370,7 @@ impl GpuStitcher {
                     binding(17, readout_buffer.as_entire_binding()),
                 ],
             });
-        let radiometry_second_layout = self.radiometry_second_pipeline.get_bind_group_layout(0);
+        let radiometry_second_layout = sampling.radiometry[1].get_bind_group_layout(0);
         let radiometry_second_bind_group =
             self.device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("insta360-rs radiometry second-pass bindings"),
@@ -1413,6 +1446,7 @@ impl GpuStitcher {
             None
         };
         Ok(GpuFrameResources {
+            sampling,
             key,
             _source_textures: source_textures,
             yuv_textures,
@@ -1426,6 +1460,7 @@ impl GpuStitcher {
             _second_stats_buffer: second_stats_buffer,
             output_buffer,
             readback,
+            timings: None,
             packed_output_buffer,
             stitch_bind_group,
             radiometry_first_bind_group,
@@ -1600,6 +1635,7 @@ fn gpu_lens_params(
     lens_index: usize,
     source_metadata: [f32; 2],
     readout: Option<&ReadoutPoseTable>,
+    visibility: Visibility,
 ) -> LensParams {
     let mut coefficient_values = [0.0_f32; 16];
     let normalized = lens.polynomial_projection;
@@ -1619,6 +1655,12 @@ fn gpu_lens_params(
     };
     LensParams {
         orientation: orientation_array(lens.orientation),
+        visibility: [
+            visibility.axis[0] as f32,
+            visibility.axis[1] as f32,
+            visibility.axis[2] as f32,
+            visibility.min_dot as f32,
+        ],
         intrinsics: [
             lens.cx as f32,
             lens.cy as f32,
@@ -1690,6 +1732,7 @@ fn gpu_lens_params_are_finite(lens: &LensParams) -> bool {
         lens.coefficients[3],
         lens.compatibility,
         lens.readout,
+        lens.visibility,
     ]
     .into_iter()
     .flatten()
@@ -1732,13 +1775,13 @@ fn source_metadata(sources: GpuSourceFrames<'_>, lens_index: usize) -> [f32; 2] 
         GpuChromaLocation::Left => 0_u32,
         GpuChromaLocation::Center => 1,
     };
-    let precision = match sources {
-        GpuSourceFrames::Yuv10(frames) => 16 | (u32::from(frames[lens_index].big_endian) << 5),
+    let byte_order = match sources {
+        GpuSourceFrames::Yuv10(frames) => u32::from(frames[lens_index].big_endian) << 5,
         _ => 0,
     };
     [
         kind,
-        (range | (matrix << 1) | (chroma << 3) | precision) as f32,
+        (range | (matrix << 1) | (chroma << 3) | byte_order) as f32,
     ]
 }
 
@@ -1944,6 +1987,30 @@ fn rgb_dispatch_size(projection: EquirectangularProjection) -> [u32; 2] {
         projection.width.div_ceil(WORKGROUP_WIDTH),
         projection.height.div_ceil(4).div_ceil(WORKGROUP_HEIGHT),
     ]
+}
+
+fn check_pipeline_errors(
+    validation_error: Option<wgpu::Error>,
+    out_of_memory_error: Option<wgpu::Error>,
+    adapter: &GpuAdapterInfo,
+) -> Result<()> {
+    if let Some(error) = validation_error {
+        return Err(gpu_unavailable(
+            GpuFailureCode::ShaderValidation,
+            GpuFailureStage::Preparation,
+            format!("validating the stitch shader failed: {error}"),
+            Some(adapter.clone()),
+        ));
+    }
+    if let Some(error) = out_of_memory_error {
+        return Err(gpu_unavailable(
+            GpuFailureCode::OutOfMemory,
+            GpuFailureStage::Preparation,
+            format!("allocating GPU pipelines failed: {error}"),
+            Some(adapter.clone()),
+        ));
+    }
+    Ok(())
 }
 
 fn check_submission_errors(
@@ -2417,6 +2484,7 @@ mod tests {
                         mask_bytes: 32,
                         correction_bytes: 48,
                         input_kind: super::GpuInputKind::Rgb,
+                        single_band: false,
                         output_kind: super::GpuOutputKind::Rgb,
                         lens_width: 2,
                         lens_height: 2,
@@ -2614,6 +2682,7 @@ mod tests {
             mask_bytes: 32,
             correction_bytes: 48,
             input_kind: super::GpuInputKind::Rgb,
+            single_band: false,
             output_kind: super::GpuOutputKind::Rgb,
             lens_width: 2,
             lens_height: 2,

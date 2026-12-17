@@ -16,6 +16,7 @@ ENUM_MEMBERS = {
     "RollingShutterCorrection": "AUTO OFF REQUIRED",
     "ProcessingBackend": "AUTO CPU GPU",
     "SeamMode": "FIXED DYNAMIC OPTICAL_FLOW AI",
+    "SeamBlend": "AUTO SINGLE_BAND TWO_BAND",
     "ColorConversion": "AUTO PRESERVE I_LOG_TO_REC709",
     "EffectiveBackend": "CPU GPU UNKNOWN",
     "ImageFormat": "PNG JPEG",
@@ -56,6 +57,7 @@ class ConfigTests(unittest.TestCase):
                 rolling_shutter=None,
                 backend=None,
                 seam_mode=None,
+                seam_blend=None,
                 color_conversion=None,
                 width=None,
                 height=None,
@@ -70,6 +72,7 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(config.rolling_shutter, api.RollingShutterCorrection.AUTO)
             self.assertEqual(config.backend, api.ProcessingBackend.AUTO)
             self.assertEqual(config.seam_mode, api.SeamMode.FIXED)
+            self.assertEqual(config.seam_blend, api.SeamBlend.AUTO)
             self.assertEqual(config.color_conversion, api.ColorConversion.AUTO)
             self.assertIsNone(config.width)
             self.assertIsNone(config.height)
@@ -85,6 +88,7 @@ class ConfigTests(unittest.TestCase):
             "rolling_shutter": "RollingShutterCorrection",
             "backend": "ProcessingBackend",
             "seam_mode": "SeamMode",
+            "seam_blend": "SeamBlend",
             "color_conversion": "ColorConversion",
         }
         for field, enum_name in fields.items():
@@ -140,6 +144,7 @@ class ConfigTests(unittest.TestCase):
             "rolling_shutter",
             "backend",
             "seam_mode",
+            "seam_blend",
             "color_conversion",
         ):
             for value in ("AUTO", 0, api.AudioPolicy.COPY):
@@ -169,6 +174,7 @@ class ConfigTests(unittest.TestCase):
     def test_underwater_preset_defaults(self):
         config = api.StitchConfig.underwater_photogrammetry()
         self.assertEqual(config.seam_mode, api.SeamMode.FIXED)
+        self.assertEqual(config.seam_blend, api.SeamBlend.AUTO)
         self.assertEqual(config.housing, api.Housing.AUTO)
         self.assertEqual(config.environment, api.Environment.UNDERWATER)
         self.assertEqual(config.underwater_color.mode, api.UnderwaterColorMode.OFF)
@@ -178,6 +184,17 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(config.color_conversion, api.ColorConversion.AUTO)
         self.assertIsNone(config.width)
         self.assertIsNone(config.height)
+
+    def test_underwater_preset_keeps_blend_independent_of_alignment_and_motion(self):
+        config = api.StitchConfig.underwater_photogrammetry(
+            seam_mode=api.SeamMode.DYNAMIC,
+            seam_blend=api.SeamBlend.SINGLE_BAND,
+            rolling_shutter=api.RollingShutterCorrection.OFF,
+        )
+        self.assertEqual(config.seam_blend, api.SeamBlend.SINGLE_BAND)
+        self.assertEqual(config.seam_mode, api.SeamMode.DYNAMIC)
+        self.assertEqual(config.rolling_shutter, api.RollingShutterCorrection.OFF)
+        self.assertEqual(config.stabilization, api.Stabilization.DIRECTION_LOCK)
 
     def test_underwater_preset_preserves_rolling_shutter_overrides(self):
         for name in ENUM_MEMBERS["RollingShutterCorrection"].split():

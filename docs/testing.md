@@ -130,6 +130,15 @@ pointers before exposing the directory to consumers.
   error must improve over disabled correction. Check scan direction/crop,
   per-lens timing, zero-motion equivalence, and actual CPU/GPU parity.
 - CPU/GPU geometric equivalence within interpolation tolerance.
+- Compare visibility bounds with independently rotated rays at intermediate
+  sensor times. Check the original sample grid, wide rotations, non-opposing
+  lenses and capture-time FOV crossings.
+- Compare automatic and explicit seam blends with synthetic guarded and bare
+  lenses, masked chroma neighbors and unequal exposures. Switch blends on the
+  same renderer. Verify preview and still export on each decoded layout.
+- Repeat the [GPU benchmark](performance.md#measuring-stitch-performance) at
+  identical settings. Check frame hashes before comparing timings. Treat
+  unavailable timestamps separately from a skipped pass.
 - Color correction under exact panorama rotations, cyclic gain interpolation,
   exclusion of masked pixels from low-frequency blending, GPU smoothing at
   widths smaller than its kernel, and RGB outputs with odd heights.

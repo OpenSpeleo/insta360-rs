@@ -61,6 +61,13 @@ conversion fallback for P010.
   original directories. Changed entries stay in place and can prevent a retry.
   Non-GPU errors end the job.
 
+With `media,gpu`, `RecordingFrameRenderer::new_with_gpu_timing` accepts an
+explicit GPU request. Its `gpu_timings()` returns an optional
+`gpu::GpuPassTimings` after a successful stitch. The ordinary constructor leaves
+profiling off. See
+[measurement details](performance.md#measuring-stitch-performance) for supported
+intervals and hardware limitations.
+
 The rendering backend is independent of MNN inference backend selection. A CPU
 renderer can consume AI corrections computed through Metal or Vulkan; inspect
 the model/session inference-backend methods for that separate capability.
@@ -80,6 +87,21 @@ CLI exports use `--stitching-optimization off|dynamic|optical-flow|ai` (default
 through `StitchConfig(seam_mode=...)`; each member provides
 `unavailable_reason()`. Construction preserves an unavailable typed choice for
 inspection; export validates its execution prerequisites.
+
+`StitchConfig::seam_blend` selects `SeamBlend::{Auto,SingleBand,TwoBand}` on CPU
+and GPU. `SingleBand` blends corrected colors directly using the detail weights.
+`TwoBand` additionally smooths illumination across the overlap.
+`SeamBlend::Auto.resolve(&calibration)` returns the choice for a
+`ResolvedCalibration`. It selects a single band for the recognized plastic guard
+pair (lens type 107) and two bands otherwise. Explicit choices override this
+policy without changing alignment, stabilization or masking. Low-level callers
+can use `CpuStitcher::set_seam_blend` or `GpuStitcher::set_seam_blend`.
+
+Existing serialized configurations without `seam_blend` keep `Auto`. For
+exhaustive Rust struct literals, add `seam_blend: SeamBlend::Auto` or use
+`..StitchConfig::default()`. CLI and Python callers can select the same
+[blend options](settings.md#seam-alignment-and-blending) with `--seam-blend` and
+`StitchConfig(seam_blend=...)`.
 
 `StitchConfig::stabilization` accepts `Off`, `FlowState` (level with the
 recorded heading), and `DirectionLock` (the default, with a fixed heading).

@@ -1,3 +1,7 @@
+// RGB, planar 8-bit, NV12, or 10-bit (per-lens layout and endianness).
+override INPUT_KIND: u32 = 0u;
+override SINGLE_BAND: bool = false;
+
 struct FrameParams {
     output_size: vec2<u32>,
     _padding0: vec2<u32>,
@@ -6,6 +10,8 @@ struct FrameParams {
     lut_domain_min_size: vec4<f32>,
     lut_domain_scale: vec3<f32>,
     output_rgb10: u32,
+    radiometry_rows: vec2<u32>,
+    tile_offsets: vec2<u32>,
 };
 
 struct LensParams {
@@ -21,6 +27,7 @@ struct LensParams {
     coefficients3: vec4<f32>,
     compatibility: vec4<f32>,
     readout: vec4<f32>,
+    visibility: vec4<f32>,
 };
 
 struct PreparedMasks {
@@ -247,7 +254,7 @@ fn project_camera(lens: LensParams, ray: vec3<f32>, clip: bool) -> vec3<f32> {
 // Ten-bit texels arrive as unmodified byte pairs in RG8 or RGBA8.
 // Reassemble each word before interpolation so filtering cannot round its bytes.
 fn read_yuv_component(bytes: vec2<f32>, metadata: u32, interleaved: bool) -> f32 {
-    if (metadata & 16u) == 0u { return bytes.x; }
+    if INPUT_KIND != 3u { return bytes.x; }
     let pair = vec2<u32>(round(bytes * 255.0));
     let word = select(pair.x | (pair.y << 8u), pair.y | (pair.x << 8u), (metadata & 32u) != 0u);
     return f32((word >> select(0u, 6u, interleaved)) & 1023u) / 1023.0;
@@ -256,7 +263,7 @@ fn read_yuv_component(bytes: vec2<f32>, metadata: u32, interleaved: bool) -> f32
 fn yuv_to_rgb(yuv: vec3<f32>, metadata: u32) -> vec3<f32> {
     let full_range = (metadata & 1u) != 0u;
     let matrix = (metadata >> 1u) & 3u;
-    let maximum = select(255.0, 1023.0 / 4.0, (metadata & 16u) != 0u);
+    let maximum = select(255.0, 1023.0 / 4.0, INPUT_KIND == 3u);
     var y = yuv.x;
     var cb = yuv.y - (128.0 / maximum);
     var cr = yuv.z - (128.0 / maximum);
@@ -288,7 +295,7 @@ fn yuv_to_rgb(yuv: vec3<f32>, metadata: u32) -> vec3<f32> {
     return clamp(color, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
-fn sample_yuv420(lens_index: u32, source: vec2<f32>) -> vec3<f32> {
+fn sample_yuv420(lens_index: u32, source: vec2<f32>, masked: bool) -> vec3<f32> {
     let lens = lenses[lens_index];
     let dimensions = lens.source.xy;
     let metadata = u32(round(lens.source.w));
@@ -301,34 +308,29 @@ fn sample_yuv420(lens_index: u32, source: vec2<f32>) -> vec3<f32> {
     chroma_source.y = (source.y - 0.5) * 0.5;
     let chroma_dimensions = ceil(dimensions * 0.5);
     let chroma_coordinate = (chroma_source + vec2<f32>(0.5)) / chroma_dimensions;
-    let ten_bit = (metadata & 16u) != 0u;
-    let interleaved = lens.source.z >= 1.5;
+    let ten_bit = INPUT_KIND == 3u;
+    let interleaved = INPUT_KIND == 2u || (ten_bit && lens.source.z >= 1.5);
     let neutral = select(128.0 / 255.0, 512.0 / 1023.0, ten_bit);
     var yuv = vec3<f32>(64.0 / 1023.0, neutral, neutral);
     if !ten_bit {
         if lens_index == 0u {
-            yuv = vec3<f32>(
-                textureSampleLevel(first_y_texture, source_sampler, luma_coordinate, 0.0).r,
-                textureSampleLevel(first_u_texture, source_sampler, chroma_coordinate, 0.0).r,
-                textureSampleLevel(first_v_texture, source_sampler, chroma_coordinate, 0.0).r,
-            );
+            yuv.x = textureSampleLevel(first_y_texture, source_sampler, luma_coordinate, 0.0).r;
+            let uv = textureSampleLevel(first_u_texture, source_sampler, chroma_coordinate, 0.0).rg;
+            yuv.y = uv.x;
+            yuv.z = uv.y;
+            if !interleaved {
+                yuv.z = textureSampleLevel(first_v_texture, source_sampler, chroma_coordinate, 0.0).r;
+            }
         } else {
-            yuv = vec3<f32>(
-                textureSampleLevel(second_y_texture, source_sampler, luma_coordinate, 0.0).r,
-                textureSampleLevel(second_u_texture, source_sampler, chroma_coordinate, 0.0).r,
-                textureSampleLevel(second_v_texture, source_sampler, chroma_coordinate, 0.0).r,
-            );
-        }
-        if lens.source.z >= 1.5 {
-            // NV12 stores U and V in the two channels of one chroma texel.
-            if lens_index == 0u {
-                yuv.z = textureSampleLevel(first_u_texture, source_sampler, chroma_coordinate, 0.0).g;
-            } else {
-                yuv.z = textureSampleLevel(second_u_texture, source_sampler, chroma_coordinate, 0.0).g;
+            yuv.x = textureSampleLevel(second_y_texture, source_sampler, luma_coordinate, 0.0).r;
+            let uv = textureSampleLevel(second_u_texture, source_sampler, chroma_coordinate, 0.0).rg;
+            yuv.y = uv.x;
+            yuv.z = uv.y;
+            if !interleaved {
+                yuv.z = textureSampleLevel(second_v_texture, source_sampler, chroma_coordinate, 0.0).r;
             }
         }
     }
-    let masked = masks.offsets[lens_index] != 0xffffffffu;
     if ten_bit || masked {
         let position = clamp(chroma_source, vec2<f32>(0.0), chroma_dimensions - vec2<f32>(1.0));
         let low = vec2<u32>(floor(position));
@@ -459,12 +461,9 @@ fn corrected_direction(direction: vec3<f32>) -> vec3<f32> {
         vec3<f32>(sin(angle) * cos(p), sin(angle) * sin(p), cos(angle)));
 }
 
-fn sample_source_unmasked(lens_index: u32, source: vec2<f32>) -> vec3<f32> {
+fn sample_rgb(lens_index: u32, source: vec2<f32>) -> vec3<f32> {
     let lens = lenses[lens_index];
     let dimensions = lens.source.xy;
-    if lens.source.z >= 0.5 {
-        return sample_yuv420(lens_index, source);
-    }
     let coordinate = (source + vec2<f32>(0.5)) / dimensions;
     if lens_index == 0u {
         return textureSampleLevel(first_texture, source_sampler, coordinate, 0.0).rgb;
@@ -474,12 +473,12 @@ fn sample_source_unmasked(lens_index: u32, source: vec2<f32>) -> vec3<f32> {
 
 // Retain partially supported bilinear footprints without admitting masked RGB
 // taps. Feather alpha remains a separate interpolated distance-field weight.
-fn sample_source(lens_index: u32, source: vec2<f32>) -> vec3<f32> {
-    if masks.offsets[lens_index] == 0xffffffffu {
-        return sample_source_unmasked(lens_index, source);
+fn sample_source(lens_index: u32, source: vec2<f32>, masked: bool) -> vec3<f32> {
+    if INPUT_KIND != 0u {
+        return sample_yuv420(lens_index, source, masked);
     }
-    if lenses[lens_index].source.z >= 0.5 {
-        return sample_yuv420(lens_index, source);
+    if !masked {
+        return sample_rgb(lens_index, source);
     }
     let low = floor(source);
     let high = ceil(source);
@@ -491,7 +490,7 @@ fn sample_source(lens_index: u32, source: vec2<f32>) -> vec3<f32> {
     var support = 0.0;
     for (var tap = 0u; tap < 4u; tap += 1u) {
         if weights[tap] > 0.0 && mask_pixel_weight(lens_index, vec2<u32>(positions[tap])) > 0.0 {
-            color += sample_source_unmasked(lens_index, positions[tap]) * weights[tap];
+            color += sample_rgb(lens_index, positions[tap]) * weights[tap];
             support += weights[tap];
         }
     }
@@ -506,6 +505,16 @@ fn chroma_supported(lens_index: u32, cell: u32) -> bool {
 
 fn mask_pixel_weight(lens_index: u32, source: vec2<u32>) -> f32 {
     return bitcast<f32>(masks.words[masks.offsets[lens_index] + source.y * u32(lenses[lens_index].source.x) + source.x]);
+}
+
+fn needs_mask(lens_index: u32, source: vec2<f32>) -> bool {
+    if masks.offsets[lens_index] == 0xffffffffu { return false; }
+    if INPUT_KIND == 0u || INPUT_KIND == 3u { return true; }
+    let offset = frame.tile_offsets[lens_index];
+    if offset == 0xffffffffu { return true; }
+    let tile = vec2<u32>(source) / 16u;
+    let index = tile.y * ((u32(lenses[lens_index].source.x) + 15u) / 16u) + tile.x;
+    return (masks.words[offset + index / 32u] & (1u << (index % 32u))) == 0u;
 }
 
 fn mask_weight(lens_index: u32, source: vec2<f32>) -> f32 {
@@ -549,6 +558,11 @@ fn project_sample(lens_index: u32, direction: vec3<f32>) -> ProjectedSample {
     var previous_source = vec2<f32>(0.0);
     var capture_direction = direction;
     if lens.readout.x >= 2.0 {
+        // This cone contains every possible capture pose. Check the exact
+        // calibrated FOV after the source-coordinate solve as usual.
+        if dot(lens.visibility.xyz, direction) < lens.visibility.w {
+            return ProjectedSample(vec3<f32>(0.0), vec2<f32>(0.0), 0.0, 0.0, 0u);
+        }
         capture_direction = rotate_vector(readout_rotation(lens_index, lens.source.xy * 0.5 - vec2<f32>(0.5)), direction);
     }
     var converged = false;
@@ -574,6 +588,7 @@ fn project_sample(lens_index: u32, direction: vec3<f32>) -> ProjectedSample {
         || source.x > lens.source.x - 1.0 || source.y > lens.source.y - 1.0 {
         return ProjectedSample(vec3<f32>(0.0), source, 0.0, 0.0, 0u);
     }
+    let masked = needs_mask(lens_index, source);
     var detail_weight = 1.0;
     var illumination_weight = 1.0;
     if lens.model_meta.y != 0u {
@@ -600,7 +615,7 @@ fn project_sample(lens_index: u32, direction: vec3<f32>) -> ProjectedSample {
         }
         detail_weight = edge_weight;
         illumination_weight = edge_weight;
-    } else {
+    } else if masked {
         let validity = mask_weight(lens_index, source);
         detail_weight *= validity;
         illumination_weight *= validity;
@@ -609,7 +624,7 @@ fn project_sample(lens_index: u32, direction: vec3<f32>) -> ProjectedSample {
         return ProjectedSample(vec3<f32>(0.0), source, 0.0, 0.0, 0u);
     }
     return ProjectedSample(
-        sample_source(lens_index, source), source,
+        sample_source(lens_index, source, masked), source,
         detail_weight, illumination_weight, 1u,
     );
 }
@@ -639,12 +654,13 @@ struct ColorMeans {
 fn first_window_means(column: u32) -> ColorMeans {
     let width = frame.output_size.x;
     let window_width = max(width / 5u, 1u);
-    let half_window = window_width / 2u;
+    let start = (column + width - window_width / 2u) % width;
     var first_sum = vec3<f32>(0.0);
     var second_sum = vec3<f32>(0.0);
     var count = 0.0;
     for (var offset = 0u; offset < window_width; offset += 1u) {
-        let source = (column + width + offset - half_window) % width;
+        let index = start + offset;
+        let source = select(index, index - width, index >= width);
         let first = slopes[source * 2u];
         let second = slopes[source * 2u + 1u];
         first_sum += first.xyz;
@@ -661,12 +677,13 @@ fn first_window_means(column: u32) -> ColorMeans {
 fn second_window_means(column: u32) -> ColorMeans {
     let width = frame.output_size.x;
     let window_width = max(width / 5u, 1u);
-    let half_window = window_width / 2u;
+    let start = (column + width - window_width / 2u) % width;
     var first_sum = vec3<f32>(0.0);
     var second_sum = vec3<f32>(0.0);
     var count = 0.0;
     for (var offset = 0u; offset < window_width; offset += 1u) {
-        let source = (column + width + offset - half_window) % width;
+        let index = start + offset;
+        let source = select(index, index - width, index >= width);
         let first = second_stats[source * 2u];
         let second = second_stats[source * 2u + 1u];
         first_sum += first.xyz;
@@ -695,7 +712,7 @@ fn radiometry_first(@builtin(global_invocation_id) id: vec3<u32>) {
     var first_sum = vec3<f32>(0.0);
     var second_sum = vec3<f32>(0.0);
     var count = 0.0;
-    for (var row = 0u; row < frame.output_size.y; row += 8u) {
+    for (var row = frame.radiometry_rows.x; row < frame.radiometry_rows.y; row += 8u) {
         // Statistics use a sphere whose north pole is the first lens axis.
         let direction = rotate_vector(
             lenses[0].orientation * vec4<f32>(1.0, -1.0, -1.0, -1.0),
@@ -733,7 +750,7 @@ fn radiometry_second(@builtin(global_invocation_id) id: vec3<u32>) {
     var first_sum = vec3<f32>(0.0);
     var second_sum = vec3<f32>(0.0);
     var count = 0.0;
-    for (var row = 0u; row < frame.output_size.y; row += 8u) {
+    for (var row = frame.radiometry_rows.x; row < frame.radiometry_rows.y; row += 8u) {
         let direction = rotate_vector(
             lenses[0].orientation * vec4<f32>(1.0, -1.0, -1.0, -1.0),
             panorama_direction(column, row),
@@ -834,10 +851,6 @@ fn camera_position(direction: vec3<f32>) -> vec2<f32> {
     );
 }
 
-fn bilinear_mask_weight(lens_index: u32, source: vec2<f32>, maximum: vec2<f32>) -> f32 {
-    return mask_weight(lens_index, min(source, maximum));
-}
-
 fn low_frequency(lens_index: u32, source: vec2<f32>) -> vec3<f32> {
     let offsets = array<f32, 5>(-64.0, -32.0, 0.0, 32.0, 64.0);
     let weights = array<f32, 5>(1.0, 4.0, 6.0, 4.0, 1.0);
@@ -849,16 +862,18 @@ fn low_frequency(lens_index: u32, source: vec2<f32>) -> vec3<f32> {
             let position = clamp(
                 source + vec2<f32>(offsets[x], offsets[y]), vec2<f32>(0.0), maximum,
             );
-            let weight = weights[x] * weights[y] * bilinear_mask_weight(lens_index, position, maximum);
+            let masked = needs_mask(lens_index, position);
+            var weight = weights[x] * weights[y];
+            if masked { weight *= mask_weight(lens_index, position); }
             if weight <= 0.0 {
                 continue;
             }
-            result += sample_source(lens_index, position) * weight;
+            result += sample_source(lens_index, position, masked) * weight;
             total_weight += weight;
         }
     }
     if total_weight <= 0.0 {
-        return sample_source(lens_index, source);
+        return sample_source(lens_index, source, needs_mask(lens_index, source));
     }
     return result / total_weight;
 }
@@ -1014,7 +1029,7 @@ fn stitch(@builtin(global_invocation_id) id: vec3<u32>) {
         let second_color = second.color * second_gain;
         let detail_total = first.detail_weight + second.detail_weight;
         let illumination_total = first.illumination_weight + second.illumination_weight;
-        if frame.feather_dead_zone.w > 0.5 {
+        if SINGLE_BAND {
             if detail_total > 0.0 {
                 color = (first_color * first.detail_weight + second_color * second.detail_weight) / detail_total;
             } else {

@@ -1,4 +1,4 @@
-use insta360_rs::{RollingShutterCorrection, StitchConfig};
+use insta360_rs::{RollingShutterCorrection, SeamBlend, SeamMode, StitchConfig};
 
 #[test]
 fn projection_requires_an_exact_representable_two_to_one_ratio() {
@@ -35,4 +35,33 @@ fn older_configs_default_readout_policy_and_new_policies_round_trip() {
             serde_json::from_slice(&serde_json::to_vec(&config).unwrap()).unwrap();
         assert_eq!(restored, config);
     }
+}
+
+#[test]
+fn seam_blend_defaults_for_older_configs_and_round_trips_independently_of_alignment() {
+    let mut encoded = serde_json::to_value(StitchConfig::default()).unwrap();
+    assert_eq!(encoded["seam_blend"], "Auto");
+    encoded.as_object_mut().unwrap().remove("seam_blend");
+    let restored: StitchConfig = serde_json::from_value(encoded.clone()).unwrap();
+    assert_eq!(restored.seam_blend, SeamBlend::Auto);
+
+    for (name, blend) in [
+        ("Auto", SeamBlend::Auto),
+        ("SingleBand", SeamBlend::SingleBand),
+        ("TwoBand", SeamBlend::TwoBand),
+    ] {
+        let config = StitchConfig {
+            seam_mode: SeamMode::OpticalFlow,
+            seam_blend: blend,
+            ..StitchConfig::default()
+        };
+        let value = serde_json::to_value(&config).unwrap();
+        assert_eq!(value["seam_blend"], name);
+        assert_eq!(
+            serde_json::from_value::<StitchConfig>(value).unwrap(),
+            config
+        );
+    }
+    encoded["seam_blend"] = serde_json::json!("OpticalFlow");
+    assert!(serde_json::from_value::<StitchConfig>(encoded).is_err());
 }

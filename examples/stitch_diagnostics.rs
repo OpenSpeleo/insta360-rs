@@ -3,13 +3,14 @@
 
 #[cfg(feature = "media")]
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    use insta360_rs::calibration::OffsetSource;
-    use insta360_rs::media::{NativeColorProcessor, RecordingFrameRenderer};
+    use insta360_rs::media::{
+        resolve_chapter_calibration, NativeColorProcessor, RecordingFrameRenderer,
+    };
     use insta360_rs::staging::{DirectoryPlan, WritableFile};
     use insta360_rs::stitch::diagnostics;
     use insta360_rs::{
-        CalibrationResolver, ColorConversion, EquirectangularProjection, InputSet, PairedReader,
-        ProcessingBackend, RecordingSequence, RollingShutterCorrection, SeamMode, Stabilization,
+        ColorConversion, EquirectangularProjection, InputSet, PairedReader, ProcessingBackend,
+        RecordingSequence, RollingShutterCorrection, SeamBlend, SeamMode, Stabilization,
         StitchConfig, UnderwaterColorOptions,
     };
     use std::io::{Read, Seek, SeekFrom};
@@ -68,25 +69,36 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let pair = reader
         .next_pair(&cancel)?
         .ok_or("no frame at diagnostic timestamp")?;
+    let setting = |name, default: &str| std::env::var(name).unwrap_or_else(|_| default.into());
+    let rolling_shutter = match setting("INSTA360_STITCH_ROLLING_SHUTTER", "off").as_str() {
+        "off" => RollingShutterCorrection::Off,
+        "auto" => RollingShutterCorrection::Auto,
+        "required" => RollingShutterCorrection::Required,
+        _ => return Err("expected off, auto or required for rolling shutter".into()),
+    };
+    let seam_blend = match setting("INSTA360_STITCH_SEAM_BLEND", "auto").as_str() {
+        "auto" => SeamBlend::Auto,
+        "single-band" => SeamBlend::SingleBand,
+        "two-band" => SeamBlend::TwoBand,
+        _ => return Err("expected auto, single-band or two-band for seam blend".into()),
+    };
+    let flag = |name| match setting(name, "0").as_str() {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(format!("{name} must be 0 or 1")),
+    };
+    let timing_only = flag("INSTA360_STITCH_TIMING_ONLY")?;
+    let gpu_timing = flag("INSTA360_STITCH_GPU_TIMING")?;
     let config = StitchConfig {
         color_conversion: ColorConversion::Preserve,
         stabilization,
-        rolling_shutter: RollingShutterCorrection::Off,
+        rolling_shutter,
+        seam_blend,
         ..Default::default()
     };
     let metadata = &sequence.chapters[pair.chapter_index].inspection.metadata;
-    let calibration = CalibrationResolver::new(config.calibration_policy).resolve_metadata(
-        metadata,
-        &config.optical_selection(),
-        OffsetSource::Current,
-    )?;
-    let mut native = NativeColorProcessor::new(
-        sequence.clone(),
-        ColorConversion::Preserve,
-        UnderwaterColorOptions::default(),
-    )?;
-    let lenses = native.process(&pair, None, &cancel)?;
-    let diagnostics = diagnostics::inspect(&lenses, &calibration, projection)?;
+    let calibration =
+        resolve_chapter_calibration(&sequence.chapters[pair.chapter_index], &config, &cancel)?;
     let directory = directory.prepare()?;
     let save = |name: String,
                 width: u32,
@@ -103,39 +115,48 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         file.finish()?.publish_noclobber(name.as_ref())?;
         Ok(())
     };
-    for (index, source) in lenses.iter().enumerate() {
-        save(
-            format!("source-{index}.png"),
-            source.width(),
-            source.height(),
-            source.as_rgb8(),
+    if !timing_only {
+        let mut native = NativeColorProcessor::new(
+            sequence.clone(),
+            ColorConversion::Preserve,
+            UnderwaterColorOptions::default(),
         )?;
-        let mask = &diagnostics.source_masks[index];
-        save(
-            format!("mask-{index}.png"),
-            mask.width(),
-            mask.height(),
-            mask.as_rgb8(),
-        )?;
-        let projected = &diagnostics.projected[index];
-        save(
-            format!("projected-{index}.png"),
-            projected.width(),
-            projected.height(),
-            projected.as_rgb8(),
-        )?;
-    }
-    for (name, frame) in [
-        ("ownership", diagnostics.ownership),
-        ("detail-weights", diagnostics.detail_weights),
-        ("illumination-weights", diagnostics.illumination_weights),
-    ] {
-        save(
-            format!("{name}.png"),
-            frame.width(),
-            frame.height(),
-            frame.as_rgb8(),
-        )?;
+        let lenses = native.process(&pair, None, &cancel)?;
+        let diagnostics = diagnostics::inspect(&lenses, &calibration, projection)?;
+        for (index, source) in lenses.iter().enumerate() {
+            save(
+                format!("source-{index}.png"),
+                source.width(),
+                source.height(),
+                source.as_rgb8(),
+            )?;
+            let mask = &diagnostics.source_masks[index];
+            save(
+                format!("mask-{index}.png"),
+                mask.width(),
+                mask.height(),
+                mask.as_rgb8(),
+            )?;
+            let projected = &diagnostics.projected[index];
+            save(
+                format!("projected-{index}.png"),
+                projected.width(),
+                projected.height(),
+                projected.as_rgb8(),
+            )?;
+        }
+        for (name, frame) in [
+            ("ownership", diagnostics.ownership),
+            ("detail-weights", diagnostics.detail_weights),
+            ("illumination-weights", diagnostics.illumination_weights),
+        ] {
+            save(
+                format!("{name}.png"),
+                frame.width(),
+                frame.height(),
+                frame.as_rgb8(),
+            )?;
+        }
     }
     let mut results = Vec::new();
     for mode in modes.split(',') {
@@ -155,7 +176,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let start = Instant::now();
             let run = (|| -> insta360_rs::Result<_> {
-                let mut renderer = RecordingFrameRenderer::new(
+                let constructor = RecordingFrameRenderer::new;
+                #[cfg(feature = "gpu")]
+                let constructor = if gpu_timing && backend == ProcessingBackend::Gpu {
+                    RecordingFrameRenderer::new_with_gpu_timing
+                } else {
+                    constructor
+                };
+                #[cfg(feature = "gpu")]
+                let mut gpu_samples = Vec::new();
+                #[cfg(not(feature = "gpu"))]
+                let gpu_samples = Vec::<serde_json::Value>::new();
+                let mut renderer = constructor(
                     sequence.clone(),
                     StitchConfig {
                         seam_mode,
@@ -172,22 +204,29 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     let repeated = renderer.render(&pair, projection, &cancel)?;
                     if iteration >= warmup {
                         durations.push(started.elapsed().as_secs_f64() * 1000.0);
+                        #[cfg(feature = "gpu")]
+                        if gpu_timing && backend == ProcessingBackend::Gpu {
+                            gpu_samples.push(renderer.gpu_timings());
+                        }
                     }
                     identical &= frame.frame == repeated.frame;
                 }
-                Ok((frame, cold_ms, durations, identical))
+                Ok((frame, cold_ms, durations, identical, gpu_samples))
             })();
             match run {
-                Ok((frame, cold_ms, durations, identical)) => {
-                    save(
-                        format!("{mode}-{label}.png"),
-                        frame.frame.width(),
-                        frame.frame.height(),
-                        frame.frame.as_rgb8(),
-                    )?;
+                Ok((frame, cold_ms, durations, identical, gpu_samples)) => {
+                    if !timing_only {
+                        save(
+                            format!("{mode}-{label}.png"),
+                            frame.frame.width(),
+                            frame.frame.height(),
+                            frame.frame.as_rgb8(),
+                        )?;
+                    }
                     results.push(serde_json::json!({"mode": mode, "backend": frame.backend, "info": frame.info,
                         "confidenceCoverage": frame.stitch_plan.as_ref().map(|plan| plan.confidence_coverage()),
-                        "coldMs": cold_ms, "warmMs": durations.iter().sum::<f64>() / durations.len() as f64, "warmSamplesMs": durations, "repeatIdentical": identical}));
+                        "rgbSha256": insta360_rs::assets::sha256(frame.frame.as_rgb8()).to_hex(),
+                        "gpuPassTimings": gpu_samples, "coldMs": cold_ms, "warmMs": durations.iter().sum::<f64>() / durations.len() as f64, "warmSamplesMs": durations, "repeatIdentical": identical}));
                 }
                 Err(error) => results.push(
                     serde_json::json!({"mode": mode, "backend": label, "error": error.to_string()}),
@@ -208,6 +247,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "requestedSeconds": seconds, "timestampMicros": pair.timestamp_micros,
         "sourceTimestampMicros": pair.source_timestamp_micros,
         "camera": metadata.camera_name, "firmware": metadata.firmware,
+        "projection": projection, "gpuTimingRequested": gpu_timing,
+        "resolvedSeamBlend": seam_blend.resolve(&calibration),
+        "sourceFormats": [format!("{:?}",pair.a.format()), format!("{:?}",pair.b.format())],
         "samples": samples, "warmup": warmup, "debugAssertions": cfg!(debug_assertions),
         "diagnosticOrientation": "Source masks, per-lens projections and ownership are unstabilized; rendered mode images use config.stabilization",
         "crop": metadata.crop_window, "calibration": calibration, "config": config, "results": results,

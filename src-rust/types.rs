@@ -495,6 +495,20 @@ impl EquirectangularProjection {
     }
 }
 
+/// How to combine corresponding lens samples after alignment and color correction.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+#[cfg_attr(feature = "cli", derive(clap::ValueEnum))]
+pub enum SeamBlend {
+    /// Use the blend established for the resolved optics.
+    #[default]
+    Auto,
+    /// Apply the narrow detail weights directly to both corrected colors.
+    SingleBand,
+    /// Spread low-frequency illumination across the full valid overlap.
+    TwoBand,
+}
+
 /// Controls conversion from a camera's recorded color profile to display RGB.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -526,6 +540,9 @@ pub struct StitchConfig {
     #[serde(default)]
     pub rolling_shutter: RollingShutterCorrection,
     pub seam_mode: SeamMode,
+    /// Independent of correspondence estimation and motion correction.
+    #[serde(default)]
+    pub seam_blend: SeamBlend,
     pub backend: ProcessingBackend,
     pub projection: Option<EquirectangularProjection>,
     /// Camera-specific I-Log conversion, applied after stitching.
@@ -551,6 +568,7 @@ impl Default for StitchConfig {
             stabilization: Stabilization::DirectionLock,
             rolling_shutter: RollingShutterCorrection::Auto,
             seam_mode: SeamMode::Fixed,
+            seam_blend: SeamBlend::Auto,
             backend: ProcessingBackend::Auto,
             projection: None,
             color_conversion: ColorConversion::Auto,

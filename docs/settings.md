@@ -55,19 +55,37 @@ Keep the normal path small:
   re-encoding. Cuts keep complete packets; a silent source stays silent. See
   [sequence stitching](sequence-stitching.md) for boundary rules.
 
+## Seam alignment and blending
+
 `StitchConfig::seam_mode` offers `Fixed` (default), `Dynamic`, `OpticalFlow`,
-and `Ai`. Fixed uses calibrated optical validity, the fixed high-frequency seam,
-and low-frequency color compensation. Adaptive modes adjust local overlap
-alignment independently of housing, processor selection and underwater color.
-`SeamMode::unavailable_reason()` reports build requirements before model or
-device initialization; renderer preparation validates actual inputs and runtime
-prerequisites. Unsupported explicit choices fail without substituting a
-different algorithm. Algorithm names do not establish Studio pixel parity or
-photogrammetry suitability. Keep Fixed for geometry-sensitive reconstruction.
+and `Ai`. Fixed uses calibrated optical validity and a fixed high-frequency
+seam. Adaptive modes adjust local overlap alignment independently of housing,
+processor selection and underwater color. `SeamMode::unavailable_reason()`
+reports build requirements before model or device initialization; renderer
+preparation validates actual inputs and runtime prerequisites. Unsupported
+explicit choices fail without substituting a different algorithm. Algorithm
+names do not establish Studio pixel parity or photogrammetry suitability. Keep
+Fixed for geometry-sensitive reconstruction.
 
 CLI: `--stitching-optimization off|dynamic|optical-flow|ai`. Python:
 `StitchConfig(seam_mode=SeamMode.FIXED)` or `DYNAMIC`, `OPTICAL_FLOW`, `AI`;
 `SeamMode.AI.unavailable_reason()` reports its build support.
+
+`StitchConfig::seam_blend` controls how the CPU and GPU combine lens colors
+after alignment. Both algorithms keep the same source masks, exposure gains and
+detail weights.
+
+| CLI `--seam-blend` | Rust `SeamBlend` | Python `SeamBlend` | Effect                                                                                                                      |
+| ------------------ | ---------------- | ------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| `auto` (default)   | `Auto`           | `AUTO`             | Use a single band for the recognized X4 plastic guard pair (lens type 107) to avoid a dark arc, and two bands otherwise.    |
+| `single-band`      | `SingleBand`     | `SINGLE_BAND`      | Blend corrected colors directly. Skipping the low-pass filter reduces sampling, but a brightness step may show at the seam. |
+| `two-band`         | `TwoBand`        | `TWO_BAND`         | Blend fine detail across the narrow seam and low-frequency illumination over the full valid overlap.                        |
+
+Try `--seam-blend single-band` on scenes with similar lighting in both lenses.
+Check smooth surfaces and skies for visible transitions. To evaluate sensor
+readout correction separately, compare the same interval with
+`--rolling-shutter auto` and `--rolling-shutter off`. The latter retains global
+stabilization and can leave skew during fast motion.
 
 ## Underwater photogrammetry preset
 
@@ -76,7 +94,8 @@ Recommended defaults are:
 ```text
 optical setup   explicit physical case + medium
 stabilization   direction lock
-seam            fixed
+seam alignment  fixed
+seam blend      auto
 backend         auto
 media codec     auto
 video quality   85 or higher

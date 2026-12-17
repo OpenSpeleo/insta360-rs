@@ -92,3 +92,8 @@ to require the complete motion path. `AUTO` permits unavailable readout
 correction with a warning; `OFF` applies only global stabilization. See
 [stabilization](../docs/stabilization.md) for exact metadata requirements and
 six-axis heading limitations.
+
+`StitchConfig(seam_blend=SeamBlend.SINGLE_BAND)` skips low-pass filtering
+without changing alignment or motion correction. It may leave a brightness step
+across the seam. The default `SeamBlend.AUTO` chooses the blend for the
+calibrated lenses. See the [Python guide](docs/guide.md) for an example.

@@ -134,6 +134,11 @@ class SeamMode:
     AI: ClassVar[SeamMode]
     def unavailable_reason(self) -> str | None: ...
 
+class SeamBlend:
+    AUTO: ClassVar[SeamBlend]
+    SINGLE_BAND: ClassVar[SeamBlend]
+    TWO_BAND: ClassVar[SeamBlend]
+
 class StitchConfig:
     housing: Housing
     environment: Environment
@@ -144,6 +149,7 @@ class StitchConfig:
     rolling_shutter: RollingShutterCorrection
     backend: ProcessingBackend
     seam_mode: SeamMode
+    seam_blend: SeamBlend
     color_conversion: ColorConversion
     color_plus: bool
     deflicker: bool
@@ -162,6 +168,7 @@ class StitchConfig:
         rolling_shutter: RollingShutterCorrection | None = ...,
         backend: ProcessingBackend | None = ...,
         seam_mode: SeamMode | None = ...,
+        seam_blend: SeamBlend | None = ...,
         color_conversion: ColorConversion | None = ...,
         color_plus: bool = ...,
         deflicker: bool = ...,
@@ -177,6 +184,7 @@ class StitchConfig:
         rolling_shutter: RollingShutterCorrection | None = ...,
         backend: ProcessingBackend | None = ...,
         seam_mode: SeamMode | None = ...,
+        seam_blend: SeamBlend | None = ...,
         color_conversion: ColorConversion | None = ...,
         color_plus: bool = ...,
         deflicker: bool = ...,
