@@ -11,16 +11,16 @@ numerical references can run in parallel after core tests and FFmpeg preparation
 finish. Full prek runs independently once its SDK is available.
 
 Checkouts disable Git LFS smudging. Core, shipping, CLI and installed-wheel
-tests fetch the X4, X5 and X6 objects into a pointer-keyed cache and verify each
-object's size and SHA-256 against its committed pointer. A changed catalog can
-reuse existing objects from the previous cache for that platform. Wheel
-producers hydrate the recordings after packaging, so source staging copies only
-the small Git pointers. Each Rust feature lane requires its named camera tests
-to pass. The wheel runner requires successful per-camera packet/decode and
+tests fetch the X4, X4 Air, X5 and X6 objects into a pointer-keyed cache and
+verify each object's size and SHA-256 against its committed pointer. A changed
+catalog can reuse existing objects from the previous cache for that platform.
+Wheel producers hydrate the recordings after packaging, so source staging copies
+only the small Git pointers. Each Rust feature lane requires its named camera
+tests to pass. The wheel runner requires successful per-camera packet/decode and
 export tests, including in the Linux Python compatibility matrix. Release
 packaging and numerical-only jobs use source-only checkouts. The recordings are
 excluded from distributions.
-[Local qualification commands](testing.md#licensed-integration-corpus).
+[Local qualification commands](testing.md#camera-recording-corpus).
 
 After every check passes, CI fetches tags and looks for the workspace's exact
 `vMAJOR.MINOR.PATCH` version tag on the tested commit. If present, it dispatches

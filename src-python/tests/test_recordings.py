@@ -181,10 +181,11 @@ class RecordingChecks:
     def test_original_stream_packets_and_both_decoded_lenses(self):
         path = self.source
         info = api.probe(path)
+        self.assertEqual(info.camera_name, self.recording["camera_name"])
         self.assertEqual(
-            (info.camera, info.firmware),
-            (self.recording["camera"], self.recording["firmware"]),
+            info.camera, self.recording["camera_name"].removeprefix("Insta360 ")
         )
+        self.assertEqual(info.firmware, self.recording["firmware"])
         self.assertEqual(
             info.trailer.record_count, len(self.recording["sdk"]["records"])
         )

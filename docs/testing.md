@@ -37,7 +37,7 @@ V3 container regressions build both terminal `inst` boxes and raw ExtraInfo
 tails appended directly after complete media boxes. The unboxed fixture models
 the framing observed in X4 media with invented metadata and payloads; it does
 not contain camera footage or copied calibration. Tiny generated fixtures make
-the boundary error reproducible without a licensed recording and allow precise
+the boundary error reproducible without a camera recording and allow precise
 mutations that would be difficult to maintain in a binary sample.
 
 The container suite checks inspection, probe/discovery, record offsets and
@@ -55,9 +55,9 @@ These tests establish framing, bounds, and API contracts. Read-only checks of
 separately supplied recordings supplement them; neither synthetic fixtures nor a
 single recording qualify every camera mode, optical setup, or platform.
 
-## Licensed integration corpus
+## Camera recording corpus
 
-The three named recordings live in Git LFS. The SDK suite verifies the bytes
+The four named recordings live in Git LFS. The SDK suite verifies the bytes
 against the committed pointers before testing. Core reads the original headers
 and every indexed record. Shipping tests exercise public stream access, lens
 pairing and the unpacked archive. CPU previews for both lenses are compared
@@ -83,9 +83,9 @@ python -I -X faulthandler src-python/scripts/run-tests.py --require-recordings
 ```
 
 The [recording inventory](../tests/fixtures/recordings/README.md) describes the
-X4 guard, stabilization and sensor readout, X5 Pro optics and fourth timecode
-track, and X6 Main10 video, two exposure channels and padded trailer. Package
-builds exclude all three camera payloads.
+X4 guard and sensor readout, X4 Air bare lenses and separate exposure clocks, X5
+Pro optics and fourth timecode track, and X6 Main10 video and padded trailer.
+Package builds exclude all four camera payloads.
 
 The [corpus catalog](../tests/fixtures/recordings.json) separates physical
 `layouts` from media expectations in `recordings`. A layout orders temporal
@@ -93,7 +93,7 @@ chapters, then simultaneous inputs within each chapter. Core tests open the
 originals in reverse selection order, check split and group declarations, verify
 capture clock eligibility and compare the resolved order. Discoverable layouts
 must also resolve from each individual original. FrameForge checks that the
-selected parts survive import and restore. The three current layouts each have
+selected parts survive import and restore. The four current layouts each have
 one original. No multi-file camera capture has been qualified here.
 
 Rust, the Python bindings and FrameForge share the full media expectations for

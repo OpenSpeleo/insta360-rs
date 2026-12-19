@@ -147,7 +147,7 @@ exposure filter is an SDK design. Exact Studio pixel parity remains unverified.
 Tests exercise the actual models on asymmetric colors, exposure changes and
 translated texture, check reset behavior and compare decoded three-frame exports
 with both options enabled and disabled. The recording corpus test renders
-adjacent native pairs on X4, X5 and X6 at 512×256 with both options enabled. It
+adjacent pairs on X4, X4 Air, X5 and X6 at 512×256 with both options enabled. It
 checks that output changes from the baseline and an independent still reproduces
 the first frame after a reset. This covers the stitched projection only. Native
 individual-lens delivery stays separate.

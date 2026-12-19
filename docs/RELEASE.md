@@ -125,9 +125,9 @@ prek run --all-files --show-diff-on-failure
 Run the tests, builds, package dry run, and wheel builds described in
 [CI.md](CI.md). Review the crate's package inventory, both wheels'
 metadata/runtime licenses, source distribution, and changes in dependency
-resolution. Licensed recordings, physical GPU qualification, and vendor-oracle
-checks follow [testing.md](testing.md) and remain separate from
-generated-fixture CI.
+resolution. CI checks the
+[camera recordings](testing.md#camera-recording-corpus) alongside generated
+fixtures. Physical GPU qualification and vendor-oracle checks remain separate.
 
 Commit all source, manifest, lockfile, and documentation changes on `master`.
 Create the release tag on that commit and push the commit and tag together

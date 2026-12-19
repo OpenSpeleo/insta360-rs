@@ -12,7 +12,8 @@ The `sdk.metadata_capture` reference pairs an original video ordinal with the
 two physical lens exposure timestamps in microseconds. These observations use
 the original little-endian timestamp and shutter rows in records 4 and 12, the
 frame-table anchor, and the capture's lens ordering. X4 and X5 share the primary
-exposure table. X6 lens A uses record 12 and lens B uses record 4.
+exposure table. On X4 Air and X6, lens A uses record 12 and lens B uses
+record 4.
 
 ## Register a recording
 
@@ -47,20 +48,18 @@ original bytes from the SDK remote.
 Record independent packet, trailer, native pixel and optical observations in the
 entry. The SDK and FrameForge sections describe their distinct output contracts.
 Register a physical-reference test when the camera introduces a new sensor or
-optical convention. Document the source, original filename, redistribution
-permission, recording mode, environment and accessories. Mark unknown details
-explicitly. Add only recordings permitted for redistribution. Verify the staged
+optical convention. Document the source, original filename, recording mode,
+environment and accessories. Mark unknown details explicitly. Verify the staged
 object with `git lfs status` and commit the pointer with its catalog entry.
 Published packages exclude the recordings.
-[Qualification commands](../../../docs/testing.md#licensed-integration-corpus).
+[Qualification commands](../../../docs/testing.md#camera-recording-corpus).
 
 ## Insta360 X4 dual-lens video
 
 `insta360-x4.insv` is the supplied original `VID_20181108_225051_00_085.insv`.
-Firmware is `v1.9.21_build5`. The physical mounting setup and original
-redistribution terms are undocumented. The recorded lens accessory is the X4
-plastic guard. File size is 115,789,122 bytes. SHA-256 is
-`3a13319af0c2e51e8ac2ceea10464a55ac07daa38aad2a1fee5f84fc97892b49`.
+Firmware is `v1.9.21_build5`. The physical mounting setup is undocumented. The
+recorded lens accessory is the X4 plastic guard. File size is 115,789,122 bytes.
+SHA-256 is `3a13319af0c2e51e8ac2ceea10464a55ac07daa38aad2a1fee5f84fc97892b49`.
 
 The two full-range BT.709, 8-bit HEVC streams each contain 558 samples at
 1920×1920 and 30000/1001 fps. Stereo AAC at 48 kHz contributes 871 packets. The
@@ -83,13 +82,39 @@ independently against image motion. Malformed-input tests generate temporary
 packet and telemetry errors from this file to check strict failures, GOP
 recovery, sparse selection and output cleanup.
 
+## Insta360 X4 Air dual-lens video
+
+`insta360-x4-air.insv` is the supplied original
+`VID_20261219_061254_00_001.insv`. Firmware is `v1.2.16_build1`. The recorded
+optical state selects bare lens 131 in air. Physical mounting is undocumented.
+File size is 168,218,979 bytes. SHA-256 is
+`af66954eb599b48785309d33d01c9f9cd57b49f1f884bf546960cbce4c0f1f03`.
+
+Both 3840×3840 full-range BT.709 HEVC streams contain 238 eight-bit frames at
+30000/1001 fps. Stereo AAC at 48 kHz contributes 369 packets. The boxed V3
+trailer starts at byte 156,256,159. Its 31 directory slots identify twelve
+active records, including 8,496 compact gyro samples and two exposure tables
+with 256 rows each. Extraction preserves records 11 and 27 as opaque bytes.
+
+The recorded sensor crop reduces each 7680×7680 calibration image to 7424×7424,
+giving a 14848×7424 calibration canvas. The first-frame timestamp is 18,986,798
+µs. At frame ordinal 2, the exposure timestamps are 19,053,666 µs for lens A and
+19,053,535 µs for lens B. The recorded readout duration is 15.883 ms. The tests
+check the recorded timing. They do not independently measure scan direction or
+duration from image motion.
+
+FrameForge starts its 0.52-second selection at frame 36 (1.2012 seconds). The
+preceding 250 ms of accelerometer data support gravity estimation for both
+lenses there. Frame 15 falls during rapid motion and triggers metadata review.
+The Python export tests still use frame 15.
+
 ## Insta360 X5 dual-lens video
 
 `insta360-x5.insv` is the supplied original `VID_20181001_190305_00_005.insv`.
 Firmware is `v1.13.21_build1`. File size is 85,381,451 bytes. SHA-256 is
 `6f70cfff94c4a3eac8075aa8c8d242e371a1602732a23e6788792cae39deee49`. The recorded
-optical state selects the X5 Pro underwater setup. Physical mounting and
-redistribution terms are undocumented.
+optical state selects the X5 Pro underwater setup. Physical mounting is
+undocumented.
 
 Both 3840×3840 full-range BT.709 HEVC streams contain 86 eight-bit frames at
 30000/1001 fps. There are 131 stereo AAC packets at 48 kHz and one four-byte
@@ -100,8 +125,8 @@ active records include 3,744 compact gyro samples and 112 primary exposure rows.
 
 `insta360-x6.insv` is a byte-for-byte copy of the locally supplied
 `VID_20261101_141944_00_001.insv`. The camera reports firmware `v1.2.36`. The
-capture environment, housing, accessories and redistribution terms are
-undocumented. File size is 136,210,670 bytes. SHA-256 is
+capture environment, housing and accessories are undocumented. File size is
+136,210,670 bytes. SHA-256 is
 `c60c610d214dc728ea0206a190b0bf6c94bd2302e403fe7750ebae99d620c572`.
 
 Each 1920×1920 lens track contains 324 frames of 10-bit HEVC at 30000/1001 fps.

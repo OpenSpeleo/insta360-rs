@@ -1,6 +1,6 @@
 # Build, FFI, and API tests
 
-The installed extension exercises generated recordings and the three shared
+The installed extension exercises generated recordings and the four shared
 camera recordings. Each real-camera case reads every original stream, compares
 packet bytes and timing, seeks both lenses and exports a five-frame HEVC/AAC
 movie. The suite checks codec configuration, copied audio and strict decoding.
@@ -8,7 +8,7 @@ macOS also decodes all five frames through AVFoundation. Use
 `python scripts/run-tests.py --require-recordings` from `src-python` with the
 extension installed to make a missing or skipped recording fail the run.
 Hardware encoding runs when the linked SDK and host expose a usable encoder.
-[Fixture setup and qualification commands](../../docs/testing.md#licensed-integration-corpus).
+[Fixture setup and qualification commands](../../docs/testing.md#camera-recording-corpus).
 
 ## Run the tests from a checkout
 

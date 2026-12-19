@@ -337,5 +337,4 @@ and row order and excludes stride padding. It also compares each visible row
 from the host preview decoder after forward selection and seeking. The generated
 preview suite checks transfer and materialization counters. Hardware
 initialization and duplicated compressed reads depend on the adapter, source and
-filesystem cache.
-[Real-recording tests](testing.md#licensed-integration-corpus).
+filesystem cache. [Real-recording tests](testing.md#camera-recording-corpus).

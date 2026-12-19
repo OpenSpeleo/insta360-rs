@@ -427,8 +427,9 @@ Timelapse and edited time maps still require separate timing support.
 Generated V3 trailers exercise both IDs, mask and signature checks, repeated and
 regressing timestamps, pre-roll, track reversal and coverage failures. A
 generated two-track video checks the reconstructed archive timeline and
-byte-identical tail. The X4, X5 and X6 recordings exercise ordinary exposure
-mapping. None of those recordings contains a trim offset block.
+byte-identical tail. The X4 and X5 recordings share one exposure table between
+lenses. X4 Air and X6 exercise separate exposure clocks. None of the four
+recordings contains a trim offset block.
 
 ### Exposure center and sensor readout
 

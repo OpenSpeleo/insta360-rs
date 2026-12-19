@@ -5,9 +5,9 @@
 This document defines the INSV recording layouts, ISO Base Media File Format
 (ISO-BMFF) media structure, ExtraInfo tail versions 2 and 3, metadata fields,
 calibration encodings, and telemetry layouts used by this project. It covers
-ordinary 360-video recordings from ONE X, ONE X2, X3, X4, X5, and X6, with X4
-Air included for layout compatibility. Low-resolution `.lrv` proxies and related
-`.mp4` media are described where they affect recording discovery.
+ordinary 360-video recordings from ONE X, ONE X2, X3, X4, X4 Air, X5, and X6.
+Low-resolution `.lrv` proxies and related `.mp4` media are described where they
+affect recording discovery.
 
 **MUST**, **MUST NOT**, **SHOULD**, and **MAY** specify reader and writer
 requirements within the profiles defined here. A payload marked **opaque** has
@@ -481,14 +481,14 @@ and broad purpose are defined.
 | ------ | -------------------- | ----------------------------------------------------------------------- |
 | `0x00` | Directory            | Ten-byte entries; control record, not media data                        |
 | `0x01` | Metadata             | Typed protobuf subset for format 1; legacy JSON is a separate encoding  |
-| `0x02` | Thumbnail            | 1280×640 NV12 thumbnail in the observed X4/X5/X6 layouts                |
+| `0x02` | Thumbnail            | 1280×640 NV12 thumbnail in the observed X4/X4 Air/X5/X6 layouts         |
 | `0x03` | Primary gyro         | Typed common or packed raw inertial samples                             |
 | `0x04` | Primary exposure     | Typed timestamp/shutter pairs                                           |
 | `0x05` | Extended thumbnail   | Opaque additional preview, including legacy 5.7K recordings             |
 | `0x06` | Frame PTS            | Typed timestamp sequence for frame-time mapping                         |
 | `0x07` | GPS                  | Opaque positioning data                                                 |
 | `0x08` | GPS reception        | Opaque satellite/signal-quality samples                                 |
-| `0x09` | AAA                  | 48-byte automatic exposure/ISO analysis rows on X4/X5/X6                |
+| `0x09` | AAA                  | 48-byte automatic exposure/ISO analysis rows on X4/X4 Air/X5/X6         |
 | `0x0A` | Anchors              | Counted capture markers; X6 has a present, empty record                 |
 | `0x0B` | AAA simulation       | X4/X5 timestamped rows; X6 counted rows; opaque ISP payload             |
 | `0x0C` | Secondary exposure   | Same flat sample shape as primary exposure; second image stream         |
@@ -501,14 +501,14 @@ and broad purpose are defined.
 | `0x13` | Heart rate           | Opaque heart-rate samples                                               |
 | `0x14` | Forward direction    | Opaque chosen forward-view direction                                    |
 | `0x15` | Up view              | Opaque chosen up direction                                              |
-| `0x16` | Shell recognition    | Qualified X4/X5/X6 NV12 shell-recognition input images                  |
+| `0x16` | Shell recognition    | Qualified X4/X4 Air/X5/X6 NV12 shell-recognition input images           |
 | `0x17` | Position             | Opaque positional samples                                               |
 | `0x18` | Timelapse quaternion | Opaque timelapse orientation                                            |
 | `0x19` | Quaternion           | Opaque orientation samples                                              |
 | `0x1A` | APEI                 | Opaque processing data                                                  |
 | `0x1B` | Dynamic ISP          | X6 sized ISP blocks with opaque processing parameters                   |
-| `0x1C` | Static ISP           | X5/X6 sized ISP block with opaque processing parameters                 |
-| `0x1D` | AE flicker           | X5/X6 camera-clock timestamps and recorded state bytes                  |
+| `0x1C` | Static ISP           | X4 Air/X5/X6 sized ISP block with opaque processing parameters          |
+| `0x1D` | AE flicker           | X4 Air/X5/X6 camera-clock timestamps and recorded state bytes           |
 | `0x1E` | Vehicle info         | Opaque vehicle-specific telemetry                                       |
 | `0x39` | Panorama rotation    | Descriptor label only. The payload remains opaque.                      |
 | `0x3D` | Trim offsets         | Studio `TEO1` frame counts for main and proxy exposure clocks           |
@@ -545,6 +545,15 @@ simulation bytes. The archive checks the qualified layout, header, dimensions
 and actual bounds. Unknown forms retain their raw payloads. See
 [X4 capture metadata](x4-metadata.md) for the protobuf descriptor and
 [stabilization](stabilization.md) for gyro and exposure samples.
+
+### X4 Air auxiliary records
+
+The
+[X4 Air recording](../tests/fixtures/recordings/README.md#insta360-x4-air-dual-lens-video)
+has a boxed V3 trailer with 243 AAA rows, four 1664×832 NV12 shell-recognition
+images, one 12,793-byte static ISP block and 43 AE flicker samples. Extraction
+preserves the 62,937 bytes of record `0x0b` and the 53,460 bytes of record
+`0x1b` as opaque payloads.
 
 ### X5 and X6 auxiliary records
 

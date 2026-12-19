@@ -64,8 +64,8 @@ feature enables AI seam inference. Stitched images use 8-bit color. Explicit
 HDR/PQ/HLG/Dolby stitched input is rejected until tone mapping is supported.
 Gravity-referenced stabilization uses compact raw gyro samples, source lens axes
 and exposure clocks. Rolling-shutter correction uses the recorded sensor
-duration, crop and orientation. X4, X5 and X6 recordings provide physical test
-coverage. Compatible inputs from other cameras use the same algorithms. The
+duration, crop and orientation. The recording tests cover X4, X4 Air, X5 and X6.
+Compatible inputs from other cameras use the same algorithms. The
 [Studio processing stages](docs/studio-reference.md) are available separately
 from [file stabilization](docs/stabilization.md).
 
@@ -79,7 +79,7 @@ conversion, and real-recording qualification are separate contracts.
 | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
 | Metadata and encoded extraction          | Camera-independent one/two-file inputs; all packet bytes and metadata retained                                     | Codec-copy convenience files depend on the muxer                                                  |
 | Calibration inspection                   | V1/V2/V3/V6, camera-scoped optical IDs                                                                             | V1 sensor-crop conversion remains unavailable                                                     |
-| CPU/GPU stitching and image/video export | Registered V1/V2/V3/V6 calibrations; validated dual-track, two-file, or metadata-proven horizontal packed panorama | X4 guard, X5 Pro underwater and X6 dual-track recording tests                                     |
+| CPU/GPU stitching and image/video export | Registered V1/V2/V3/V6 calibrations; validated dual-track, two-file, or metadata-proven horizontal packed panorama | X4 guard, X4 Air bare, X5 Pro underwater and X6 dual-track recording tests                        |
 | Housing and guards                       | Automatic recorded-state detection and independent explicit overrides                                              | Only registered profiles and evidence-backed conversions; see the complete catalog                |
 | X5 Pro correction                        | State 10/11 selects lens 119/120, native physical curves and distinct radial masks                                 | Corrected geometry supersedes earlier results using 117/118                                       |
 | Stabilization/readout                    | Gravity-referenced motion and rolling-shutter correction for compatible compact raw IMU recordings                 | X6 qualification covers the recorded dual 1920×1920 mode with separate exposure clocks            |
@@ -93,9 +93,10 @@ global stabilization with independently measured shutter-readout correction.
 Sparse indices address the original recording. HEVC MP4 exports carry the `hvc1`
 sample entry for native macOS playback. See
 [X4 calibration and motion](docs/stabilization.md) for the evidence and readout
-limits. The same fixture suite covers the X5 Pro underwater clip, including its
-dedicated timecode track, and X6 10-bit BT.709 footage with an indexed trailer
-inside a padded box. [Recording inventory](tests/fixtures/recordings/README.md).
+limits. The same fixture suite covers the X4 Air clip with bare lenses and
+separate exposure clocks, the X5 Pro underwater clip with a dedicated timecode
+track, and X6 10-bit BT.709 footage with an indexed trailer inside a padded box.
+[Recording inventory](tests/fixtures/recordings/README.md).
 
 Input layout is validated from the actual streams and metadata, never inferred
 solely from the camera name. Extraction leaves packed fisheyes packed. Decoded

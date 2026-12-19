@@ -15,7 +15,8 @@ The layout was reconstructed from three agreeing sources:
 - `Insta360Lens::InstrinsicParams` symbols name `fx`, `fy`, `center`, `xi`,
   `coeffs`, `len_type`, and `model_type`. The vendor model enum identifies V3
   and V6 as radtan omni models 3 and 6.
-- The [X4 and X5 corpus recordings](../tests/fixtures/recordings/README.md)
+- The
+  [X4, X4 Air and X5 corpus recordings](../tests/fixtures/recordings/README.md)
   carry V1/V2/V3/V6 strings with exactly 16, 34, 40, and 56 underscore-delimited
   fields including the leading lens count.
 
@@ -547,5 +548,6 @@ Other registered cameras now pass camera/lens/setup validation and share the
 same V1/V2/V3/V6 projection implementation when their recording carries those
 formats. This is an implementation boundary, not a blanket qualification claim:
 V1 sensor-crop conversion remains unsupported. The real recording regressions
-cover X4 with a plastic guard, X5 Pro and X6 bare. X6 guard and housing
-profiles, X4 Air and the older camera families still require physical samples.
+cover X4 with a plastic guard, X4 Air with bare lens 131, X5 Pro and X6 bare. X4
+Air lens 142, guard and housing profiles for X4 Air and X6, and older camera
+families still require physical samples.

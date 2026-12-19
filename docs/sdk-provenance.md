@@ -179,8 +179,8 @@ imported declarations.
 Camera recognition, calibration and actual media qualification have distinct
 evidence. The catalog in [calibration](calibration.md) separates additional
 identities from renderable profiles. The real recording corpus qualifies only
-the listed X4, X5 and X6 modes. It cannot establish output parity for every
-housing, camera firmware, or recording mode.
+the listed X4, X4 Air, X5 and X6 modes. It cannot establish output parity for
+every housing, camera firmware, or recording mode.
 
 ## Verification and licensing
 

@@ -56,6 +56,25 @@
           }
         ]
       ]
+    },
+    "x4-air": {
+      "discover": true,
+      "complete": true,
+      "chapters": [
+        [
+          {
+            "name": "insta360-x4-air.insv",
+            "split": "NotSplit",
+            "group": {
+              "capture_type": 0,
+              "index": 0,
+              "total": 0,
+              "identified": true
+            },
+            "realtime_clock": true
+          }
+        ]
+      ]
     }
   },
   "recordings": [
@@ -1222,6 +1241,393 @@
           "lfs_recording_metadata_observations",
           "lfs_x6_gravity_axes_and_capture_times_match_both_native_fisheyes",
           "lfs_x6_readout_matches_held_out_image_rays_in_both_native_tracks"
+        ]
+      }
+    },
+    {
+      "id": "x4-air",
+      "camera": "X4Air",
+      "camera_name": "Insta360 X4 Air",
+      "firmware": "v1.2.16_build1",
+      "size": 168218979,
+      "width": 3840,
+      "height": 3840,
+      "fps": [
+        30000,
+        1001
+      ],
+      "gyro_count": 8496,
+      "exposure_count": 512,
+      "trailer_offset": 156256159,
+      "source_lens": 131,
+      "target_lens": 131,
+      "motion": "global_readout",
+      "streams": [
+        {
+          "kind": "video",
+          "codec": "hevc",
+          "codec_tag": "hvc1",
+          "time_base": [
+            1,
+            30000
+          ],
+          "packets": 238,
+          "payload_sha256": "afa8bd5ca564f29f4d042fa88ff89c5ac18c3fd9611ca86f0dbfb94cf82c8dbc",
+          "timing_sha256": "a19d7971777727011b0cab23db6db53ee57c91b3a27d9e0b2b3d9f72191f8333",
+          "extradata_sha256": "2ccf90ecb0b72dff64b30e4b13ba4a1c3f3f5e21b2fbc580048e45cfaa4093f4"
+        },
+        {
+          "kind": "video",
+          "codec": "hevc",
+          "codec_tag": "hvc1",
+          "time_base": [
+            1,
+            30000
+          ],
+          "packets": 238,
+          "payload_sha256": "ae891ea3b2d0aff553046ac41552f35aa98137a1a338518df87f01af0255c0bd",
+          "timing_sha256": "d9a5dc968b2aa594b60f8ef33d124d79dd03e9067819a6c19e5a432dd86c639f",
+          "extradata_sha256": "2ccf90ecb0b72dff64b30e4b13ba4a1c3f3f5e21b2fbc580048e45cfaa4093f4"
+        },
+        {
+          "kind": "audio",
+          "codec": "aac",
+          "codec_tag": "mp4a",
+          "time_base": [
+            1,
+            48000
+          ],
+          "packets": 369,
+          "payload_sha256": "af812198a79ef26b25a1576e2a0081fcef2edf8010324932000c8880a86e348c",
+          "timing_sha256": "0fd7f1afe3509b4f96b9dda4496ab50763a73d8aeb40f17e6b202b54b009cc58",
+          "extradata_sha256": "2b71f59afc88bcb2c5883b6f8085fd273a792b3b25d5167c9745ab874b057829"
+        }
+      ],
+      "sdk": {
+        "image_detection": {
+          "class": "guard",
+          "target_lens": 131
+        },
+        "boxes": [
+          "ftyp",
+          "wide",
+          "mdat",
+          "moov",
+          "inst"
+        ],
+        "codec_type": "H265",
+        "first_frame_us": 18986798,
+        "offset_versions": [
+          1,
+          2,
+          3,
+          6
+        ],
+        "trailer_sha256": "82c9181077d4dc6021aa9fc67f9ba43a12139a63b9b762ddf89e719231240f9c",
+        "directory_sha256": "166a0008598a3c04c9b7777dde1100e9d46c66b4f7420861659700a1c3288404",
+        "exposures": [
+          {
+            "id": 4,
+            "count": 256,
+            "first_us": 18719867,
+            "last_us": 27228418
+          },
+          {
+            "id": 12,
+            "count": 256,
+            "first_us": 18719998,
+            "last_us": 27228551
+          }
+        ],
+        "records": [
+          {
+            "id": 1,
+            "format": 1,
+            "size": 4011,
+            "sha256": "249e0ceea4e002f63974c0086d09a86e177c9917647814a0c58a29a9b386d405",
+            "encoding": "protobuf_metadata",
+            "directory_slot": 1,
+            "offset": 168214574
+          },
+          {
+            "id": 2,
+            "format": 0,
+            "size": 1228840,
+            "sha256": "13d57a427e3acbb9cdaffc2f22f36e6d6e3496517445dede9a04a8ba46a37fa1",
+            "encoding": "nv12_thumbnail",
+            "directory_slot": 2,
+            "offset": 166985728,
+            "decoded": {
+              "width": 1280,
+              "height": 640,
+              "chroma_offset": 819240,
+              "data_offset": 40,
+              "pixel_format": "nv12",
+              "stride": 1280
+            }
+          },
+          {
+            "id": 3,
+            "format": 0,
+            "size": 169920,
+            "sha256": "09a5a8863f3aa34fba7a12dfbf121ecda4404fc83c98d6bba1ce22c6e925e77d",
+            "encoding": "opaque",
+            "directory_slot": 3,
+            "offset": 166723584
+          },
+          {
+            "id": 4,
+            "format": 0,
+            "size": 4096,
+            "sha256": "e6b73f8bcec6073f64fed0e2b3f9f09b8703ce93e2393cee5d224982327f0b3c",
+            "encoding": "opaque",
+            "directory_slot": 4,
+            "offset": 166461440
+          },
+          {
+            "id": 9,
+            "format": 0,
+            "size": 11664,
+            "sha256": "6218f67b539d99c7f95fd77ee913d02476ca80c0b9cbd49f05e91519136a31cb",
+            "encoding": "aaa",
+            "directory_slot": 9,
+            "offset": 166199296,
+            "decoded": {
+              "sample_count": 243,
+              "stride": 48
+            },
+            "jsonl": {
+              "count": 243,
+              "first": {
+                "timestamp": 18808
+              },
+              "last": {
+                "timestamp": 26883
+              }
+            }
+          },
+          {
+            "id": 10,
+            "format": 0,
+            "size": 35,
+            "sha256": "87fa83c26bf50c749246b4d70fec92a57789f8cda707432b8ee790b9ead861fa",
+            "encoding": "anchors",
+            "directory_slot": 10,
+            "offset": 166000095,
+            "decoded": {
+              "groups": [
+                {
+                  "type": 1,
+                  "timestamps": []
+                },
+                {
+                  "type": 2,
+                  "timestamps": []
+                },
+                {
+                  "type": 3,
+                  "timestamps": []
+                },
+                {
+                  "type": 4,
+                  "timestamps": []
+                },
+                {
+                  "type": 16,
+                  "timestamps": []
+                },
+                {
+                  "type": 17,
+                  "timestamps": []
+                },
+                {
+                  "type": 18,
+                  "timestamps": []
+                }
+              ]
+            }
+          },
+          {
+            "id": 11,
+            "format": 0,
+            "size": 62937,
+            "sha256": "371cf05eb2781373f785def27017d8d1a16eae7d3a03c5b9fa936988e3251ee4",
+            "encoding": "opaque",
+            "directory_slot": 11,
+            "offset": 165937152
+          },
+          {
+            "id": 12,
+            "format": 0,
+            "size": 4096,
+            "sha256": "5781fc95b40873b4134dff6bddf1dd61838cabdfa65900f2dc0d2019b3fb4ec1",
+            "encoding": "opaque",
+            "directory_slot": 12,
+            "offset": 165675008
+          },
+          {
+            "id": 22,
+            "format": 0,
+            "size": 8306836,
+            "sha256": "e4a7e892701d90f5bd1ee9617cf4744aa12255fb2b543859755fa0407b9842d7",
+            "encoding": "shell_recognition_images",
+            "directory_slot": 22,
+            "offset": 157286400,
+            "decoded": {
+              "declared_images": 3
+            },
+            "images": {
+              "count": 4,
+              "width": 1664,
+              "height": 832
+            }
+          },
+          {
+            "id": 27,
+            "format": 0,
+            "size": 53460,
+            "sha256": "cf5d8fe1f7fb32de74307d303c7ccd10f5683180ac9729cb627b1b1e69290e29",
+            "encoding": "opaque",
+            "directory_slot": 27,
+            "offset": 157024256
+          },
+          {
+            "id": 28,
+            "format": 0,
+            "size": 12793,
+            "sha256": "36de9314271e0855129859fd164574ebba9d61f59125a7767276ae78ef0173fc",
+            "encoding": "static_isp",
+            "directory_slot": 28,
+            "offset": 156762112,
+            "decoded": {
+              "kind": 1,
+              "block_count": 1,
+              "block_size": 12793,
+              "variant": 4,
+              "header_size": 11,
+              "opaque_bytes_per_block": 12782
+            }
+          },
+          {
+            "id": 29,
+            "format": 0,
+            "size": 387,
+            "sha256": "2d010e3713a60948ca564c96af2d8c203aa21b58661b1b8fd866f4db6875ad44",
+            "encoding": "ae_flicker",
+            "directory_slot": 29,
+            "offset": 156499968,
+            "decoded": {
+              "sample_count": 43,
+              "stride": 9,
+              "first_timestamp": 18859060,
+              "last_timestamp": 27279064,
+              "nonzero_samples": 0
+            }
+          }
+        ],
+        "native_frames": [
+          {
+            "ordinal": 2,
+            "lens_sha256": [
+              "26cd125cf6655d95db9af85bcfd4c1e3a04183ced4a7256b3ea7a064f3e59c9e",
+              "32f5e318f383e1d72f73962a4187ea9a85f1ff84db1fd2ce282ebb7a01f0a303"
+            ]
+          },
+          {
+            "ordinal": 8,
+            "lens_sha256": [
+              "768879bd125a8be191e3a4fe0f11661b68e02a2da70d48df0fad8aadb1a8e7fb",
+              "3c8f411d6bbb2b53cf129d1a285f543d4e948f41b0bb1a73458160fada5982de"
+            ]
+          }
+        ],
+        "pixel_format": "yuv420p",
+        "color_space": "bt709",
+        "color_primaries": "bt709",
+        "color_transfer": "bt709",
+        "color_range": "full",
+        "readout_ms": 15.882978439331055,
+        "metadata_capture": {
+          "ordinal": 2,
+          "exposure_us": [19053666, 19053535],
+          "record_ids": [12, 4]
+        },
+        "profile_extension": {
+          "sha256": "88f6f876b0a3fe7a59e216a180d61b9234979f5356e49e59fc253c4a317d9fd5",
+          "groups": [1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2, 3, 3, 3],
+          "scalars": [200.0, 195.0, 195.0, 195.0, 190.0, 190.0]
+        },
+        "capture_values": {
+          "hdr_process": {"code": 0, "name": "HDR_PROCESS_EXTERNAL"},
+          "hdr_mode": {"code": 1, "name": "HDR_MODE_OFF"},
+          "audio_track_count": 1,
+          "audio_track": {"volume": 0, "delay_time": 389, "channel_mode": null, "focus_mode": null},
+          "material_3a_info": {"ev": 0.0, "white_balance": 0, "iso": 0, "shutter": null, "nonfinite_shutter": true},
+          "mctf_process": {"code": 5, "name": "MCTF_PROCESS_TYPE_AMBA_INSTA"},
+          "low_light_stabilization": {"code": 2, "name": "LOWLIGHT_STABILIZATION_MODE_ANTI_FLICKER"},
+          "ev_map": {"code": 1, "name": "EVMAP_LEVEL_LOW"},
+          "ae_state": 4,
+          "sharpen_state": {"code": 1, "name": "SHARPEN_EXTERNAL_ON"},
+          "recommended_stitch": "Ai2",
+          "dimension": [
+            3840,
+            3840
+          ],
+          "gyro_type": {"code": 1, "name": "INSDEV_IMU_TYPE_40609"},
+          "audio_mode": {"code": 9, "name": "AUDIO_MODE_AI_WINDREDUCTION"},
+          "thumbnail_type": {"code": 1, "name": "THUMBNAIL_TYPE_YUV"},
+          "is_cutting_thumbnail": true,
+          "total_time_ms": 7941
+        },
+        "movie": {
+          "start_us": 200000,
+          "duration_us": 200000
+        },
+        "effective_optics": {
+          "housing": "None",
+          "environment": "Air",
+          "lens_accessory": "None"
+        },
+        "canvas": [
+          14848,
+          7424
+        ]
+      },
+      "desktop": {
+        "ilog_lut_available": false,
+        "first_frame": 36,
+        "lens_patch_means": [
+          [
+            58,
+            87,
+            87,
+            82
+          ],
+          [
+            222,
+            69,
+            69,
+            71
+          ]
+        ],
+        "trim_seconds": 0.52,
+        "copied_audio": [
+          {
+            "packets": 23,
+            "sha256": "2eea762f5ca26f5978a03a1e71e3975c17b6184af340d38c66d6ec496812228c"
+          }
+        ],
+        "housing": "none",
+        "lens_accessory": "none",
+        "optical_evidence": "recordedState"
+      },
+      "bindings": {
+        "frame_index": 15,
+        "start": 0.5
+      },
+      "reference_tests": {
+        "media": [
+          "lfs_recording_metadata_observations"
         ]
       }
     }
