@@ -490,7 +490,7 @@ and broad purpose are defined.
 | `0x08` | GPS reception        | Opaque satellite/signal-quality samples                                 |
 | `0x09` | AAA                  | 48-byte automatic exposure/ISO analysis rows on X4/X4 Air/X5/X6         |
 | `0x0A` | Anchors              | Counted capture markers; X6 has a present, empty record                 |
-| `0x0B` | AAA simulation       | X4/X5 timestamped rows; X6 counted rows; opaque ISP payload             |
+| `0x0B` | AAA simulation       | X4/X4 Air/X5 timestamped rows, X6 counted rows, opaque ISP payload      |
 | `0x0C` | Secondary exposure   | Same flat sample shape as primary exposure; second image stream         |
 | `0x0D` | Magnetic             | Opaque magnetometer samples                                             |
 | `0x0E` | Euler                | Opaque orientation samples                                              |
@@ -506,7 +506,7 @@ and broad purpose are defined.
 | `0x18` | Timelapse quaternion | Opaque timelapse orientation                                            |
 | `0x19` | Quaternion           | Opaque orientation samples                                              |
 | `0x1A` | APEI                 | Opaque processing data                                                  |
-| `0x1B` | Dynamic ISP          | X6 sized ISP blocks with opaque processing parameters                   |
+| `0x1B` | Dynamic ISP          | X4 Air/X6 sized ISP blocks with opaque processing parameters            |
 | `0x1C` | Static ISP           | X4 Air/X5/X6 sized ISP block with opaque processing parameters          |
 | `0x1D` | AE flicker           | X4 Air/X5/X6 camera-clock timestamps and recorded state bytes           |
 | `0x1E` | Vehicle info         | Opaque vehicle-specific telemetry                                       |
@@ -551,9 +551,12 @@ and actual bounds. Unknown forms retain their raw payloads. See
 The
 [X4 Air recording](../tests/fixtures/recordings/README.md#insta360-x4-air-dual-lens-video)
 has a boxed V3 trailer with 243 AAA rows, four 1664×832 NV12 shell-recognition
-images, one 12,793-byte static ISP block and 43 AE flicker samples. Extraction
-preserves the 62,937 bytes of record `0x0b` and the 53,460 bytes of record
-`0x1b` as opaque payloads.
+images, one 12,793-byte static ISP block and 43 AE flicker samples. Record
+`0x0b` contains 243 simulation rows of 259 bytes. Each leading little-endian u32
+timestamp matches the corresponding AAA row. Record `0x1b` contains 243 dynamic
+ISP blocks of 220 bytes, each with kind 2 and variant 4. Extraction preserves
+all 255 simulation bytes after each timestamp and all 209 coefficient bytes
+after each ISP header without interpreting their contents.
 
 ### X5 and X6 auxiliary records
 

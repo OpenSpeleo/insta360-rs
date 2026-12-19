@@ -107,7 +107,7 @@ impl Extractor<'_, '_> {
                 // counter. A coincidental payload length alone is insufficient.
                 let stride = record.size / count;
                 let counter_offset = match stride {
-                    258 | 267 => None,
+                    258 | 259 | 267 => None,
                     2048 => Some(45),
                     _ => return Ok(None),
                 };
@@ -126,7 +126,7 @@ impl Extractor<'_, '_> {
                         .map_err(|e| io_error(self.input, e))?;
                     if let Some(offset) = counter_offset {
                         // This X6 profile carries consecutive row numbers
-                        // instead of the X4/X5 leading AAA timestamp.
+                        // instead of a leading AAA timestamp.
                         let counter = u64::from(word(&simulation, offset));
                         if counter != *first_counter.get_or_insert(counter) + index {
                             return Ok(None);
@@ -229,20 +229,23 @@ impl Extractor<'_, '_> {
     fn isp_blocks(&mut self, record: &Record) -> Result<Option<(&'static str, Value)>> {
         // Unaligned fields and lengths measured across the original blocks.
         // The ISP coefficient tables following these headers are proprietary.
-        let (kind, stride, variant) = match (record.id, record.size) {
-            (28, 12793) => (1, 12793, 4),
-            (28, 1000) => (1, 1000, 5),
-            (27, size) if size > 0 && size.is_multiple_of(1344) => (2, 1344, 5),
+        if record.size < 11 {
+            return Ok(None);
+        }
+        let first = self.read(record.offset, 11)?;
+        let kind = first[0];
+        let stride = u64::from(u16::from_le_bytes([first[1], first[2]]));
+        let variant = word(&first, 7);
+        match (record.id, kind, stride, variant) {
+            (28, 1, 12793, 4) | (28, 1, 1000, 5) if record.size == stride => {}
+            (27, 2, 220, 4) | (27, 2, 1344, 5) if record.size.is_multiple_of(stride) => {}
             _ => return Ok(None),
-        };
+        }
         let count = record.size / stride;
-        for i in 0..count {
+        for i in 1..count {
             self.progress.copied(0)?;
             let header = self.read(record.offset + i * stride, 11)?;
-            if header[0] != kind
-                || u64::from(u16::from_le_bytes([header[1], header[2]])) != stride
-                || word(&header, 7) != variant
-            {
+            if header[..3] != first[..3] || word(&header, 7) != variant {
                 return Ok(None);
             }
         }

@@ -81,6 +81,7 @@
     {
       "id": "x4",
       "camera": "X4",
+      "camera_display_name": "X4",
       "camera_name": "Insta360 X4",
       "firmware": "v1.9.21_build5",
       "size": 115789122,
@@ -389,6 +390,10 @@
           "environment": "Air",
           "lens_accessory": "ProtectorA"
         },
+        "metashape_residuals_px": [
+          [0.74407, 2.379526],
+          [1.581094, 5.015608]
+        ],
         "canvas": [
           11520,
           5760
@@ -447,6 +452,7 @@
     {
       "id": "x5",
       "camera": "X5",
+      "camera_display_name": "X5",
       "camera_name": "Insta360 X5",
       "firmware": "v1.13.21_build1",
       "size": 85381451,
@@ -793,6 +799,10 @@
           "environment": "Underwater",
           "lens_accessory": "None"
         },
+        "metashape_residuals_px": [
+          [1.852724, 5.888689],
+          [1.799281, 5.610266]
+        ],
         "canvas": [
           10624,
           5312
@@ -840,6 +850,7 @@
     {
       "id": "x6",
       "camera": "X6",
+      "camera_display_name": "X6",
       "camera_name": "Insta360 X6",
       "firmware": "v1.2.36",
       "size": 136210670,
@@ -1185,6 +1196,10 @@
           "environment": "Air",
           "lens_accessory": "None"
         },
+        "metashape_residuals_px": [
+          [0.318911, 1.024414],
+          [1.3028, 4.0209]
+        ],
         "canvas": [
           15360,
           7680
@@ -1247,6 +1262,7 @@
     {
       "id": "x4-air",
       "camera": "X4Air",
+      "camera_display_name": "X4 Air",
       "camera_name": "Insta360 X4 Air",
       "firmware": "v1.2.16_build1",
       "size": 168218979,
@@ -1452,9 +1468,16 @@
             "format": 0,
             "size": 62937,
             "sha256": "371cf05eb2781373f785def27017d8d1a16eae7d3a03c5b9fa936988e3251ee4",
-            "encoding": "opaque",
+            "encoding": "aaa_simulation",
             "directory_slot": 11,
-            "offset": 165937152
+            "offset": 165937152,
+            "decoded": {
+              "stride": 259,
+              "sample_count": 243,
+              "timestamp_offset": 0,
+              "timestamp_encoding": "u32le",
+              "opaque_bytes_per_sample": 255
+            }
           },
           {
             "id": 12,
@@ -1487,9 +1510,17 @@
             "format": 0,
             "size": 53460,
             "sha256": "cf5d8fe1f7fb32de74307d303c7ccd10f5683180ac9729cb627b1b1e69290e29",
-            "encoding": "opaque",
+            "encoding": "dynamic_isp",
             "directory_slot": 27,
-            "offset": 157024256
+            "offset": 157024256,
+            "decoded": {
+              "kind": 2,
+              "block_count": 243,
+              "block_size": 220,
+              "variant": 4,
+              "header_size": 11,
+              "opaque_bytes_per_block": 209
+            }
           },
           {
             "id": 28,
@@ -1588,6 +1619,10 @@
           "environment": "Air",
           "lens_accessory": "None"
         },
+        "metashape_residuals_px": [
+          [0.198128, 0.628437],
+          [0.889036, 2.743943]
+        ],
         "canvas": [
           14848,
           7424
@@ -1596,6 +1631,7 @@
       "desktop": {
         "ilog_lut_available": false,
         "first_frame": 36,
+        "gravity_review_frame": 15,
         "lens_patch_means": [
           [
             58,

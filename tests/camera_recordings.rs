@@ -38,6 +38,7 @@ struct Sdk {
     records: Vec<Record>,
     effective_optics: Value,
     canvas: [u32; 2],
+    metashape_residuals_px: [[f64; 2]; 2],
     readout_ms: f64,
     #[cfg(feature = "media")]
     metadata_capture: MetadataCapture,
@@ -242,6 +243,7 @@ fn lfs_recording_inventory() {
             serde_json::to_value(&info.camera).unwrap(),
             recording.camera
         );
+        assert_eq!(info.camera.display_name(), recording.camera_display_name);
         assert_eq!(info.firmware.as_deref(), Some(recording.firmware.as_str()));
         assert_eq!(info.video_tracks.len(), videos(recording).count());
         for (track, expected) in info.video_tracks.iter().zip(videos(recording)) {
@@ -373,6 +375,24 @@ fn lfs_recording_inventory() {
                     assert!((actual - want).abs() < 1e-6, "{actual} vs {want}");
                 }
             }
+        }
+        // Independent Metashape projections at native output dimensions, in A/B order.
+        for (index, [rms, maximum]) in expectations.metashape_residuals_px.into_iter().enumerate() {
+            let fit = insta360_rs::calibration::metashape::fit_metashape(
+                &calibration,
+                index,
+                recording.width,
+                recording.height,
+            )
+            .unwrap();
+            assert!((fit.rms_px - rms).abs() < 1e-4, "lens {index}: {fit:?}");
+            assert!((fit.max_px - maximum).abs() < 1e-4, "lens {index}: {fit:?}");
+            assert_eq!(fit.validation_boundary_samples, 48);
+            assert!(fit.validation_sector_samples.iter().all(|&n| n > 0));
+            let strict = rms <= 0.25 && maximum <= 1.0;
+            assert_eq!(fit.xml.is_some(), strict);
+            assert_eq!(fit.initialization.requires_refinement, !strict);
+            assert!(fit.initialization.xml.is_some());
         }
         if let Some(extension) = &expectations.profile_extension {
             assert_eq!(metadata.profile_extensions.len(), 1);

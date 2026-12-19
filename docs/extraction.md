@@ -286,6 +286,14 @@ escape detection.
 The auxiliary AAA, simulation and flicker readers also use the open original.
 Each record has a bounded buffer and its own offset. A refill seeks to that
 offset so interleaved readers can compare records without disturbing each other.
+Extraction recognizes 258-, 259- and 267-byte simulation rows when every
+timestamp matches the corresponding row of a unique AAA record. Dynamic ISP
+blocks require consistent kind 2 headers throughout, with 220 bytes for variant
+4 or 1344 bytes for variant 5. A partial block, mismatched header or unmatched
+simulation clock leaves that record opaque. The archive preserves the original
+bytes in every case. See the
+[record layouts](INSV_FORMAT.md#x4-air-auxiliary-records).
+
 The regression in `tests/extraction.rs` swaps the path during the container pass
 and restores it before packet extraction. The raw bytes and decoded rows must
 come from the same original throughout.

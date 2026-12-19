@@ -31,6 +31,26 @@ pub enum CameraModel {
     Unknown(String),
 }
 
+impl CameraModel {
+    /// Short display name shared by the SDK and its bindings.
+    /// Unknown models retain their recorded name.
+    pub fn display_name(&self) -> &str {
+        match self {
+            Self::One => "ONE",
+            Self::OneR => "ONE R",
+            Self::OneRS => "ONE RS",
+            Self::X4Air => "X4 Air",
+            Self::X1 => "X1",
+            Self::X2 => "X2",
+            Self::X3 => "X3",
+            Self::X4 => "X4",
+            Self::X5 => "X5",
+            Self::X6 => "X6",
+            Self::Unknown(name) => name,
+        }
+    }
+}
+
 /// Physical camera housing. `Auto` uses recorded state before encoded lens IDs.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]

@@ -7,7 +7,7 @@ use insta360_rs::media::{
 };
 use insta360_rs::{
     probe as probe_media, AudioPolicy as CoreAudioPolicy, BackendReport as CoreBackendReport,
-    CameraModel, ColorConversion as CoreColorConversion, EffectiveBackend as CoreEffectiveBackend,
+    ColorConversion as CoreColorConversion, EffectiveBackend as CoreEffectiveBackend,
     Error as CoreError, ExportEvent, ExportJob as CoreExportJob, ExportResult as CoreExportResult,
     Exporter, ExtractionReport as CoreExtractionReport, FrameSelection,
     GpuAdapterInfo as CoreGpuAdapterInfo, GpuFailure as CoreGpuFailure, ImageExportOptions,
@@ -601,20 +601,7 @@ struct PyMediaInfo {
 
 impl From<insta360_rs::MediaInfo> for PyMediaInfo {
     fn from(value: insta360_rs::MediaInfo) -> Self {
-        let camera = match &value.camera {
-            CameraModel::One => "ONE".to_owned(),
-            CameraModel::OneR => "ONE R".to_owned(),
-            CameraModel::OneRS => "ONE RS".to_owned(),
-            CameraModel::X4Air => "X4 Air".to_owned(),
-            CameraModel::X1 => "X1".to_owned(),
-            CameraModel::X2 => "X2".to_owned(),
-            CameraModel::X3 => "X3".to_owned(),
-            CameraModel::X4 => "X4".to_owned(),
-            CameraModel::X5 => "X5".to_owned(),
-            CameraModel::X6 => "X6".to_owned(),
-            CameraModel::Unknown(name) => name.clone(),
-            _ => "unknown".to_owned(),
-        };
+        let camera = value.camera.display_name().to_owned();
         let video_tracks = value
             .video_tracks
             .into_iter()

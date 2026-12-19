@@ -47,6 +47,17 @@ original bytes from the SDK remote.
 
 Record independent packet, trailer, native pixel and optical observations in the
 entry. The SDK and FrameForge sections describe their distinct output contracts.
+Record the original label in `camera_name`, the serialized Rust model in
+`camera`, and the short name shown by Rust and Python in `camera_display_name`.
+The two `sdk.metashape_residuals_px` entries give RMS and maximum projection
+errors in pixels for lenses A and B at native resolution. For each lens,
+Metashape Professional 2.1.3 loaded the exported initialization XML and
+projected 2,016 unit rays with `Calibration.project`. The reference compared
+these pixels with the native OmniRadtanPro projection evaluated separately from
+the exported lens coefficients, including the source circle boundary. The
+comparison checks model transfer and XML conventions. It cannot establish the
+physical accuracy of the factory calibration.
+
 Register a physical-reference test when the camera introduces a new sensor or
 optical convention. Document the source, original filename, recording mode,
 environment and accessories. Mark unknown details explicitly. Verify the staged
@@ -94,7 +105,9 @@ Both 3840×3840 full-range BT.709 HEVC streams contain 238 eight-bit frames at
 30000/1001 fps. Stereo AAC at 48 kHz contributes 369 packets. The boxed V3
 trailer starts at byte 156,256,159. Its 31 directory slots identify twelve
 active records, including 8,496 compact gyro samples and two exposure tables
-with 256 rows each. Extraction preserves records 11 and 27 as opaque bytes.
+with 256 rows each. Extraction matches all 243 simulation timestamps in record
+11 to the AAA rows and checks all 243 variant 4 dynamic ISP headers in
+record 27. The archive preserves both raw payloads.
 
 The recorded sensor crop reduces each 7680×7680 calibration image to 7424×7424,
 giving a 14848×7424 calibration canvas. The first-frame timestamp is 18,986,798

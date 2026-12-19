@@ -206,10 +206,12 @@ Long-running native operations release the GIL. Asynchronous jobs expose
 polling, waiting, and cancellation; Rust worker threads never call arbitrary
 Python callbacks.
 
-`probe()` canonicalizes the registered ONE, ONE X, ONE R/RS, X2–X6 and X4 Air
-camera aliases. `info.optics` reports detected housing/environment/accessories,
-the encoded lens ID and any ambiguity. Successful exports expose `result.optics`
-with requested, detected and effective `OpticalConfig` values. Use
+`probe()` returns the SDK's short display name in `info.camera` and preserves
+the original label in `info.camera_name`. For example, `Insta360 B2` and `X4AIR`
+both display as `X4 Air`. Unknown labels pass through unchanged. `info.optics`
+reports detected housing/environment/accessories, the encoded lens ID and any
+ambiguity. Successful exports expose `result.optics` with requested, detected
+and effective `OpticalConfig` values. Use
 `result.optics.requested == config.optics` to compare the request with the
 configuration. To change settings for a later export, replace the whole value.
 For example, `config.optics = OpticalConfig()` restores automatic detection of

@@ -34,6 +34,12 @@ frameworks. It exposes:
   `mdat`.
 - `stitch`: owned RGB8 lens/panorama frames and deterministic CPU stitching.
 
+`MediaInfo.camera_name` preserves the recorded label. Use
+`MediaInfo.camera.display_name()` for the short name shown by Python's
+`info.camera`. For example, the label `Insta360 B2` resolves to
+`CameraModel::X4Air`, serialized as `X4Air` and displayed as `X4 Air`. Unknown
+models retain their original label.
+
 The `media` feature adds FFmpeg decoding, selected PNG/JPEG export, HEVC video
 export, progress, cancellation, and exclusive publication. The `cli` feature
 adds the conversion executable. Licensed Insta360 and Studio resources are

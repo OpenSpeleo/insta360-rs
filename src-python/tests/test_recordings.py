@@ -182,9 +182,7 @@ class RecordingChecks:
         path = self.source
         info = api.probe(path)
         self.assertEqual(info.camera_name, self.recording["camera_name"])
-        self.assertEqual(
-            info.camera, self.recording["camera_name"].removeprefix("Insta360 ")
-        )
+        self.assertEqual(info.camera, self.recording["camera_display_name"])
         self.assertEqual(info.firmware, self.recording["firmware"])
         self.assertEqual(
             info.trailer.record_count, len(self.recording["sdk"]["records"])

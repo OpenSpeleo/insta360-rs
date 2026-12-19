@@ -21,6 +21,7 @@ pub struct CorpusStream {
 pub struct Recording {
     pub id: String,
     pub camera: String,
+    pub camera_display_name: String,
     pub camera_name: String,
     pub firmware: String,
     pub size: u64,

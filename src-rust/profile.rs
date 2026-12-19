@@ -1472,6 +1472,28 @@ mod tests {
     }
 
     #[test]
+    fn display_names_preserve_alias_identity_and_unknown_labels() {
+        for (alias, expected) in [
+            ("Insta360 ONE", "ONE"),
+            ("Insta360 ONE R", "ONE R"),
+            ("Insta360 ONE RS", "ONE RS"),
+            ("One2", "X1"),
+            ("OneXS", "X2"),
+            ("Insta360 X3", "X3"),
+            ("Insta360 X4", "X4"),
+            ("B2", "X4 Air"),
+            ("X4AIR", "X4 Air"),
+            ("A3", "X5"),
+            ("C9", "X6"),
+        ] {
+            let model = &camera_profile_for_name(alias).unwrap().camera;
+            assert_eq!(model.display_name(), expected, "{alias}");
+        }
+        let unknown = CameraModel::Unknown("Insta360 Future".into());
+        assert_eq!(unknown.display_name(), "Insta360 Future");
+    }
+
+    #[test]
     fn aliases_accept_format_variants_and_reject_unknown_names() {
         assert_eq!(
             camera_profile_for_name("insta360-one-x").unwrap().camera,

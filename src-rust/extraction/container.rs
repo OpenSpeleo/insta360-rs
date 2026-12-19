@@ -1028,7 +1028,7 @@ mod tests {
         isp[7] = 5;
         let mut flicker = [0; 18];
         flicker[9] = 1;
-        for (stride, counter) in [(258, 0), (267, 0), (2048, 45)] {
+        for (stride, counter) in [(258, 0), (259, 0), (267, 0), (2048, 45)] {
             let mut simulation = vec![0; 2 * stride];
             simulation[stride + counter] = 1;
             let parts: &[(u8, u8, &[u8])] = &[
@@ -1047,13 +1047,50 @@ mod tests {
             assert_eq!(records[4]["encoding"], "ae_flicker");
             assert_eq!(artifact(&directory, &records[2], "raw_path"), simulation);
         }
-        let simulation = vec![0; 258 * 2];
-        for parts in [
-            vec![(9, 0, &aaa[..]), (11, 0, &simulation[..])],
-            vec![(9, 0, &aaa[..]), (9, 0, &aaa[..]), (11, 0, &simulation[..])],
-        ] {
-            let (_, result) = extract(&v3(&parts, None));
-            assert!(result.description["records"][parts.len() - 1]["decoded"].is_null());
+        for stride in [258, 259] {
+            // Only the second row disagrees with the AAA clock.
+            let simulation = vec![0; stride * 2];
+            for parts in [
+                vec![(9, 0, &aaa[..]), (11, 0, &simulation[..])],
+                vec![(9, 0, &aaa[..]), (9, 0, &aaa[..]), (11, 0, &simulation[..])],
+            ] {
+                let (directory, result) = extract(&v3(&parts, None));
+                let row = &result.description["records"][parts.len() - 1];
+                assert_eq!(row["encoding"], "opaque");
+                assert!(row["decoded"].is_null());
+                assert_eq!(artifact(&directory, row, "raw_path"), simulation);
+            }
+        }
+    }
+
+    #[test]
+    fn dynamic_isp_requires_complete_consistent_headers_in_every_block() {
+        let mut blocks = vec![0; 440];
+        for (index, block) in blocks.as_chunks_mut::<220>().0.iter_mut().enumerate() {
+            block[..3].copy_from_slice(&[2, 220, 0]);
+            block[3] = index as u8;
+            block[7] = 4;
+        }
+        let (directory, result) = extract(&v3(&[(27, 0, &blocks)], None));
+        let row = &result.description["records"][0];
+        assert_eq!(row["encoding"], "dynamic_isp");
+        assert_eq!(row["decoded"]["block_count"], 2);
+        assert_eq!(row["decoded"]["opaque_bytes_per_block"], 209);
+        assert_eq!(artifact(&directory, row, "raw_path"), blocks);
+
+        let check_opaque = |bytes: &[u8]| {
+            let (directory, result) = extract(&v3(&[(27, 0, bytes)], None));
+            let row = &result.description["records"][0];
+            assert_eq!(row["encoding"], "opaque");
+            assert!(row["decoded"].is_null());
+            assert_eq!(artifact(&directory, row, "raw_path"), bytes);
+        };
+        check_opaque(&blocks[..10]);
+        check_opaque(&blocks[..439]);
+        for index in [0, 1, 7, 220, 221, 227] {
+            let mut corrupt = blocks.clone();
+            corrupt[index] ^= 1;
+            check_opaque(&corrupt);
         }
     }
 
