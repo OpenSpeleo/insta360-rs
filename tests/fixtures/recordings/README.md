@@ -49,6 +49,11 @@ Record independent packet, trailer, native pixel and optical observations in the
 entry. The SDK and FrameForge sections describe their distinct output contracts.
 Record the original label in `camera_name`, the serialized Rust model in
 `camera`, and the short name shown by Rust and Python in `camera_display_name`.
+Record the zero-based container stream indices for lenses A and B, in that
+order, in `desktop.source_stream_ids`. For each recording here, independent
+FFmpeg decodes of streams 1 and 0 at ordinal 2 match the catalog's A and B
+native pixel hashes.
+
 The two `sdk.metashape_residuals_px` entries give RMS and maximum projection
 errors in pixels for lenses A and B at native resolution. For each lens,
 Metashape Professional 2.1.3 loaded the exported initialization XML and

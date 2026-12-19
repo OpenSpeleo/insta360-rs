@@ -402,6 +402,7 @@
       "desktop": {
         "ilog_lut_available": false,
         "first_frame": 15,
+        "source_stream_ids": [1, 0],
         "lens_patch_means": [
           [
             128,
@@ -811,6 +812,7 @@
       "desktop": {
         "ilog_lut_available": true,
         "first_frame": 15,
+        "source_stream_ids": [1, 0],
         "lens_patch_means": [
           [
             166,
@@ -1222,6 +1224,7 @@
       "desktop": {
         "ilog_lut_available": true,
         "first_frame": 15,
+        "source_stream_ids": [1, 0],
         "lens_patch_means": [
           [
             99,
@@ -1632,6 +1635,7 @@
         "ilog_lut_available": false,
         "first_frame": 36,
         "gravity_review_frame": 15,
+        "source_stream_ids": [1, 0],
         "lens_patch_means": [
           [
             58,
