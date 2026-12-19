@@ -8,6 +8,8 @@ details are intentionally omitted.
 
 ### Features
 
+- Identify exposure simulation and image processing records in X4 Air metadata
+  exports. 1954735
 - Group camera and accessory settings in `OpticalConfig` and choose underwater
   color presets by name (A–D). See the
   [migration guide](docs/housings.md#migrating-existing-configurations). f32a7b4
