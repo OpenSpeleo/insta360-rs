@@ -1289,13 +1289,15 @@ fn make_lens(
     lens_type: u32,
 ) -> Result<ParsedLens> {
     let euler_degrees = [euler[0], euler[1], euler[2]];
-    // INSCoreMedia's inlined OffsetExtrinsicToQuaternion implementation adds
-    // +pi/2 to the second encoded Euler value before composing Z * Y * X.
-    let rotation = Orientation::from_euler_degrees(
-        euler_degrees[0],
-        euler_degrees[1] + 90.0,
-        euler_degrees[2],
-    )?;
+    // Studio's OffsetParser composes Ry(b + 90°) * Rz(a) * Rx(c) (see
+    // motion::studio::projection::dual_mount) and converts from Studio's body
+    // frame into the dual-lens body frame via a right-multiplied half-turn
+    // (Rx(180°) for lens 0, Ry(180°) = Rx(180°) * Rz(180°) for lens 1).
+    let qa = Orientation::from_axis_angle([0.0, 0.0, 1.0], euler_degrees[0].to_radians())?;
+    let qb = Orientation::from_axis_angle([0.0, 1.0, 0.0], (euler_degrees[1] + 90.0).to_radians())?;
+    let qc = Orientation::from_axis_angle([1.0, 0.0, 0.0], euler_degrees[2].to_radians())?;
+    let front_body = Orientation::from_axis_angle([1.0, 0.0, 0.0], PI)?;
+    let rotation = qb * qa * qc * front_body;
 
     let mut lens = ParsedLens {
         model,
@@ -1324,11 +1326,12 @@ fn make_lens(
 }
 
 fn apply_dual_lens_back_rotation(lens: &mut ParsedLens) -> Result<()> {
-    // The second panoramic lens faces the opposite body direction. The offset
-    // Euler values are per-module corrections and remain close for both lens
-    // records; the dual-lens arrangement supplies the half-turn separately.
-    let back = Orientation::from_axis_angle([0.0, 1.0, 0.0], PI)?;
-    lens.orientation = back * lens.orientation;
+    // The second panoramic lens faces the opposite body direction. In body
+    // coordinates, rotating around the vertical Z axis by 180° preserves the
+    // lens-local calibration while flipping front (-X) to back (+X) and matches
+    // Studio's dual_mount (lens 0 vs lens 1 differ by a right-multiplied Rz(180°)).
+    let back = Orientation::from_axis_angle([0.0, 0.0, 1.0], PI)?;
+    lens.orientation = lens.orientation * back;
     Ok(())
 }
 
