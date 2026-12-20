@@ -1667,6 +1667,7 @@
       },
       "reference_tests": {
         "media": [
+          "lfs_x4_air_vertical_seam_alignment",
           "lfs_recording_metadata_observations"
         ]
       }

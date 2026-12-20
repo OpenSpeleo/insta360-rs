@@ -120,6 +120,70 @@ fn offset(version: u8, original: bool, value: String) -> EmbeddedOffset {
 }
 
 #[test]
+fn asymmetric_offset_angles_project_body_rays_in_both_slots() {
+    // Studio ARM64 OffsetParser + MultiFlowstateSystem, with independent angles
+    // per record. Studio +Y and -Z correspond to projector +Y and +Z.
+    let angles = [[1.25, -0.75, 89.375], [2.375, 0.3125, 90.875]];
+    let expected = [
+        [
+            [
+                -0.9998517228872827,
+                -0.01090549566379706,
+                -0.013326755181244987,
+            ],
+            [
+                -0.011192688005378648,
+                0.9997025462382585,
+                0.021668935828935476,
+            ],
+        ],
+        [
+            [
+                0.9998650672643012,
+                -0.015257919627752248,
+                -0.006086308666765072,
+            ],
+            [
+                0.015496801233998936,
+                0.9990244977664529,
+                0.04135096146403572,
+            ],
+        ],
+    ];
+    for (version, offset, stride, first) in [
+        (1, v1_offset(40., 113), 6, 4),
+        (2, v2_offset(40., 113), 16, 4),
+        (3, v3_offset(55., 113), 19, 6),
+        (6, v6_offset(55., 113), 27, 6),
+    ] {
+        let mut fields: Vec<_> = offset.split('_').map(str::to_owned).collect();
+        for (index, triple) in angles.iter().enumerate() {
+            let start = first + index * stride;
+            fields[start..start + 3].clone_from_slice(&triple.map(number));
+        }
+        let calibration = CalibrationResolver::default()
+            .resolve(
+                &[CalibrationCandidate::new(version, None, fields.join("_"))],
+                &OpticalConfig::new(Housing::None, Environment::Air),
+            )
+            .unwrap();
+        for (slot, lens) in calibration.lenses.iter().enumerate() {
+            assert_eq!(lens.euler_degrees, angles[slot]);
+            for (ray, want) in [[0., 1., 0.], [0., 0., 1.]].into_iter().zip(expected[slot]) {
+                let actual = lens.orientation.rotate_vector(ray);
+                assert!(
+                    actual
+                        .into_iter()
+                        .zip(want)
+                        .all(|(a, b)| (a - b).abs() < 1e-12),
+                    "V{version}, slot {slot}, ray {ray:?}: {actual:?} vs {want:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn parses_the_four_real_offset_layouts() {
     let resolver = CalibrationResolver::new(CalibrationPolicy::PreferNewest);
     let cases = [

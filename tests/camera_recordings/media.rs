@@ -575,3 +575,95 @@ fn lfs_x4_corrupted_gop_playback_recovers_exact_native_pairs() {
     };
     assert_ne!(segment(0), segment(303));
 }
+
+/// Measure displacement before blending, exposure correction or stabilization.
+/// The full-range luma plane avoids color conversion differences between decoders.
+#[test]
+#[ignore = "real camera qualification"]
+fn lfs_x4_air_vertical_seam_alignment() {
+    use insta360_rs::{
+        paired::{PairedPreviewReader, PreviewAcceleration},
+        stitch::diagnostics,
+        EquirectangularProjection, LensFrame, RecordingSequence,
+    };
+    use std::{
+        sync::{atomic::AtomicBool, Arc},
+        time::Duration,
+    };
+
+    let path = recording_corpus::recording_path("x4-air");
+    let sequence = RecordingSequence::single(InputSet::discover(path).unwrap()).unwrap();
+    let calibration = CalibrationResolver::default()
+        .resolve_metadata(
+            &sequence.chapters[0].inspection.metadata,
+            &OpticalConfig::default(),
+            OffsetSource::Current,
+        )
+        .unwrap();
+    let mut reader = PairedPreviewReader::new(&sequence, PreviewAcceleration::Software).unwrap();
+    let projection = EquirectangularProjection {
+        width: 1920,
+        height: 960,
+    };
+    let mut measurements = Vec::new();
+    for ordinal in [36, 195] {
+        let time = micros(ordinal, [30000, 1001]);
+        let pair = reader
+            .frame_at(
+                Duration::from_micros(time),
+                Arc::new(AtomicBool::new(false)),
+            )
+            .unwrap();
+        assert_eq!(pair.timestamp_micros, time as i64);
+        let frames = [&pair.a, &pair.b].map(|f| {
+            assert!(matches!(
+                f.format(),
+                ffmpeg_next::format::Pixel::YUV420P | ffmpeg_next::format::Pixel::YUVJ420P
+            ));
+            let rgb = f
+                .data(0)
+                .chunks_exact(f.stride(0))
+                .take(f.height() as usize)
+                .flat_map(|row| row[..f.width() as usize].iter().flat_map(|&y| [y; 3]))
+                .collect();
+            LensFrame::new(f.width(), f.height(), rgb).unwrap()
+        });
+        let views = diagnostics::inspect(&frames, &calibration, projection).unwrap();
+        let [a, b] = views.projected.each_ref().map(|p| p.as_rgb8());
+        for column in [480, 1440] {
+            let (dy, score) = vertical_displacement(a, b, column);
+            measurements.push((ordinal, column, dy, score));
+        }
+    }
+    assert!(measurements.iter().all(|&(_,_,dy,score)| dy.abs() <= 1 && score >= 0.85),
+        "expected aligned, correlated seams (ordinal, column, vertical shift, correlation): {measurements:?}");
+}
+
+// Search both axes so horizontal scene parallax cannot masquerade as a vertical step.
+// Use zero-mean normalized correlation on the same 18 x 232 patch at every shift.
+fn vertical_displacement(a: &[u8], b: &[u8], column: i32) -> (i32, f64) {
+    let pixel = |image: &[u8], x: i32, y: i32| f64::from(image[((y * 1920 + x) * 3) as usize]);
+    let mut best = (0, f64::NEG_INFINITY);
+    for dy in -14..=14 {
+        for dx in -7..=7 {
+            let (mut sa, mut sb, mut aa, mut bb, mut ab) = (0., 0., 0., 0., 0.);
+            for y in 364..596 {
+                for x in column - 9..column + 9 {
+                    let l = pixel(a, x, y);
+                    let r = pixel(b, x + dx, y + dy);
+                    sa += l;
+                    sb += r;
+                    aa += l * l;
+                    bb += r * r;
+                    ab += l * r;
+                }
+            }
+            let n = 232. * 18.;
+            let score = (n * ab - sa * sb) / ((n * aa - sa * sa) * (n * bb - sb * sb)).sqrt();
+            if score > best.1 {
+                best = (dy, score);
+            }
+        }
+    }
+    best
+}
