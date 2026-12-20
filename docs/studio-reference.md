@@ -125,7 +125,11 @@ uv run --offline --no-project scripts/reference/studio_filters.py "$STUDIO_WORKE
   cumulative rotated gravity. The first emitted sample retains its timestamp and
   identity quaternion. Subsequent outputs use the adjacent timestamp midpoint
   plus 0.001 seconds. Each increment integrates the two rates using the actual
-  elapsed time and normalizes the quaternion product.
+  elapsed time and normalizes the quaternion product. For increments above the
+  small-angle threshold the SDK evaluates the half-angle with Rust
+  `libm::sincos`. This keeps platform math library rounding out of the running
+  orientation and cumulative gravity sums. Each track must match its original
+  binary64 reference hash on every platform.
 - Bias-enabled references invoke the constructor at `0x2bc3af0` with the 501 and
   50 arguments from `0x2ba19f4`. The estimator at `0x2bc3b74` sees up to 2,000
   aligned raw samples before the integration pass continues the same state. It

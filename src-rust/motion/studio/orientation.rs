@@ -62,7 +62,8 @@ pub fn integrate_box_gyro(
             let delta: Vector = from_fn(|i| ((previous[i] + omega[i]) * -0.5) * dt);
             let len = norm(delta);
             let (sin, cos) = if len > 1e-5 {
-                (len * 0.5).sin_cos()
+                // Platform sin_cos rounding propagates through every later pose.
+                libm::sincos(len * 0.5)
             } else {
                 (0.5, 1.0)
             };

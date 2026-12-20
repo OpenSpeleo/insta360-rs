@@ -90,6 +90,7 @@ insta360-rs-data-enhancement.workspace = true
 insta360-rs-data-underwater-model-a.workspace = true
 insta360-rs-data-underwater-model-b.workspace = true
 insta360-rs-data-underwater-resources.workspace = true
+libm = "0.2.16"
 mnn-src = { version = "=3.6.2", optional = true, default-features = false, features = ["static"] }
 pollster = { version = "1.0", optional = true }
 rayon = "1.12"

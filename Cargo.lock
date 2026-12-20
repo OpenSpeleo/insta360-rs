@@ -698,6 +698,7 @@ dependencies = [
  "insta360-rs-data-underwater-model-b",
  "insta360-rs-data-underwater-resources",
  "libc",
+ "libm",
  "mnn-src",
  "pollster",
  "rayon",
