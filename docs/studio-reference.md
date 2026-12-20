@@ -227,6 +227,12 @@ library. Wrapped buffers, opposite quaternion signs, interior and endpoint
 queries exercise the interpolation and normalization paths. Cache validation is
 linear, then each query does a binary search without allocating.
 
+Pose lookup tests compare quaternion components bit for bit on Apple Silicon
+macOS. Other platforms allow an absolute difference of 16 binary64 epsilons per
+component during SLERP to account for rounding in trigonometric functions.
+Direct copies of the last or only pose, query statuses, timestamps and the
+hashes of the underlying tracks remain exact.
+
 Reproduce both comparisons on the reference macOS host.
 
 ```sh

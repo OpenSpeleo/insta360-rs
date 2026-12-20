@@ -81,9 +81,16 @@ poses, canvas sizes, intrinsics, field of view and distortion. The
 both before and after readout, including 48 held-out directions and 16
 additional endpoint cases. Both scan axes reach every observed refinement count
 from zero to four. Three additional directions at adjacent binary64 depths
-isolate the angular cutoff. The comparison checks the mount, initial rotation,
-rotated ray, binary64 coordinates and actual refinement count for each case,
-along with exact binary32 coordinates and visibility decisions.
+isolate the angular cutoff. On Apple Silicon macOS the mount, initial rotation
+and rotated ray must match exactly. Other math libraries can round sine and
+cosine differently, so those unit-vector and quaternion components allow an
+absolute error of 16 binary64 epsilons elsewhere.
+
+Projecting each recorded ray must reproduce its exact binary64 coordinates and
+visibility on every platform. The end-to-end checks require exact binary32
+coordinates, visibility and refinement counts. One reference ray hits the rear
+optical pole exactly. If rounding moves the computed ray off that pole, both
+public paths must clip it before any refinement.
 
 These observations cover the normalized CPU path. They leave camera-specific
 scan selection, raw gyro filtering, choice of stabilization target and

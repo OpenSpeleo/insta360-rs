@@ -253,6 +253,7 @@ class RecordingChecks:
             self.skipTest("no usable GPU adapter")
         with tempfile.TemporaryDirectory() as root:
             images = []
+            rgb_limit = 3
             for backend, effective in (
                 (api.ProcessingBackend.CPU, api.EffectiveBackend.CPU),
                 (api.ProcessingBackend.GPU, api.EffectiveBackend.GPU),
@@ -271,6 +272,17 @@ class RecordingChecks:
                 )
                 self.assertEqual(result.backend.selected, effective)
                 self.assertIsNone(result.backend.fallback)
+                if effective == api.EffectiveBackend.GPU:
+                    adapter = result.backend.adapter
+                    self.assertIsNotNone(adapter)
+                    # Mesa filters 8-bit YUV before RGB conversion. The CPU
+                    # filters converted RGB, which can differ at chroma edges.
+                    if (
+                        adapter.backend == "Vulkan"
+                        and adapter.device_type == "Cpu"
+                        and self.recording["sdk"]["pixel_format"] == "yuv420p"
+                    ):
+                        rgb_limit = 4
                 pixels = run_tool(
                     "ffmpeg",
                     "-v",
@@ -286,9 +298,17 @@ class RecordingChecks:
                 self.assertEqual(len(pixels), 384 * 192 * 3)
                 self.assertGreater(max(pixels) - min(pixels), 64)
                 images.append(pixels)
-            differences = sorted(abs(a - b) for a, b in zip(*images, strict=True))
+            deltas = [a - b for a, b in zip(*images, strict=True)]
+            differences = sorted(map(abs, deltas))
             self.assertLessEqual(sum(differences) / len(differences), 1.0)
-            self.assertLessEqual(differences[len(differences) * 99 // 100], 3)
+            self.assertLessEqual(differences[len(differences) * 99 // 100], rgb_limit)
+            # Compare BT.709 luma separately to catch displaced detail even
+            # when the RGB tail includes chroma interpolation differences.
+            luma = sorted(
+                abs(0.2126 * r + 0.7152 * g + 0.0722 * b)
+                for r, g, b in zip(deltas[::3], deltas[1::3], deltas[2::3], strict=True)
+            )
+            self.assertLessEqual(luma[len(luma) * 99 // 100], 3)
 
     def test_hardware_hevc_when_available(self):
         if not hardware_encoder_available():

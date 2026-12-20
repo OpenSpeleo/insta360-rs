@@ -51,6 +51,10 @@ fn orientation([x, y, z, w]: [f64; 4]) -> Orientation {
     Orientation { x, y, z, w }
 }
 
+#[path = "../common/studio.rs"]
+mod studio;
+use studio::assert_components;
+
 #[test]
 fn dual_lens_v6_matches_studio_cpu_flow_map() {
     let reference: References = serde_json::from_str(include_str!("cases.json")).unwrap();
@@ -149,29 +153,30 @@ fn dual_lens_v6_matches_studio_cpu_flow_map() {
             case.vertical,
         )
         .unwrap();
-        assert_eq!(
-            readout.projection.mount,
-            orientation(case.mount_xyzw),
-            "mount of {:?}, lens {}",
-            case.angles,
-            case.lens
-        );
-        assert_eq!(
-            readout.projection.initial,
-            orientation(case.rotation_xyzw),
-            "rotation of {:?}, lens {}",
-            case.angles,
-            case.lens
-        );
+        for (stage, q, expected) in [
+            ("mount", readout.projection.mount, case.mount_xyzw),
+            ("rotation", readout.projection.initial, case.rotation_xyzw),
+        ] {
+            assert_components(
+                [q.x, q.y, q.z, q.w],
+                expected,
+                format_args!("{stage} of {:?}, lens {}", case.angles, case.lens),
+            );
+        }
         for sample in case.samples {
             let ray = super::rotate(readout.projection.initial, sample.sphere);
-            assert_eq!(
-                ray, sample.ray,
-                "ray of {:?}, lens {}, xy {:?}",
-                case.angles, case.lens, sample.xy
+            assert_components(
+                ray,
+                sample.ray,
+                format_args!(
+                    "ray of {:?}, lens {}, xy {:?}",
+                    case.angles, case.lens, sample.xy
+                ),
             );
+            // Isolate projection from platform trigonometry. In particular the
+            // exact rear pole maps to the center, while any near miss clips.
             assert_eq!(
-                readout.projection.project_ray(ray).unwrap(),
+                readout.projection.project_ray(sample.ray).unwrap(),
                 sample.valid.then_some(sample.uv),
                 "unrounded projection of {:?}, lens {}, xy {:?}",
                 case.angles,
@@ -183,6 +188,12 @@ fn dual_lens_v6_matches_studio_cpu_flow_map() {
                 .projection
                 .project(sample.sphere, Some(&readout))
                 .unwrap();
+            if sample.ray == [0., 0., -1.] && ray[..2] != [0., 0.] {
+                assert_eq!((uv, iterations), (None, 0));
+                assert_eq!(readout.project(sample.sphere).unwrap(), None);
+                assert_eq!(map(case.lens, sample.sphere).unwrap(), None);
+                continue;
+            }
             assert_eq!(
                 iterations, sample.iterations,
                 "refinements of {:?}, lens {}, xy {:?}",

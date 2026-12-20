@@ -10,6 +10,15 @@ extension installed to make a missing or skipped recording fail the run.
 Hardware encoding runs when the linked SDK and host expose a usable encoder.
 [Fixture setup and qualification commands](../../docs/testing.md#camera-recording-corpus).
 
+The 384×192 direction-locked PNG comparison requires explicit CPU and GPU
+exports without fallback. Mean absolute RGB channel error must stay at or below
+one byte level. The 99th percentile limit is three levels for both RGB and
+BT.709 luma. For 8-bit planar 4:2:0 on software Vulkan only, the RGB limit is
+four. The GPU filters YUV before conversion while the CPU filters converted RGB.
+On Mesa 25.2.8 llvmpipe, the X4 Air frame at index 15 measured 0.836 mean RGB
+error, 4 at the RGB 99th percentile and 1.93 at the luma 99th percentile. The
+luma limit stays the same across adapters.
+
 ## Run the tests from a checkout
 
 From `src-python`, run `uv run pytest`. To run a single recording's cases, use

@@ -1,6 +1,10 @@
 //! Stage comparisons against isolated Studio ARM64 execution, without vendor binaries at runtime.
 use insta360_rs::motion::studio::{StudioBatch, StudioFilter, StudioReadout};
 use serde::Deserialize;
+
+#[path = "common/studio.rs"]
+mod studio;
+
 #[derive(Deserialize)]
 struct Time {
     exposure_ms: f64,
@@ -103,7 +107,7 @@ fn studio_short_batches_and_interval_rejections_follow_vendor_dispatch() {
 
 #[test]
 fn smoothed_cache_lookup_including_wrapped_and_antipodal_samples() {
-    use insta360_rs::motion::studio::StudioPoseTrack;
+    use insta360_rs::motion::studio::{StudioPoseStatus, StudioPoseTrack};
     use insta360_rs::Orientation;
     #[derive(Deserialize)]
     struct Query {
@@ -132,12 +136,21 @@ fn smoothed_cache_lookup_including_wrapped_and_antipodal_samples() {
             let (q, status) = track.lookup(query.at).unwrap();
             assert_eq!(status as u8, query.status);
             assert_eq!(q, track.at(query.at).unwrap());
-            assert_eq!(
-                [q.x, q.y, q.z, q.w].map(f64::to_bits),
-                query.xyzw_bits,
-                "sample {} on {track:?}",
-                query.at
-            );
+            let actual = [q.x, q.y, q.z, q.w];
+            if status == StudioPoseStatus::Interpolated {
+                studio::assert_components(
+                    actual,
+                    query.xyzw_bits.map(f64::from_bits),
+                    format_args!("sample {} on {track:?}", query.at),
+                );
+            } else {
+                assert_eq!(
+                    actual.map(f64::to_bits),
+                    query.xyzw_bits,
+                    "sample {} on {track:?}",
+                    query.at
+                );
+            }
         }
         assert!(track.at(f64::NAN).is_err());
     }

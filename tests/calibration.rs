@@ -10,6 +10,9 @@ use insta360_rs::container::{
 };
 use insta360_rs::{CalibrationPolicy, CalibrationResolver, CameraModel, Error, OpticalConfig};
 
+#[path = "common/studio.rs"]
+mod studio;
+
 const FLAGS: u32 = 0x400;
 
 fn v1_offset(radius: f64, lens_type: u32) -> String {
@@ -1369,9 +1372,8 @@ fn dual_lens_extrinsics_match_studio_dual_mount_reference_cases() {
     {
         let mut angles = [[-2., 3., 88.]; 2];
         angles[case.lens] = case.angles;
-        let [x, y, z, w] = case.mount_xyzw;
-        // Recover the native mount from the stored body rotation. The exact
-        // component check also catches a lost matrix round trip or renormalization.
+        // Recover the native mount from the stored body rotation. On the
+        // reference platform this also detects a lost matrix round trip.
         for version in [1, 2, 3, 6] {
             let metadata = InsvMetadata {
                 camera_name: Some("Insta360 X5".into()),
@@ -1382,12 +1384,10 @@ fn dual_lens_extrinsics_match_studio_dual_mount_reference_cases() {
                 .resolve_metadata(&metadata, &OpticalConfig::default(), OffsetSource::Current)
                 .unwrap();
             let q = calibration.lenses[case.lens].orientation;
-            assert_eq!(
+            studio::assert_components(
                 [q.z, -q.w, -q.x, q.y],
-                [x, y, z, w],
-                "V{version}, slot {}, angles {:?}",
-                case.lens,
-                case.angles
+                case.mount_xyzw,
+                format_args!("V{version}, slot {}, angles {:?}", case.lens, case.angles),
             );
         }
         checked += 1;

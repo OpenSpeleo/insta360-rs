@@ -4,6 +4,9 @@ use insta360_rs::motion::studio::filter_box_gravity;
 use insta360_rs::Error;
 use serde::Deserialize;
 
+#[path = "common/studio.rs"]
+mod studio;
+
 #[derive(Deserialize)]
 struct Case {
     signal: String,
@@ -325,7 +328,7 @@ fn studio_filter10_orientation_and_gravity_correction() {
             "corrected orientation at {n}"
         );
         if let Some(queries) = case["queries"].as_array() {
-            use insta360_rs::motion::studio::StudioPoseTrack;
+            use insta360_rs::motion::studio::{StudioPoseStatus, StudioPoseTrack};
             let poses =
                 StudioPoseTrack::from_box_gyro(&rows, gyro, case["bias"].as_bool().unwrap())
                     .unwrap();
@@ -335,11 +338,20 @@ fn studio_filter10_orientation_and_gravity_correction() {
                 let (q, status) = poses.lookup(time).unwrap();
                 assert_eq!(query["status"], status as u8);
                 let bits: [u64; 4] = serde_json::from_value(query["xyzw_bits"].clone()).unwrap();
-                assert_eq!(
-                    [q.x, q.y, q.z, q.w].map(f64::to_bits),
-                    bits,
-                    "pose at {time} with {n} samples"
-                );
+                let actual = [q.x, q.y, q.z, q.w];
+                if status == StudioPoseStatus::Interpolated {
+                    studio::assert_components(
+                        actual,
+                        bits.map(f64::from_bits),
+                        format_args!("pose at {time} with {n} samples"),
+                    );
+                } else {
+                    assert_eq!(
+                        actual.map(f64::to_bits),
+                        bits,
+                        "pose at {time} with {n} samples"
+                    );
+                }
             }
         }
     }
