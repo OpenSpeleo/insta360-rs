@@ -20,12 +20,14 @@ axis and zero output offset.
   for angular clipping and an error for invalid inputs. A valid UV can lie
   outside the canvas. The flow map keeps these coordinates.
 
-The three raw offset angles and native slot determine the mounting rotation. The
-general stitcher's stored lens orientation uses a different convention. For
-example, changing only the first angle from zero to one degree at the nominal
-90-degree third angle moves the projected center in the Studio reference. A
-fixed half-turn applied to the general projection cannot reproduce this
-displacement.
+The three raw offset angles and native slot determine the Studio mounting
+rotation (`Ry(b + 90°) Rz(a) Rx(c)`, with slot 0 post-multiplied by `Rz(180°)`).
+The general stitcher's stored lens orientation matches this mount up to a fixed
+right-multiplied `Ry(180°)` body-frame half-turn for both lens slots
+(`calibration_orientation = studio_mount * Ry(180°)`): slot 0 (first parsed
+record) stores `Ry(b + 90°) Rz(a) Rx(c) Rx(180°)` and slot 1 (second parsed
+record) post-multiplies that product by `Rz(180°)` (equivalent to
+`Ry(b + 90°) Rz(a) Rx(c) Ry(180°)`).
 
 ## Observed ARM64 operations
 

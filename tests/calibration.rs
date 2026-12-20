@@ -1334,3 +1334,66 @@ fn only_identifiable_stale_x4_conversions_require_the_factory_offset_again() {
         }
     }
 }
+
+#[test]
+fn dual_lens_extrinsics_match_studio_dual_mount_reference_cases() {
+    #[derive(serde::Deserialize)]
+    struct Case {
+        angles: [f64; 3],
+        lens: usize,
+        mount_xyzw: [f64; 4],
+    }
+    #[derive(serde::Deserialize)]
+    struct References {
+        cases: Vec<Case>,
+        held_out: Vec<Case>,
+        bounds: Vec<Case>,
+    }
+
+    let reference: References =
+        serde_json::from_str(include_str!("studio_projection/cases.json")).unwrap();
+    let studio_to_body =
+        insta360_rs::Orientation::from_axis_angle([0.0, 1.0, 0.0], std::f64::consts::PI).unwrap();
+    let mut checked = 0usize;
+
+    for case in reference
+        .cases
+        .into_iter()
+        .chain(reference.held_out)
+        .chain(reference.bounds)
+    {
+        let [a, b, c] = case.angles;
+        let record = |cx: f64| {
+            vec![
+                2.0, 55.0, 55.5, cx, 50.0, a, b, c, 0.0, 0.0, 0.0, 0.01, -0.002, 0.0003, 0.0, 0.0,
+                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 200.0, 100.0, 131.0,
+            ]
+        };
+        let encoded = encode_records(6, &[record(50.0), record(150.0)]);
+        let metadata = InsvMetadata {
+            camera_name: Some("Insta360 X4 Air".into()),
+            offsets: vec![offset(6, false, encoded)],
+            ..InsvMetadata::default()
+        };
+        let calibration = CalibrationResolver::default()
+            .resolve_metadata(&metadata, &OpticalConfig::default(), OffsetSource::Current)
+            .unwrap();
+        let actual = calibration.lenses[case.lens].orientation;
+        let [x, y, z, w] = case.mount_xyzw;
+        let studio_mount = insta360_rs::Orientation::new(w, x, y, z).unwrap();
+        let expected = studio_mount * studio_to_body;
+        let dot = (actual.w * expected.w
+            + actual.x * expected.x
+            + actual.y * expected.y
+            + actual.z * expected.z)
+            .abs();
+        assert!(
+            dot > 1.0 - 1e-12,
+            "lens {} angles {:?}: dot={dot}, actual={actual:?}, expected={expected:?}",
+            case.lens,
+            case.angles,
+        );
+        checked += 1;
+    }
+    assert_eq!(checked, 16);
+}
