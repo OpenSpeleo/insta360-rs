@@ -1062,7 +1062,12 @@ fn camera_housing_metadata_masks_match_cpu_and_reuse_gpu_frames() {
     ] {
         let mut metadata = InsvMetadata {
             camera_name: Some(camera.into()),
-            offsets: vec![common::dual_v6_offset(128, 128, lens_id)],
+            offsets: vec![common::dual_v6_offset_with_angles(
+                128,
+                128,
+                lens_id,
+                [[1.25, -0.75, 89.375], [2.375, 0.3125, 90.875]],
+            )],
             blend_angle: Some(190),
             ..InsvMetadata::default()
         };

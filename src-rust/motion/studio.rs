@@ -17,5 +17,6 @@ pub use orientation::{
 };
 pub use poses::{StudioPoseStatus, StudioPoseTrack};
 pub use prefilter::{StudioGyroPrefilter, StudioGyroSample};
+pub(crate) use projection::dual_mount;
 pub use projection::{project_v6, StudioV6Readout};
 pub use timing::{StudioBatch, StudioFilter, StudioReadout};

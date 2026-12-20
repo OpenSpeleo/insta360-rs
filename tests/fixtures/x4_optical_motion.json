@@ -1,5 +1,5 @@
 {
-  "method": "Independent robust Kabsch rotations from forward/backward tracked image features in both original fisheyes, inverted through the recorded V6 lens model and sensor crop. Selection uses only feature availability and angular-acceleration windows before image residuals are inspected; gyro is not used to fit image rotations.",
+  "method": "Forward/backward tracked features from both original fisheyes, unprojected through the recorded V6 offset and crop. Joint robust rotations fit later rays to earlier rays without gyro input. Frame pairs are fixed across calibration changes.",
   "observations": [
     {
       "frames": [
@@ -7,11 +7,11 @@
         122
       ],
       "optical_rotation_rad": [
-        0.0019628413928474324,
-        0.001981533472585463,
-        0.01943284439904934
+        0.0017738,
+        0.00158451,
+        0.0194481
       ],
-      "inliers": 904
+      "inliers": 903
     },
     {
       "frames": [
@@ -19,11 +19,11 @@
         135
       ],
       "optical_rotation_rad": [
-        -0.019067945668460453,
-        0.023493200393006917,
-        0.03992845742312501
+        -0.01924867,
+        0.02286316,
+        0.04016473
       ],
-      "inliers": 934
+      "inliers": 929
     },
     {
       "frames": [
@@ -31,11 +31,11 @@
         318
       ],
       "optical_rotation_rad": [
-        -0.004694836562954259,
-        -0.03657829113066192,
-        0.09819014170292373
+        -0.00621737,
+        -0.03844744,
+        0.09714283
       ],
-      "inliers": 924
+      "inliers": 923
     },
     {
       "frames": [
@@ -43,11 +43,11 @@
         337
       ],
       "optical_rotation_rad": [
-        0.0018386994453723632,
-        0.0007616783769097789,
-        0.187221287814418
+        4.62e-05,
+        -0.0032527,
+        0.18678725
       ],
-      "inliers": 824
+      "inliers": 832
     },
     {
       "frames": [
@@ -55,11 +55,11 @@
         341
       ],
       "optical_rotation_rad": [
-        -0.00010893995024828126,
-        0.0012607728646135852,
-        0.19678512957642433
+        -0.00203346,
+        -0.00303496,
+        0.19630778
       ],
-      "inliers": 729
+      "inliers": 736
     },
     {
       "frames": [
@@ -67,11 +67,11 @@
         359
       ],
       "optical_rotation_rad": [
-        -0.021069627041728028,
-        0.02969835483239884,
-        0.19519560980509237
+        -0.02306369,
+        0.02521715,
+        0.19539332
       ],
-      "inliers": 695
+      "inliers": 685
     },
     {
       "frames": [
@@ -79,11 +79,11 @@
         405
       ],
       "optical_rotation_rad": [
-        0.014097184924308248,
-        0.018978022378652922,
-        0.004471563017686226
+        0.01430897,
+        0.01872619,
+        0.00505836
       ],
-      "inliers": 782
+      "inliers": 781
     },
     {
       "frames": [
@@ -91,11 +91,11 @@
         427
       ],
       "optical_rotation_rad": [
-        0.004564261755423416,
-        -0.005234394491925582,
-        -0.1453682117534464
+        0.00646283,
+        -0.00192292,
+        -0.14512144
       ],
-      "inliers": 631
+      "inliers": 630
     }
   ]
 }

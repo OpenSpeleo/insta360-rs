@@ -117,6 +117,19 @@ rotation vectors, frame numbers and seven pairs of original vertical-edge
 coordinates. FFmpeg, OpenCV, NumPy and SciPy suffice to reproduce the reference
 independently of the SDK's motion implementation.
 
+With the recording hydrated, reproduce the fixed frame pairs using FFmpeg 8.1.2
+and the Python packages pinned in the
+[generator](../../scripts/ci/generate-readout.py).
+
+```sh
+uv run scripts/ci/generate-readout.py x6 --output /tmp/x6-readout-vectors.bin \
+  --motion-output /tmp/x6-optical-motion.json
+cmp /tmp/x6-readout-vectors.bin tests/fixtures/x6-readout-vectors.bin
+cmp /tmp/x6-optical-motion.json tests/fixtures/x6_optical_motion.json
+```
+
+The full axis comparison uses the following procedure.
+
 1. Strictly decode each HEVC track in presentation order, scaling each image to
    720×720 grayscale. FFmpeg options after the input are
    `-map 0:v:TRACK -vf scale=720:720 -pix_fmt gray -f rawvideo`. Physical lens 0
@@ -141,22 +154,36 @@ independently of the SDK's motion implementation.
    below min(0.02, max(0.0012, 2.5×median error)). Alternating pairs beginning
    at frame 8 form the 31 held-out observations. The JSON records all signed
    component extrema across those held-out optical rotations and every tenth
-   held-out pair.
+   held-out pair. Those start ordinals remain fixed at
+   `8, 98, 108, 208, 218, 238, 278, 308` when regenerating the fixture.
 5. For the vertical reference, independently unproject the top and bottom
    endpoints at frame zero. Form a normalized plane normal from their cross
    product for each edge. The least singular direction of the seven stacked
    normals estimates vertical. Choose its sign towards the top endpoints. This
    calculation uses only image coordinates and camera calibration.
+6. Compare each optical rotation against the integrated gyro rotation at the two
+   lens-0 exposure centers. Use the raw 2000°/s gyro range, trapezoidal
+   integration on the recorded microsecond times and spherical interpolation
+   between samples. Repeat for all 48 signed permutations of the three raw axes.
+   Rank by median angular disagreement separately on each alternating set. For
+   the vertical check, compare the up vector with mean specific force in
+   projector coordinates from the 497 samples within 250 ms of the first lens-0
+   exposure center.
 
 For row timing, strictly decode both tracks at 1440×1440 grayscale. Use pairs
 (i, i+3) beginning at i = 4, 9, …, 314. Track up to 1300 corners in a
 550-pixel-radius circle with quality 0.012, minimum separation 14 pixels and a
-31×31 tracking window. Retain round trips within 0.8 pixel. Within each
-alternating set of pairs, rank the windows by the change in measured gyro
-velocity and retain the upper half. Use the recorded exposure clock for each
-physical lens. Fit an independent translation direction on the even-indexed
-features for each timing hypothesis, then score spherical epipolar residuals on
-the odd-indexed features.
+31×31 tracking window. Retain round trips within 0.8 pixel. The original
+selection ranked each alternating set by the change in measured gyro velocity
+and retained the upper half. The fixture keeps the same 15 held-out start
+ordinals across calibration changes
+(`19, 49, 69, 79, 89, 99, 109, 159, 239, 249, 259, 269, 289, 299, 309`). Use the
+pixel-center mapping above at 1440 pixels and the recorded exposure clock for
+each physical lens (record 12 for lens 0 and record 4 for lens 1). Subtract half
+the shutter duration and add the recorded 1.1 ms adjustment. Use the same
+[translation fit](../../docs/stabilization.md#native-x4-sensor-readout) on
+even-indexed matches as for X4. Score spherical epipolar residuals on
+odd-indexed matches.
 
 The [X6 binary reference](../fixtures/x6-readout-vectors.bin) stores 15 held-out
 windows using the X4 little-endian layout. Each contains the starting ordinal,

@@ -16,7 +16,7 @@ use crate::container::{
     EmbeddedOffset, EmbeddedProfile, GuardDetectedType, InsvMetadata, LensAccessoryType,
     OffsetState,
 };
-use crate::motion::Orientation;
+use crate::motion::{studio::dual_mount, Orientation};
 use crate::optics::{merge_selection, OpticalEvidence, OpticalProfile, OpticalResolution};
 use crate::profile::{camera_profiles, lens_profiles_for_id, optical_lens_profile, CameraProfile};
 use crate::types::{CalibrationPolicy, CameraModel, OpticalConfig, ProjectionGeneration};
@@ -128,10 +128,10 @@ pub struct ParsedLens {
     /// Prepared radian-domain projection for V1/V2, preserving the native
     /// coefficient vector and recorded radius. Refresh after editing lens parameters.
     pub polynomial_projection: Option<NormalizedPolynomialProjection>,
-    /// The three Euler fields exactly as encoded by the offset.
+    /// Recorded angles [a, b, c] in degrees, in offset field order.
     pub euler_degrees: [f64; 3],
-    /// Body/sphere-to-camera rotation (`r_c_b_` in the vendor implementation). The optical axis
-    /// is camera-local positive Z.
+    /// SDK body-to-camera rotation, including the lens slot and body basis change.
+    /// The optical axis is camera-local positive Z.
     pub orientation: Orientation,
     pub translation: [f64; 3],
     /// Dimensions of the side-by-side calibration canvas.
@@ -1164,9 +1164,8 @@ fn parse_lenses(version: u8, values: &[f64]) -> Result<(ParsedLens, ParsedLens, 
             }
             let lens_type = packed & 0xff;
             let flags = packed & 0xff00;
-            let first = parse_v1_lens(&values[..6], canvas_width, canvas_height, lens_type)?;
-            let mut second = parse_v1_lens(&values[6..12], canvas_width, canvas_height, lens_type)?;
-            apply_dual_lens_back_rotation(&mut second)?;
+            let first = parse_v1_lens(&values[..6], 0, canvas_width, canvas_height, lens_type)?;
+            let second = parse_v1_lens(&values[6..12], 1, canvas_width, canvas_height, lens_type)?;
             Ok((first, second, flags))
         }
         2 => parse_record_lenses(version, values, 16, parse_v2_lens),
@@ -1180,11 +1179,10 @@ fn parse_record_lenses(
     version: u8,
     values: &[f64],
     record_len: usize,
-    parse: fn(&[f64]) -> Result<ParsedLens>,
+    parse: fn(&[f64], usize) -> Result<ParsedLens>,
 ) -> Result<(ParsedLens, ParsedLens, u32)> {
-    let first = parse(&values[..record_len])?;
-    let mut second = parse(&values[record_len..record_len * 2])?;
-    apply_dual_lens_back_rotation(&mut second)?;
+    let first = parse(&values[..record_len], 0)?;
+    let second = parse(&values[record_len..record_len * 2], 1)?;
     let packed = non_negative_integer(values[record_len * 2], "packed offset flags")?;
     let encoded_version = packed >> 16;
     if encoded_version != u32::from(version) {
@@ -1197,11 +1195,13 @@ fn parse_record_lenses(
 
 fn parse_v1_lens(
     values: &[f64],
+    slot: usize,
     canvas_width: u32,
     canvas_height: u32,
     lens_type: u32,
 ) -> Result<ParsedLens> {
     make_lens(
+        slot,
         LensProjectionModel::PinholePolynomialV1,
         Some(values[0]),
         None,
@@ -1218,8 +1218,9 @@ fn parse_v1_lens(
     )
 }
 
-fn parse_v2_lens(values: &[f64]) -> Result<ParsedLens> {
+fn parse_v2_lens(values: &[f64], slot: usize) -> Result<ParsedLens> {
     make_lens(
+        slot,
         LensProjectionModel::PinholePolynomialV2,
         Some(values[0]),
         None,
@@ -1236,8 +1237,9 @@ fn parse_v2_lens(values: &[f64]) -> Result<ParsedLens> {
     )
 }
 
-fn parse_v3_lens(values: &[f64]) -> Result<ParsedLens> {
+fn parse_v3_lens(values: &[f64], slot: usize) -> Result<ParsedLens> {
     make_lens(
+        slot,
         LensProjectionModel::OmniRadtan,
         None,
         Some(values[0]),
@@ -1254,8 +1256,9 @@ fn parse_v3_lens(values: &[f64]) -> Result<ParsedLens> {
     )
 }
 
-fn parse_v6_lens(values: &[f64]) -> Result<ParsedLens> {
+fn parse_v6_lens(values: &[f64], slot: usize) -> Result<ParsedLens> {
     make_lens(
+        slot,
         LensProjectionModel::OmniRadtanPro,
         None,
         Some(values[0]),
@@ -1274,6 +1277,7 @@ fn parse_v6_lens(values: &[f64]) -> Result<ParsedLens> {
 
 #[allow(clippy::too_many_arguments)]
 fn make_lens(
+    slot: usize,
     model: LensProjectionModel,
     radius: Option<f64>,
     xi: Option<f64>,
@@ -1289,15 +1293,15 @@ fn make_lens(
     lens_type: u32,
 ) -> Result<ParsedLens> {
     let euler_degrees = [euler[0], euler[1], euler[2]];
-    // Studio's OffsetParser composes Ry(b + 90°) * Rz(a) * Rx(c) (see
-    // motion::studio::projection::dual_mount) and converts from Studio's body
-    // frame into the dual-lens body frame via a right-multiplied half-turn
-    // (Rx(180°) for lens 0, Ry(180°) = Rx(180°) * Rz(180°) for lens 1).
-    let qa = Orientation::from_axis_angle([0.0, 0.0, 1.0], euler_degrees[0].to_radians())?;
-    let qb = Orientation::from_axis_angle([0.0, 1.0, 0.0], (euler_degrees[1] + 90.0).to_radians())?;
-    let qc = Orientation::from_axis_angle([1.0, 0.0, 0.0], euler_degrees[2].to_radians())?;
-    let front_body = Orientation::from_axis_angle([1.0, 0.0, 0.0], PI)?;
-    let rotation = qb * qa * qc * front_body;
+    // Studio's mount already includes the slot rotation. SDK body rays enter
+    // that frame as (-x, y, -z), so postmultiply by Ry(π) = (0, 0, 1, 0).
+    let Orientation { w, x, y, z } = dual_mount(euler_degrees, slot).validate()?;
+    let orientation = Orientation {
+        w: -y,
+        x: -z,
+        y: w,
+        z: x,
+    };
 
     let mut lens = ParsedLens {
         model,
@@ -1313,7 +1317,7 @@ fn make_lens(
         distortion_coefficients: distortion.to_vec(),
         polynomial_projection: None,
         euler_degrees,
-        orientation: rotation,
+        orientation,
         translation,
         canvas_width,
         canvas_height,
@@ -1323,16 +1327,6 @@ fn make_lens(
     // non-positive; rendering rejects them with the normalization error.
     lens.polynomial_projection = polynomial::normalized(&lens).ok().flatten();
     Ok(lens)
-}
-
-fn apply_dual_lens_back_rotation(lens: &mut ParsedLens) -> Result<()> {
-    // The second panoramic lens faces the opposite body direction. In body
-    // coordinates, rotating around the vertical Z axis by 180° preserves the
-    // lens-local calibration while flipping front (-X) to back (+X) and matches
-    // Studio's dual_mount (lens 0 vs lens 1 differ by a right-multiplied Rz(180°)).
-    let back = Orientation::from_axis_angle([0.0, 0.0, 1.0], PI)?;
-    lens.orientation = lens.orientation * back;
-    Ok(())
 }
 
 fn optical_family(

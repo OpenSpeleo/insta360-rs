@@ -242,7 +242,7 @@ fn radtan_distort_pro([x, y]: [f64; 2], coefficients: &[f64]) -> Option<[f64; 2]
 
 // OffsetParser builds Ry(b + 90°) Rz(a) Rx(c). The rotation matrix
 // round-trip in MultiFlowstateSystem::init affects exact optical-axis hits.
-fn dual_mount([a, b, c]: [f64; 3], index: usize) -> Orientation {
+pub(crate) fn dual_mount([a, b, c]: [f64; 3], index: usize) -> Orientation {
     let (sa, ca) = (a * PI / 180.0 * 0.5).sin_cos();
     let (sb, cb) = ((b * PI / 180.0 + FRAC_PI_2) * 0.5).sin_cos();
     let (sc, cc) = (c * PI / 180.0 * 0.5).sin_cos();

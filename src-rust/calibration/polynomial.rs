@@ -423,6 +423,7 @@ mod tests {
 
     fn lens(model: LensProjectionModel, id: u32, coefficients: &[f64]) -> ParsedLens {
         super::super::make_lens(
+            0,
             model,
             Some(1000.0),
             None,

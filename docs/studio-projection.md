@@ -20,14 +20,13 @@ axis and zero output offset.
   for angular clipping and an error for invalid inputs. A valid UV can lie
   outside the canvas. The flow map keeps these coordinates.
 
-The three raw offset angles and native slot determine the Studio mounting
-rotation (`Ry(b + 90°) Rz(a) Rx(c)`, with slot 0 post-multiplied by `Rz(180°)`).
-The general stitcher's stored lens orientation matches this mount up to a fixed
-right-multiplied `Ry(180°)` body-frame half-turn for both lens slots
-(`calibration_orientation = studio_mount * Ry(180°)`): slot 0 (first parsed
-record) stores `Ry(b + 90°) Rz(a) Rx(c) Rx(180°)` and slot 1 (second parsed
-record) post-multiplies that product by `Rz(180°)` (equivalent to
-`Ry(b + 90°) Rz(a) Rx(c) Ry(180°)`).
+Each of the two offset records supplies its own three angles. The native slot is
+the record's position in the offset. Studio constructs `Ry(b + 90°) Rz(a) Rx(c)`
+from that record and postmultiplies by `Rz(180°)` only for slot zero. The SDK
+converts from the general stitcher's body frame to Studio directions with
+`Ry(180°)`. For both slots the stored orientation is `studio_mount × Ry(180°)`.
+For example, body +Y and +Z correspond to Studio +Y and −Z before applying the
+mount.
 
 ## Observed ARM64 operations
 
@@ -90,3 +89,48 @@ These observations cover the normalized CPU path. They leave camera-specific
 scan selection, raw gyro filtering, choice of stabilization target and
 registration to the recorded images outside the projection stage. No
 camera-specific mode, including X4 Air, is qualified by these vectors alone.
+
+## Independent comparison with Studio 6.0.6
+
+The [comparison script](../scripts/reference/studio_projection_606.py) checks
+the SHA-256 of the 6.0.6 universal worker and ARM64 slice separately. It uses
+the same bounded interpreter and reads the existing vectors without changing
+them. On Apple Silicon with the inline dependencies cached, run
+
+```sh
+uv run --offline --no-project --python 3.12 scripts/reference/studio_projection_606.py \
+  "/Applications/Insta360 Studio.app/Contents/Frameworks/libstudio_worker.dylib"
+```
+
+The comparison starts after tokenization at `0x2e86098` in OffsetParser
+(`0x2e85d4c`). It supplies two records with different angles, calls Darwin's
+numeric conversions and trigonometry, and runs the mount conversion in
+MultiFlowstateSystem initialization at `0x1819904`. All 16 reference mounts
+match bit for bit in each of V1, V2, V3 and V6. The script also prints the four
+rotated rays for the [asymmetric calibration test](../tests/calibration.rs)
+using identity pose and target.
+
+For V6, the initial flow rotation at `0x180f424`, panorama callback at
+`0x181f2ac` and projection at `0x2e9a3ec` match the stored initial rotations,
+128 sphere directions and rotated rays, 128 visibility decisions and all 90
+visible UV pairs. The test uses the generator's controlled projection inputs. It
+stops before readout correction and makes no projection claim for V1, V2 or V3.
+REA function-start evidence prefixes in the same stage order are `ev_d569397a`,
+`ev_a54d6e42`, `ev_188dbd4f`, `ev_fcd6a1f3` and `ev_63f85118`.
+
+### Recorded offsets
+
+A separate Apple Silicon comparison used both current and original offsets from
+the [four recordings](../tests/fixtures/recordings/README.md). For each offset,
+resolve just that record with its recorded camera name and source, before any
+accessory conversion. Feed the same tokens to OffsetParser. To compare the
+resolved SDK quaternion `(w, x, y, z)` with the worker's native XYZW order, use
+`(z, -w, -x, y)` to undo the body conversion.
+
+With the pinned Rust compiler in release mode, all 52 slot comparisons matched
+bit for bit. X4, X4 Air and X5 each supplied all four layouts, and X6 supplied
+V6. Exact agreement depends on the math library and compiler optimizations. For
+X6 slot zero (`0.129, -0.118, 89.675` degrees), the debug build called sine and
+cosine separately. The sine of the Y half-angle differed from Darwin's combined
+`__sincos_stret` by one unit in the last place. The largest absolute quaternion
+component difference was 3.33 × 10⁻¹⁶.

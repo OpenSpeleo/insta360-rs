@@ -13,7 +13,7 @@ use insta360_rs::{CalibrationPolicy, CalibrationResolver, CameraModel, Error, Op
 const FLAGS: u32 = 0x400;
 
 fn v1_offset(radius: f64, lens_type: u32) -> String {
-    let lens = |cx: f64, rotation_z: f64| vec![radius, cx, 50.0, 0.0, 0.0, rotation_z];
+    let lens = |cx: f64, third_angle: f64| vec![radius, cx, 50.0, 0.0, 0.0, third_angle];
     let mut fields = vec!["2".to_owned()];
     fields.extend(lens(50.0, 0.0).into_iter().map(number));
     fields.extend(lens(150.0, 180.0).into_iter().map(number));
@@ -26,14 +26,14 @@ fn v1_offset(radius: f64, lens_type: u32) -> String {
 }
 
 fn v2_offset(radius: f64, lens_type: u32) -> String {
-    let lens = |cx: f64, rotation_z: f64| {
+    let lens = |cx: f64, third_angle: f64| {
         vec![
             radius,
             cx,
             50.0,
             0.0,
             0.0,
-            rotation_z,
+            third_angle,
             0.0,
             0.0,
             0.0,
@@ -50,7 +50,7 @@ fn v2_offset(radius: f64, lens_type: u32) -> String {
 }
 
 fn v3_offset(focal: f64, lens_type: u32) -> String {
-    let lens = |cx: f64, rotation_z: f64| {
+    let lens = |cx: f64, third_angle: f64| {
         vec![
             2.0,
             focal,
@@ -59,7 +59,7 @@ fn v3_offset(focal: f64, lens_type: u32) -> String {
             50.0,
             0.0,
             0.0,
-            rotation_z,
+            third_angle,
             0.0,
             0.0,
             0.0,
@@ -77,7 +77,7 @@ fn v3_offset(focal: f64, lens_type: u32) -> String {
 }
 
 fn v6_offset(focal: f64, lens_type: u32) -> String {
-    let lens = |cx: f64, rotation_z: f64| {
+    let lens = |cx: f64, third_angle: f64| {
         let mut values = vec![
             2.0,
             focal,
@@ -86,7 +86,7 @@ fn v6_offset(focal: f64, lens_type: u32) -> String {
             50.0,
             0.0,
             0.0,
-            rotation_z,
+            third_angle,
             0.0,
             0.0,
             0.0,
@@ -117,6 +117,22 @@ fn offset(version: u8, original: bool, value: String) -> EmbeddedOffset {
         original,
         value,
     }
+}
+
+fn offset_with_angles(version: u8, angles: [[f64; 3]; 2]) -> String {
+    let (offset, stride, first) = match version {
+        1 => (v1_offset(40., 113), 6, 4),
+        2 => (v2_offset(40., 113), 16, 4),
+        3 => (v3_offset(55., 113), 19, 6),
+        6 => (v6_offset(55., 113), 27, 6),
+        _ => unreachable!(),
+    };
+    let mut fields: Vec<_> = offset.split('_').map(str::to_owned).collect();
+    for (slot, triple) in angles.into_iter().enumerate() {
+        let start = first + slot * stride;
+        fields[start..start + 3].clone_from_slice(&triple.map(number));
+    }
+    fields.join("_")
 }
 
 #[test]
@@ -150,20 +166,11 @@ fn asymmetric_offset_angles_project_body_rays_in_both_slots() {
             ],
         ],
     ];
-    for (version, offset, stride, first) in [
-        (1, v1_offset(40., 113), 6, 4),
-        (2, v2_offset(40., 113), 16, 4),
-        (3, v3_offset(55., 113), 19, 6),
-        (6, v6_offset(55., 113), 27, 6),
-    ] {
-        let mut fields: Vec<_> = offset.split('_').map(str::to_owned).collect();
-        for (index, triple) in angles.iter().enumerate() {
-            let start = first + index * stride;
-            fields[start..start + 3].clone_from_slice(&triple.map(number));
-        }
+    for version in [1, 2, 3, 6] {
+        let encoded = offset_with_angles(version, angles);
         let calibration = CalibrationResolver::default()
             .resolve(
-                &[CalibrationCandidate::new(version, None, fields.join("_"))],
+                &[CalibrationCandidate::new(version, None, encoded)],
                 &OpticalConfig::new(Housing::None, Environment::Air),
             )
             .unwrap();
@@ -1352,8 +1359,6 @@ fn dual_lens_extrinsics_match_studio_dual_mount_reference_cases() {
 
     let reference: References =
         serde_json::from_str(include_str!("studio_projection/cases.json")).unwrap();
-    let studio_to_body =
-        insta360_rs::Orientation::from_axis_angle([0.0, 1.0, 0.0], std::f64::consts::PI).unwrap();
     let mut checked = 0usize;
 
     for case in reference
@@ -1362,37 +1367,29 @@ fn dual_lens_extrinsics_match_studio_dual_mount_reference_cases() {
         .chain(reference.held_out)
         .chain(reference.bounds)
     {
-        let [a, b, c] = case.angles;
-        let record = |cx: f64| {
-            vec![
-                2.0, 55.0, 55.5, cx, 50.0, a, b, c, 0.0, 0.0, 0.0, 0.01, -0.002, 0.0003, 0.0, 0.0,
-                0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 200.0, 100.0, 131.0,
-            ]
-        };
-        let encoded = encode_records(6, &[record(50.0), record(150.0)]);
-        let metadata = InsvMetadata {
-            camera_name: Some("Insta360 X4 Air".into()),
-            offsets: vec![offset(6, false, encoded)],
-            ..InsvMetadata::default()
-        };
-        let calibration = CalibrationResolver::default()
-            .resolve_metadata(&metadata, &OpticalConfig::default(), OffsetSource::Current)
-            .unwrap();
-        let actual = calibration.lenses[case.lens].orientation;
+        let mut angles = [[-2., 3., 88.]; 2];
+        angles[case.lens] = case.angles;
         let [x, y, z, w] = case.mount_xyzw;
-        let studio_mount = insta360_rs::Orientation::new(w, x, y, z).unwrap();
-        let expected = studio_mount * studio_to_body;
-        let dot = (actual.w * expected.w
-            + actual.x * expected.x
-            + actual.y * expected.y
-            + actual.z * expected.z)
-            .abs();
-        assert!(
-            dot > 1.0 - 1e-12,
-            "lens {} angles {:?}: dot={dot}, actual={actual:?}, expected={expected:?}",
-            case.lens,
-            case.angles,
-        );
+        // Recover the native mount from the stored body rotation. The exact
+        // component check also catches a lost matrix round trip or renormalization.
+        for version in [1, 2, 3, 6] {
+            let metadata = InsvMetadata {
+                camera_name: Some("Insta360 X5".into()),
+                offsets: vec![offset(version, false, offset_with_angles(version, angles))],
+                ..InsvMetadata::default()
+            };
+            let calibration = CalibrationResolver::default()
+                .resolve_metadata(&metadata, &OpticalConfig::default(), OffsetSource::Current)
+                .unwrap();
+            let q = calibration.lenses[case.lens].orientation;
+            assert_eq!(
+                [q.z, -q.w, -q.x, q.y],
+                [x, y, z, w],
+                "V{version}, slot {}, angles {:?}",
+                case.lens,
+                case.angles
+            );
+        }
         checked += 1;
     }
     assert_eq!(checked, 16);

@@ -100,6 +100,13 @@ comparison script is embedded here. X5 optical setup conversion preserves these
 extrinsics, and track reversal assigns decoded streams to calibrated lens slots;
 neither operation changes the projector body basis.
 
+The X4 and X6 image measurements invert the recorded current V6 offset
+independently of the SDK. For angles `(a, b, c)` in recording order, let
+`Q = Ry(b + 90°) Rz(a) Rx(c)`. Including the projector half-turn, body-to-lens
+rotation is `Q Rx(180°)` for slot 0 and `Q Ry(180°)` for slot 1. The generator
+applies the inverse of each product to the corresponding unprojected rays. See
+the [Studio mounting measurements](studio-projection.md).
+
 ## X6 motion qualification
 
 The X6 LFS recording qualifies global Direction Lock and Horizon stabilization
@@ -115,20 +122,19 @@ lens calibration. Of 48 signed raw-axis permutations, the mapping (Y, Z, X) won
 on both alternating sets of windows. Its median angular error on 31 held-out
 windows was 0.09 degrees, compared with 0.38 degrees for the next candidate.
 Door and window edges established the vertical in the first frame independently
-of the IMU. This direction agreed with the recorded specific force within 1.1
-degrees. The real-motion regression checks the prepared attitude against these
-image measurements.
+of the IMU. This direction differed by 0.43 degrees from the mean specific force
+within 250 ms of the first lens-0 exposure center. The real-motion regression
+checks the prepared attitude against these image measurements.
 [Image measurements](../tests/fixtures/x6_optical_motion.json) and
 [reproduction steps](../tests/reference/README.md#x6-image-derived-motion).
 
 The camera reports a 19.52 ms active-image sweep. Each physical lens scans top
-to bottom around its own exposure center. The initial 720-pixel measurements
-were inconclusive for lens 0. An independent 1440-pixel decode sampled different
-frame pairs. On 15 held-out high-motion windows the centered sweep reduced
-median feature error to 0.874 of the global-pose baseline on physical lens 0 and
-0.751 on lens 1. Reversing the sweep raised those ratios to 1.222 and 1.385.
-Clock assignment follows the recorded track order. The optical comparison alone
-does not distinguish the two exposure clocks.
+to bottom around its own exposure center. On 15 fixed held-out high-motion
+windows decoded at 1440×1440, the centered sweep reduced median feature error to
+0.867 of the global-pose baseline on physical lens 0 and 0.721 on lens 1.
+Reversing the sweep raised those ratios to 1.231 and 1.376. Clock assignment
+follows the recorded track order. The optical comparison alone does not
+distinguish the two exposure clocks.
 
 Auto and Required both apply the measured sweep in this capture mode. The
 recording supplies the exposure clocks and sensor duration at runtime. See the
@@ -141,11 +147,12 @@ rotations in [the X4 motion reference](../tests/fixtures/x4_optical_motion.json)
 come from the two physical HEVC tracks of the LFS recording. The measurements
 track central scene features forward and backward across three frames, unproject
 the measured coordinates through the recorded V6 lens and centered crop, and fit
-a rigid rotation to the paired rays. The reference includes positive and
-negative rotation about each axis, with at least 631 accepted image matches per
-interval. Tests compare the prepared pose change against each optical estimate
-within one degree. They read the actual gyro and the exposure timestamps aligned
-to the source frame tables.
+a rigid rotation to the paired rays. This uses the recorded source lens 71
+before any guard conversion. The reference includes positive and negative
+rotation about each axis, with at least 630 accepted image matches per interval.
+Tests compare the prepared pose change against each optical estimate within one
+degree. They read the actual gyro and the exposure timestamps aligned to the
+source frame tables.
 
 Whole-recording preparation checks every IMU observation. A single-chapter still
 or video interval can use a continuous run whose camera timestamps cover every
@@ -191,38 +198,46 @@ against independent image rays. Input-contract regressions vary firmware and
 resolution, then reject malformed layouts, rotations, crop, duration and missing
 exposure records.
 
-The [independent generator](../scripts/ci/generate-x4-readout.py) authenticates
-the source against its LFS SHA-256 and decodes all 558 frames of each physical
-stream to 720×720 grayscale. It considers pairs three frames apart within the
-continuous IMU run, requires at least 192 tracked matches in each lens, then
-selects twelve non-overlapping intervals with the largest change in angular
-velocity between their endpoints before evaluating image residuals. It tracks
-matched corners forward and backward and unprojects them using an independent
-inversion of the recorded V6 camera model. The unit rays are in projector body
-coordinates and rows are native decoded texture coordinates. Calibrated lenses 0
-and 1 correspond to video streams 1 and 0.
+The [independent generator](../scripts/ci/generate-readout.py) authenticates the
+source against its LFS SHA-256. The original selection considered pairs three
+frames apart across the 558 frames, required at least 192 tracked matches in
+each lens and took twelve non-overlapping intervals with the largest change in
+angular velocity before evaluating image residuals. The generator keeps the same
+start ordinals across calibration changes
+(`65, 74, 119, 132, 315, 334, 338, 356, 402, 424, 441, 508`). The eight optical
+rotations start at ordinals 119 through 424 in this list.
+
+It tracks corners forward and backward at 720×720 grayscale. The X4 reference
+maps each coordinate `p` to `p × 5760 / 720` in the active image, then adds the
+centered crop origin `(1120, 120)` on the 8000×6000 lens sensor. The unit rays
+are in projector body coordinates. Row fractions are `(y + 0.5) / 720` in
+decoded texture coordinates. Calibrated lenses 0 and 1 correspond to video
+streams 1 and 0.
 
 Motion of the camera through the scene produces parallax. For each interval,
 lens and timing hypothesis, the generator fits the camera translation direction
-to the even-indexed correspondences. It withholds 96 odd-indexed matches for
-scoring. Each score measures the angular distance of the second observation,
-rotated into the first frame, from the plane defined by the first ray and the
-fitted translation. The table gives median relative residuals across the
-intervals. Smaller values fit the observed image motion better.
+to the even-indexed correspondences. It makes the component of largest magnitude
+positive to fix the arbitrary eigenvector sign. It withholds 96 odd-indexed
+matches for scoring. For the first ray `a`, the second ray rotated into the
+first frame `b`, and the fitted translation direction `t`, each residual is
+`|(b × a) · t| / max(0.05, |a × t|)`. The denominator floor limits sensitivity
+to rays nearly parallel to the translation. The table gives the median across
+intervals of each interval's median residual divided by its no-sweep median.
+Smaller values fit the observed image motion better.
 
 | Row timing hypothesis                     | Lens 0 | Lens 1 |
 | ----------------------------------------- | -----: | -----: |
 | No sweep                                  |  1.000 |  1.000 |
-| Top to bottom, centered                   |  0.903 |  0.866 |
-| Bottom to top, centered                   |  1.283 |  1.159 |
-| Top to bottom, sweep ends at the anchor   |  0.984 |  1.281 |
-| Top to bottom, sweep begins at the anchor |  1.447 |  1.248 |
+| Top to bottom, centered                   |  0.867 |  0.861 |
+| Bottom to top, centered                   |  1.369 |  1.233 |
+| Top to bottom, sweep ends at the anchor   |  1.194 |  1.522 |
+| Top to bottom, sweep begins at the anchor |  1.584 |  1.289 |
 
-The regression checks the direction and phase comparisons: centered forward
-readout must improve on global motion, reverse readout must worsen it, and both
-shifted hypotheses must exceed the centered forward residual by at least 5%.
-These are effect-size requirements for this scene. Other firmware and sensor
-modes require their own input assessment.
+The regression checks direction and phase. Centered forward readout must improve
+on global motion, reverse readout must worsen it, and both shifted hypotheses
+must exceed the centered forward residual by at least 5%. These are effect-size
+requirements for this scene. Other firmware and sensor modes require their own
+input assessment.
 
 The [75,192-byte reference](../tests/fixtures/x4-readout-vectors.bin) contains
 12 consecutive blocks without a file header. Each begins with a little-endian
@@ -240,7 +255,7 @@ With the LFS recording hydrated, the following command reproduces the reference
 using FFmpeg 8.1.2 and the Python packages pinned in the script.
 
 ```sh
-uv run scripts/ci/generate-x4-readout.py --output /tmp/x4-readout-vectors.bin \
+uv run scripts/ci/generate-readout.py x4 --output /tmp/x4-readout-vectors.bin \
   --motion-output /tmp/x4-optical-motion.json
 cmp /tmp/x4-readout-vectors.bin tests/fixtures/x4-readout-vectors.bin
 cmp /tmp/x4-optical-motion.json tests/fixtures/x4_optical_motion.json

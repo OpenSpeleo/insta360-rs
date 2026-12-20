@@ -6,18 +6,27 @@ const X5_DIVING_WATER_LENS_TYPE: u32 = 117;
 const OFFSET_FLAGS: u32 = 0x400;
 
 pub fn dual_v6_offset(width: u32, height: u32, lens_type: u32) -> EmbeddedOffset {
+    dual_v6_offset_with_angles(width, height, lens_type, [[0.; 3]; 2])
+}
+
+pub fn dual_v6_offset_with_angles(
+    width: u32,
+    height: u32,
+    lens_type: u32,
+    angles: [[f64; 3]; 2],
+) -> EmbeddedOffset {
     let canvas_width = width * 2;
     let focal = f64::from(width) * 0.86;
-    let lens = |center_x: f64| {
+    let lens = |center_x: f64, [a, b, c]: [f64; 3]| {
         let mut values = vec![
             2.0,
             focal,
             focal,
             center_x,
             f64::from(height) * 0.5,
-            0.0,
-            0.0,
-            0.0,
+            a,
+            b,
+            c,
             0.0,
             0.0,
             0.0,
@@ -31,9 +40,9 @@ pub fn dual_v6_offset(width: u32, height: u32, lens_type: u32) -> EmbeddedOffset
         values
     };
     let mut fields = vec!["2".to_owned()];
-    for value in lens(f64::from(width) * 0.5)
+    for value in lens(f64::from(width) * 0.5, angles[0])
         .into_iter()
-        .chain(lens(f64::from(width) * 1.5))
+        .chain(lens(f64::from(width) * 1.5, angles[1]))
     {
         fields.push(value.to_string());
     }

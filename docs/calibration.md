@@ -20,7 +20,9 @@ The layout was reconstructed from three agreeing sources:
   carry V1/V2/V3/V6 strings with exactly 16, 34, 40, and 56 underscore-delimited
   fields including the leading lens count.
 
-The decoded two-lens layouts are:
+V1, V2, V3 and V6 identify Insta360 offset layouts. A single recording can
+contain several of them. The camera model and SDK release have separate version
+numbers.
 
 | Version | Per-lens fields                                                                                             | Global fields                         | Projection            |
 | ------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------- | --------------------- |
@@ -28,6 +30,14 @@ The decoded two-lens layouts are:
 | V2      | radius, center x/y, three Euler values, translation x/y/z, 4 coefficients, width, height, lens type         | packed flags/version                  | polynomial pinhole V2 |
 | V3      | xi, focal x/y, center x/y, three Euler values, translation x/y/z, 5 coefficients, width, height, lens type  | packed flags/version                  | omni radtan           |
 | V6      | xi, focal x/y, center x/y, three Euler values, translation x/y/z, 13 coefficients, width, height, lens type | packed flags/version                  | omni radtan pro       |
+
+Each lens keeps its own recorded angles in `ParsedLens::euler_degrees`.
+Calibration and the Studio projection stage share the
+[dual mount calculation](studio-projection.md), including Studio's rotation
+matrix round trip and the slot-zero half-turn. `ParsedLens::orientation` also
+maps the SDK body axes to Studio's frame. Both stitchers consume that resolved
+orientation. See the
+[rotation order](INSV_FORMAT.md#orientation-and-optical-setup).
 
 For V2, V3, and V6 the high 16 bits of the trailing word equal the offset
 version. The supplied sample's trailing words are `0x20400`, `0x30400`, and
@@ -112,6 +122,11 @@ housing conversion replaces it with the converted native V6 offset. Sensor-crop
 normalization and edits to public calibration fields do not synchronize that
 string. Renderers use the resolved lens and canvas fields; serialize the
 complete resolved structure when retaining its normalized geometry.
+
+If a saved calibration was resolved with the previous rotation order, resolve it
+again from the recording and reapply any manual adjustments. Deserializing a
+saved orientation preserves its values. The renderer cannot distinguish a custom
+rotation from a previously computed one.
 
 A recorded blend angle of exactly 180 degrees represents zero angular overlap.
 CPU and GPU render it as the same finite hard seam, with equal ownership only on
@@ -439,9 +454,8 @@ The CPU stitcher implements the native V6 projection from the Metal source
 embedded in the licensed Studio worker library. It uses the unified omni
 normalization `x,y / (z + xi * norm)`, followed by five radial terms, two
 radius-varying tangential pairs, and four thin-prism terms. It also uses the
-vendor's equirectangular sphere convention, the parser's `+pi/2` second-Euler
-basis conversion, the physical half-turn for the second X5 lens, and the X5
-field-of-view values recovered from `Insta360Lens::GetFov`.
+vendor's equirectangular sphere convention, the resolved per-lens orientations
+and the X5 field-of-view values recovered from `Insta360Lens::GetFov`.
 
 V1 and V2 share native degree-to-radian polynomial normalization. V1 obtains its
 five degree coefficients from the lens-ID dispatcher; V2 retains the four

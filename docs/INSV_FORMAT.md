@@ -911,21 +911,21 @@ the packed generation, lens identifiers, finite values, and geometry.
 The following lists give the exact order within each lens block. Indices are
 relative to the start of that block.
 
-| Generation | Ordered fields                                                                                                             |
-| ---------- | -------------------------------------------------------------------------------------------------------------------------- |
-| V1         | `radius, cx, cy, ex, ey, ez`                                                                                               |
-| V2         | `radius, cx, cy, ex, ey, ez, tx, ty, tz, c0, c1, c2, c3, width, height, lens_type`                                         |
-| V3         | `xi, fx, fy, cx, cy, ex, ey, ez, tx, ty, tz, k1, k2, k3, p1, p2, width, height, lens_type`                                 |
-| V6         | `xi, fx, fy, cx, cy, ex, ey, ez, tx, ty, tz, k1, k2, k3, k4, k5, p1, p2, p3, p4, s1, s2, s3, s4, width, height, lens_type` |
+| Generation | Ordered fields                                                                                                          |
+| ---------- | ----------------------------------------------------------------------------------------------------------------------- |
+| V1         | `radius, cx, cy, a, b, c`                                                                                               |
+| V2         | `radius, cx, cy, a, b, c, tx, ty, tz, c0, c1, c2, c3, width, height, lens_type`                                         |
+| V3         | `xi, fx, fy, cx, cy, a, b, c, tx, ty, tz, k1, k2, k3, p1, p2, width, height, lens_type`                                 |
+| V6         | `xi, fx, fy, cx, cy, a, b, c, tx, ty, tz, k1, k2, k3, k4, k5, p1, p2, p3, p4, s1, s2, s3, s4, width, height, lens_type` |
 
 `cx, cy` are principal-point coordinates and `fx, fy` are focal scales in the
 calibration canvas. `radius` supplies the common focal scale in the project's
-V1/V2 representation. `ex, ey, ez` are Euler angles in degrees. `tx, ty, tz` are
-translation values whose physical unit is not established by this profile;
-preserve them without assuming metres or pixels. `xi` is the unified-camera
-model parameter. Focal scales `fx` and `fy`, or `radius` for V1/V2, MUST be
-strictly positive. The distortion coefficients MUST remain in their native
-order.
+V1/V2 representation. `a, b, c` are angles in degrees, listed in recorded order.
+`tx, ty, tz` are translation values whose physical unit is not established by
+this profile; preserve them without assuming metres or pixels. `xi` is the
+unified-camera model parameter. Focal scales `fx` and `fy`, or `radius` for
+V1/V2, MUST be strictly positive. The distortion coefficients MUST remain in
+their native order.
 
 V1 shares global width, height, and lens type across both lens blocks. V2/V3/V6
 carry width, height, and lens type in each block; the project requires matching
@@ -963,20 +963,21 @@ as X6. In V1, `0x0471` encodes lens type `113` and flags `0x0400`.
 
 ### Orientation and optical setup
 
-The project's calibration-to-camera rotation uses column vectors and the
-following degree-based composition:
+For all four dual-lens layouts, [Studio](studio-projection.md) builds a mount
+for each record using its own angles. With column vectors and angles in degrees,
+the rightmost rotation acts first.
 
 ```text
-R = Rz(ez) * Ry(ey + 90 degrees) * Rx(ex)
-lens 0: R
-lens 1: Ry(180 degrees) * R
+R(a, b, c) = Ry(b + 90°) * Rz(a) * Rx(c)
+mount[0] = R(a0, b0, c0) * Rz(180°)
+mount[1] = R(a1, b1, c1)
 ```
 
-The optical axis in camera space is positive Z. This basis conversion is part of
-interpreting the calibration for the project renderer; the gyro axes require
-separate camera-specific treatment and MUST NOT be assumed to share this basis.
-Full rendering equations and accessory conversion are processing algorithms, not
-additional fields in the calibration string.
+The SDK maps a body direction `(x, y, z)` to Studio's `(-x, y, -z)` before
+applying the mount. The stored body-to-camera orientation for either slot is
+therefore `mount[slot] * Ry(180°)`. Camera-local positive Z is the optical axis.
+The body basis conversion belongs to the SDK renderer. Gyro axes require
+separate camera-specific treatment.
 
 Lens IDs are camera-scoped. For the X5 profile, examples include `113` for bare
 air, `114` for bare underwater, `117` for the invisible dive case underwater,

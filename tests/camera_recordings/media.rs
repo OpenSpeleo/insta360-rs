@@ -591,8 +591,12 @@ fn lfs_x4_air_vertical_seam_alignment() {
         time::Duration,
     };
 
-    let path = recording_corpus::recording_path("x4-air");
-    let sequence = RecordingSequence::single(InputSet::discover(path).unwrap()).unwrap();
+    let recording = recording_corpus::recordings()
+        .into_iter()
+        .find(|entry| entry.id == "x4-air")
+        .unwrap();
+    let sequence =
+        RecordingSequence::single(InputSet::discover(recording.path()).unwrap()).unwrap();
     let calibration = CalibrationResolver::default()
         .resolve_metadata(
             &sequence.chapters[0].inspection.metadata,
@@ -607,7 +611,7 @@ fn lfs_x4_air_vertical_seam_alignment() {
     };
     let mut measurements = Vec::new();
     for ordinal in [36, 195] {
-        let time = micros(ordinal, [30000, 1001]);
+        let time = micros(ordinal, recording.fps);
         let pair = reader
             .frame_at(
                 Duration::from_micros(time),
@@ -630,25 +634,31 @@ fn lfs_x4_air_vertical_seam_alignment() {
         });
         let views = diagnostics::inspect(&frames, &calibration, projection).unwrap();
         let [a, b] = views.projected.each_ref().map(|p| p.as_rgb8());
-        for column in [480, 1440] {
-            let (dy, score) = vertical_displacement(a, b, column);
+        let width = projection.width as i32;
+        for column in [width / 4, 3 * width / 4] {
+            let (dy, score) = vertical_displacement(a, b, width, column);
             measurements.push((ordinal, column, dy, score));
         }
     }
-    assert!(measurements.iter().all(|&(_,_,dy,score)| dy.abs() <= 1 && score >= 0.85),
-        "expected aligned, correlated seams (ordinal, column, vertical shift, correlation): {measurements:?}");
+    eprintln!("Seams (ordinal, column, vertical shift, correlation): {measurements:?}");
+    assert!(measurements
+        .iter()
+        .all(|&(_, _, dy, score)| dy.abs() <= 1 && score >= 0.85));
 }
 
 // Search both axes so horizontal scene parallax cannot masquerade as a vertical step.
 // Use zero-mean normalized correlation on the same 18 x 232 patch at every shift.
-fn vertical_displacement(a: &[u8], b: &[u8], column: i32) -> (i32, f64) {
-    let pixel = |image: &[u8], x: i32, y: i32| f64::from(image[((y * 1920 + x) * 3) as usize]);
+fn vertical_displacement(a: &[u8], b: &[u8], width: i32, column: i32) -> (i32, f64) {
+    let pixel = |image: &[u8], x: i32, y: i32| f64::from(image[((y * width + x) * 3) as usize]);
+    let rows = 364..596;
+    let columns = column - 9..column + 9;
+    let n = (rows.len() * columns.len()) as f64;
     let mut best = (0, f64::NEG_INFINITY);
     for dy in -14..=14 {
         for dx in -7..=7 {
             let (mut sa, mut sb, mut aa, mut bb, mut ab) = (0., 0., 0., 0., 0.);
-            for y in 364..596 {
-                for x in column - 9..column + 9 {
+            for y in rows.clone() {
+                for x in columns.clone() {
                     let l = pixel(a, x, y);
                     let r = pixel(b, x + dx, y + dy);
                     sa += l;
@@ -658,7 +668,6 @@ fn vertical_displacement(a: &[u8], b: &[u8], column: i32) -> (i32, f64) {
                     ab += l * r;
                 }
             }
-            let n = 232. * 18.;
             let score = (n * ab - sa * sb) / ((n * aa - sa * sa) * (n * bb - sb * sb)).sqrt();
             if score > best.1 {
                 best = (dy, score);

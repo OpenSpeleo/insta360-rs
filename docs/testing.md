@@ -71,6 +71,17 @@ movies with copied AAC. On macOS it also decodes the exported frames through
 AVFoundation. Each camera has required tests in each lane. Optional hardware
 encoding needs a usable device.
 
+`lfs_x4_air_vertical_seam_alignment` checks zero-based frames 36 and 195 of the
+X4 Air recording. It projects the two decoded luma planes separately at 1920 ×
+960 before blending or stabilization. At each seam (columns 480 and 1440) it
+matches an 18 × 232 patch by zero-mean normalized correlation over ±7 horizontal
+and ±14 vertical pixels. Allowing horizontal displacement accounts for scene
+parallax. Each match must score at least 0.85 with at most one pixel of vertical
+displacement. The previous rotation order produced −8 and +8 pixels on both
+frames. These limits apply to the selected patches and resolution. The
+[worker comparison](studio-projection.md#independent-comparison-with-studio-606)
+checks the underlying mounts separately for all four layouts.
+
 From the SDK root with the normal FFmpeg environment:
 
 ```sh
