@@ -21,11 +21,10 @@ axis and zero output offset.
   outside the canvas. The flow map keeps these coordinates.
 
 The three raw offset angles and native slot determine the mounting rotation. The
-general stitcher's stored lens orientation uses a different convention. For
-example, changing only the first angle from zero to one degree at the nominal
-90-degree third angle moves the projected center in the Studio reference. A
-fixed half-turn applied to the general projection cannot reproduce this
-displacement.
+general stitcher's stored lens orientation uses the same composition
+(`Ry(b + 90°) Rz(a) Rx(c)` with slot 0 post-multiplied by `Rz(180°)`), related
+to the Studio mount by a fixed right-multiplied `Ry(180°)` body-frame half-turn
+for both lens slots (`calibration_orientation = studio_mount * Ry(180°)`).
 
 ## Observed ARM64 operations
 
