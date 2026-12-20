@@ -49,6 +49,8 @@ details are intentionally omitted.
 
 ### Fixes
 
+- Fix vertical steps at panorama seams caused by incorrect lens rotations.
+  8188c82
 - Improve stabilization for compatible Insta360 X4 recordings.
 - Preserve existing destination folders when extraction fails on Windows and
   protect unrelated files when an export is interrupted or redirected. 4fe2a21
