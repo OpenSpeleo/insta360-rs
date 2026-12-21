@@ -5,7 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Seek, SeekFrom, Write};
 use std::path::Path;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -252,6 +252,14 @@ fn fixture(
     }
     paths.reverse(); // Public InputSet must restore physical A/B identity.
     InputSet::new(paths).unwrap()
+}
+
+fn replace_trailer(path: &Path, media_len: u64, trailer: &[u8]) {
+    // Windows append-only handles cannot truncate the previous trailer.
+    let mut file = OpenOptions::new().write(true).open(path).unwrap();
+    file.set_len(media_len).unwrap();
+    file.seek(SeekFrom::Start(media_len)).unwrap();
+    file.write_all(trailer).unwrap();
 }
 
 fn config() -> StitchConfig {
@@ -678,11 +686,11 @@ fn packed_layout_requires_an_unambiguous_current_offset() {
         } else {
             integer(&mut extra, tag, 1);
         }
-        let mut file = OpenOptions::new().append(true).open(path).unwrap();
-        file.set_len(size).unwrap();
-        file.write_all(&trailer_with_fields(camera, 113, 6, Layout::Packed, &extra))
-            .unwrap();
-        drop(file);
+        replace_trailer(
+            path,
+            size,
+            &trailer_with_fields(camera, 113, 6, Layout::Packed, &extra),
+        );
         let sequence = RecordingSequence::single(inputs.clone()).unwrap();
         assert_eq!(
             PairedReader::open(&sequence, Duration::ZERO).is_ok(),
@@ -1158,17 +1166,11 @@ fn split_lens_fixture_with_records<'a>(
         .collect();
     move |camera: &str, lens, fields: [&[u8]; 2]| {
         for ((path, size), extra) in inputs.paths().iter().zip(&sizes).zip(fields) {
-            let mut file = OpenOptions::new().append(true).open(path).unwrap();
-            file.set_len(*size).unwrap();
-            file.write_all(&trailer_with_records(
-                camera,
-                lens,
-                6,
-                Layout::Legacy,
-                extra,
-                telemetry,
-            ))
-            .unwrap();
+            replace_trailer(
+                path,
+                *size,
+                &trailer_with_records(camera, lens, 6, Layout::Legacy, extra, telemetry),
+            );
         }
         RecordingSequence::single(inputs.clone()).unwrap()
     }
