@@ -152,7 +152,18 @@ fn source_with_group(
     }
     command.args(["-filter_complex", &filters, "-map", "[a]", "-map", "[b]"]);
     if audio {
-        command.args(["-map", "2:a", "-af", "asetpts=PTS+0.05/TB", "-c:a", "aac"]);
+        // A shared output -t can stall FFmpeg with two videos and delayed audio.
+        // At 48 kHz and 10 fps, subtract the 50 ms offset and keep the complete
+        // AAC frame that straddles the video end for the packet clipping tests.
+        let samples = ((end - start) * 4_800 - 2_400).next_multiple_of(1_024);
+        command.args([
+            "-map",
+            "2:a",
+            "-af",
+            &format!("asetpts=PTS+0.05/TB,atrim=end_sample={samples}"),
+            "-c:a",
+            "aac",
+        ]);
     }
     command
         .args([
@@ -168,8 +179,6 @@ fn source_with_group(
             "1",
             "-movie_timescale",
             "1000000",
-            "-t",
-            if total == 1 { "1" } else { "0.5" },
             "-f",
             "mp4",
         ])
@@ -1055,8 +1064,15 @@ fn audio_copy_preserves_packet_payload_order_and_video_offset_across_chapters() 
     let b = source(directory.path(), 1, 2, true);
     let mut expected = Vec::new();
     for (index, path) in [&a, &b].into_iter().enumerate() {
+        let packets = audio_packets(path);
+        assert!(
+            packets
+                .last()
+                .is_some_and(|(pts, end, _)| *pts < 500_000 && *end > 500_000),
+            "fixture must exercise an AAC packet crossing the chapter boundary"
+        );
         expected.extend(
-            audio_packets(path)
+            packets
                 .into_iter()
                 .filter(|(pts, end, _)| *pts >= 0 && *end <= 500_000)
                 .map(|(pts, end, payload)| {
