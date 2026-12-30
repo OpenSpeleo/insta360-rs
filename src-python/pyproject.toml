@@ -1,5 +1,5 @@
 [build-system]
-requires = ["maturin>=1.16,<2"]
+requires = ["maturin<2,>=1.16"]
 build-backend = "editable_backend"
 backend-path = ["scripts"]
 
@@ -36,7 +36,7 @@ ninja = ["ninja==1.13.2"]
 wheel = [
   { include-group = "ninja" },
   { include-group = "native-cmake" },
-  "maturin==1.16.0",
+  "maturin==1.17.1",
   "delocate==0.13.0; sys_platform == 'darwin'",
   "delvewheel==1.13.4; sys_platform == 'win32'",
 ]
